@@ -2,13 +2,13 @@ version: 7
 platforms:
 - name: linux-64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=x86_64
 - name: osx-arm64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __osx=13.0
   - __archspec=0=m1
 - name: win-64
@@ -224,7 +224,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.3.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.3.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.4.11-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.1-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
       - pypi: ./
       osx-arm64:
@@ -416,7 +416,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.3.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.4.11-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.1-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
       - pypi: ./
       win-64:
@@ -608,7 +608,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.3.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.4.11-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.1-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.2-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
       - pypi: ./
 packages:
@@ -1012,7 +1012,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/brotli?source=compressed-mapping
+  - pkg:pypi/brotli?source=hash-mapping
   run_exports: {}
   size: 367948
   timestamp: 1786622843866
@@ -1282,7 +1282,7 @@ packages:
   - python_abi 3.14.* *_cp314
   license: BSD-3-Clause
   purls:
-  - pkg:pypi/kiwisolver?source=compressed-mapping
+  - pkg:pypi/kiwisolver?source=hash-mapping
   run_exports: {}
   size: 75596
   timestamp: 1787938396640
@@ -3016,7 +3016,7 @@ packages:
   - proj >=9.8.1,<9.9.0a0
   license: MIT
   purls:
-  - pkg:pypi/pyproj?source=compressed-mapping
+  - pkg:pypi/pyproj?source=hash-mapping
   run_exports: {}
   size: 589978
   timestamp: 1787944733348
@@ -3676,7 +3676,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/idna?source=compressed-mapping
+  - pkg:pypi/idna?source=hash-mapping
   run_exports: {}
   size: 177433
   timestamp: 1787059857580
@@ -3745,7 +3745,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/narwhals?source=compressed-mapping
+  - pkg:pypi/narwhals?source=hash-mapping
   run_exports: {}
   size: 293989
   timestamp: 1787261063562
@@ -3897,7 +3897,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/setuptools?source=compressed-mapping
+  - pkg:pypi/setuptools?source=hash-mapping
   run_exports: {}
   size: 524488
   timestamp: 1786282924579
@@ -4361,7 +4361,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/brotli?source=compressed-mapping
+  - pkg:pypi/brotli?source=hash-mapping
   run_exports: {}
   size: 365183
   timestamp: 1786623042491
@@ -4615,7 +4615,7 @@ packages:
   - python_abi 3.13.* *_cp313
   license: BSD-3-Clause
   purls:
-  - pkg:pypi/kiwisolver?source=compressed-mapping
+  - pkg:pypi/kiwisolver?source=hash-mapping
   run_exports: {}
   size: 66279
   timestamp: 1787938514092
@@ -7119,7 +7119,7 @@ packages:
   - python_abi 3.14.* *_cp314
   license: BSD-3-Clause
   purls:
-  - pkg:pypi/kiwisolver?source=compressed-mapping
+  - pkg:pypi/kiwisolver?source=hash-mapping
   run_exports: {}
   size: 73212
   timestamp: 1787938458524
@@ -8765,7 +8765,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/pyproj?source=compressed-mapping
+  - pkg:pypi/pyproj?source=hash-mapping
   run_exports: {}
   size: 893897
   timestamp: 1786351867522
@@ -9166,21 +9166,21 @@ packages:
   run_exports: {}
   size: 11782
   timestamp: 1786614675939
-- conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.1-pyh4616a5c_0.conda
-  sha256: 9e31d569d0c50960ad13a51ba010546694f1288f62882e2215922cd2403739a7
-  md5: f7fa699aca4ba42112884aa788670f21
+- conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.2-pyh4616a5c_0.conda
+  sha256: e746833289650ff35f4bbd197f339756404eaab5c7900c029402faa6148f4251
+  md5: 40561c139bdcbdf45c27a44951acf742
   depends:
   - pandas >=3.0.3,<4
   - geopandas >=1.1.4,<2
-  - pyarrow >=24.0.0,<25
+  - pyarrow >=24.0.0,<27
   - numpy >=2.5.1,<3
   - scipy >=1.18.0,<2
   - python >=3.11
   - python *
   license: MIT
   run_exports: {}
-  size: 13089
-  timestamp: 1786884645820
+  size: 14994
+  timestamp: 1796672826426
 - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
   sha256: c5ca36745f5b0d0a2955b29e3c0bcaed87d558a26c5b5cb4e4cdbdfd185981b1
   md5: d91e4622c603480410b12722f82a8b0a
