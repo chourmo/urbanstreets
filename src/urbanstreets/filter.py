@@ -518,23 +518,57 @@ class BDTopoFilter(BDTopoData):
         self.data = self.data.loc[~mask]
 
     def drop_unnamed_deadends(self, threshold: float | None):
-        """Drop unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than threshold"""
+        """Drop dead-end branches of unnamed rural arcs (Chemin, Sentier, Route empierrée)
+        whose total length is at most threshold.
 
-        if threshold is not None:
-            graph = self.graph()
+        A branch starts at a dead end (node of degree 1) and follows unnamed rural arcs
+        through nodes of degree 2. It stops at a junction, at another dead end, or
+        before an arc that is named or not rural. A long track split in short arcs is
+        kept, as its branch is longer than threshold.
+        """
+        if threshold is None:
+            return
 
-            deadend_mask = self.is_deadend(graph)
-            length_mask = self.data.geometry.length > threshold
+        _s, _t = self.schema.source, self.schema.target
+        source = self.data[_s].to_numpy()
+        target = self.data[_t].to_numpy()
+        length = self.data.geometry.length.to_numpy()
+        rural = self.data["nature"].isin(["Chemin", "Sentier", "Route empierrée"])
+        candidate = (self.is_unnamed() & rural).fillna(False).to_numpy(dtype=bool)
 
-            # attribute mask
-            no_name_mask = self.is_unnamed()
+        # arcs at each node, a loop counting twice, kept for nodes of degree 1 or 2
+        ends = pd.DataFrame(
+            {
+                "node": pd.concat([self.data[_s], self.data[_t]], ignore_index=True),
+                "arc": list(range(len(self.data))) * 2,
+            }
+        )
+        degree = ends["node"].value_counts()
+        ends = ends.loc[ends["node"].map(degree).le(2).to_numpy()]
+        arcs_at = ends.groupby("node", sort=False)["arc"].agg(list).to_dict()
 
-            rural_cols = ["Chemin", "Sentier", "Route empierrée"]
-            rural_mask = self.data["nature"].isin(rural_cols)
+        to_drop = []
+        for tip in degree.index[degree.to_numpy() == 1]:
+            arc, node = arcs_at[tip][0], tip
+            branch, total = [], 0.0
+            while candidate[arc] and arc not in branch:
+                branch.append(arc)
+                total += length[arc]
+                if total > threshold:
+                    break
+                node = target[arc] if source[arc] == node else source[arc]
+                if degree[node] != 2:
+                    break
+                others = [a for a in arcs_at[node] if a != arc]
+                if not others:
+                    break
+                arc = others[0]
+            if branch and total <= threshold:
+                to_drop.extend(branch)
 
-            mask = ~(deadend_mask) | length_mask | (~no_name_mask) | (~rural_mask)
-
-            self.data = self.data.loc[mask].copy()
+        keep = pd.Series(True, index=self.data.index)
+        keep.iloc[to_drop] = False
+        self.data = self.data.loc[keep].copy()
 
     # -------------------------------------------------------------------------------------------------------------
     # merge linear arcs (no crossing, similar attributes, same direction)
