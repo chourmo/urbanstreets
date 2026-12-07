@@ -1,6 +1,5 @@
 ##utilities for urbanstreets
 
-import json
 from collections.abc import Generator
 
 import geopandas as gpd
@@ -8,7 +7,6 @@ import listandstruct as las
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
 
 def merge_linear_struct(
@@ -224,58 +222,23 @@ def is_changed_na(df, to_shift=1):
     return ~mask
 
 
-def to_geoparquet_safe(df, path, compression: str = "zstd"):
-    """Save to parquet, while preserving geopandas attributes and using pyarrow for native geospatial types"""
-
-    # save through pyarrow to store attrs and get the native pyarrow geography dtype
-    # check with future geopandas versions if this is still needed
-
-    # gpd.to_arrow delete attrs, so we need to add geometry column and metadata back
-
-    # private geopandas function: GeoDataFrame.to_arrow does not write the "geo"
-    # GeoParquet metadata (checked with geopandas 1.1.4), check it after upgrades
-    metadata = gpd.io.arrow._create_metadata(df)
-    metadata = {b"geo": json.dumps(metadata).encode("utf-8")}
-
-    if len(df.columns) > 1:
-        table = pa.Table.from_pandas(df.drop(columns="geometry"), preserve_index=False)
-        geoms = df["geometry"].to_arrow()
-        table = table.append_column("geometry", geoms)
-        metadata = table.schema.metadata | metadata
-    else:
-        table = pa.Table.from_arrays(
-            [pa.array(df["geometry"].to_arrow())], names=["geometry"]
-        )
-
-    # update metadata with geopandas attributes
-    table = table.replace_schema_metadata(metadata)
-
-    pq.write_table(table, path, compression=compression)
+def to_geoparquet_safe(df: gpd.GeoDataFrame, path, compression: str = "zstd") -> None:
+    """Save to GeoParquet, with the dataframe attrs, without the index, geometry last"""
+    geom = df.geometry.name
+    df = df[[c for c in df.columns if c != geom] + [geom]]
+    # geopandas >= 1.2 stores df.attrs in the parquet metadata
+    df.to_parquet(path, index=False, compression=compression)
 
 
 def from_geoparquet_safe(path, crs: str | None = None) -> gpd.GeoDataFrame:
-    """Read a geoparquet file while preserving geopandas attributes and using pyarrow for native geospatial types"""
+    """Read a GeoParquet file with pyarrow dtypes and its attrs.
 
-    df = pd.read_parquet(path, dtype_backend="pyarrow")
-
-    # preserve attrs, as they are drop by geopandas when set_geometry
-    _attrs = df.attrs.copy()
-
+    The crs is read from the file, unless crs is given.
+    """
+    # without types_mapper, pyarrow cannot rebuild nested struct and list dtypes
+    df = gpd.read_parquet(path, to_pandas_kwargs={"types_mapper": pd.ArrowDtype})
     if crs is not None:
-        _crs = crs
-    elif "crs" in _attrs:
-        _crs = _attrs["crs"]
-    else:
-        _crs = None
-
-    # restore geometry column and metadata
-    if "geometry" in df.columns:
-        df["geometry"] = gpd.GeoSeries.from_wkb(df["geometry"], crs=_crs)
-    else:
-        raise ValueError("No geometry column found in parquet file")
-
-    df = df.set_geometry("geometry", crs=_crs)
-    df.attrs = _attrs
+        df = df.set_crs(crs, allow_override=True)
     return df
 
 
