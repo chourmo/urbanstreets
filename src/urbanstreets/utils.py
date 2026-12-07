@@ -21,6 +21,9 @@ def merge_linear_struct(
 ):
     """Aggregate values into a list while dropping na or duplicates, add linear positions.
 
+    Rows must be sorted by id and position. Consecutive rows with the same value make
+    one range; a value stops at rows without value (a gap) and starts again after it.
+
     Arguments:
         - df : pd.DataFrame
         - id : str, column name for grouping
@@ -39,32 +42,23 @@ def merge_linear_struct(
     if drop_booleans and df[value].dtype == "bool[pyarrow]":
         _skip_bool = df[value].nunique(dropna=True) <= 1
 
-    # filter first and last by value and id
-    # value must exist
-    filtered = df.loc[df[value].notna(), [id, value, pos_start, pos_end]].copy()
-
-    # forward direction for value and start values
-    # can be first row
-    pos_mask = filtered[id] != filtered[id].shift(1)
-    pos_mask = pos_mask.fillna(True)
+    data = df[[id, value, pos_start, pos_end]].copy()
 
     # BUG if data in float16['pyarrow'], many operations are not implemented by pyarrow.
     # Convert to float32 and restore type at the end
-
-    _is_float_16 = filtered[value].dtype == "float16[pyarrow]"
+    _is_float_16 = data[value].dtype == "float16[pyarrow]"
     if _is_float_16:
-        filtered[value] = filtered[value].astype("float32[pyarrow]")
+        data[value] = data[value].astype("float32[pyarrow]")
 
-    # not same value as row above except if row above is None
-    _shifted = filtered[value].shift(1)
-    above_mask = (filtered[value] != _shifted) | (_shifted.isna())
-    res = filtered.loc[(pos_mask | above_mask), [id, value, pos_start]].copy()
+    # runs of consecutive rows with the same id and value, Na being a value: a run
+    # starts where the id or the value changes, and ends before the next run starts
+    run_start = is_changed_na(data[[id, value]]).any(axis=1)
+    run_end = run_start.shift(-1, fill_value=True)
 
-    # backward direction for end values
-    pos_mask = filtered[id] != filtered[id].shift(-1)
-    _shifted = filtered[value].shift(-1)
-    above_mask = (filtered[value] != _shifted) | (_shifted.isna())
-    res.loc[:, pos_end] = filtered.loc[(pos_mask | above_mask), pos_end].values
+    # runs without value are gaps: a value stops at a gap and does not span it
+    has_value = data[value].notna()
+    res = data.loc[run_start & has_value, [id, value, pos_start]].copy()
+    res.loc[:, pos_end] = data.loc[run_end & has_value, pos_end].values
 
     if _is_float_16:
         res[value] = res[value].astype("float16[pyarrow]")
