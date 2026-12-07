@@ -7,17 +7,19 @@ import pandas as pd
 import pandasgraph as pg
 import stringhelpers as sh
 
+from urbanstreets.base import BDTopoData
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import column_subset, to_geoparquet_safe
 
 
-class BDTopoParser:
+class BDTopoParser(BDTopoData):
     """
     Parse a bdtopo Geopackage file based on a BDTopoRouteSchema into a dataframe.
 
     Filters :
-        - drop dfci and not in service
-        - if rural is False : drop streets with route type chemin, not urban and without an adress
+        - keep only roads in service, drop dfci tracks
+        - if rural is False : drop chemins, sentiers and escaliers that are not urban
+          and have no address name
         - if metadata is True, add columns :
             - dates
             - methode_d_acquisition and precision
@@ -25,12 +27,12 @@ class BDTopoParser:
             - source
 
     Transformations :
-        - convert cleabs, itineraire_autre and lien_route_nommee to integers by removing the prefix
-        - rename columns :
-            - restriction
-            - liens vers
-            - matières dangeureuses
-        - convert non accessible for vl route_empierrée and chemin to sentier
+        - convert cleabs to integers by removing the prefix
+        - convert lists in text (such as itineraire_autre) to lists of integers
+        - single street name, from address names or collaborative names
+        - speed from vitesse_moyenne_vl, or vitesse_collaborative if missing
+        - empty strings and schema empty values to Na
+        - boolean columns based on schema values
         - add topology with source and target columns, based on a tolerance distance
     """
 
@@ -44,20 +46,21 @@ class BDTopoParser:
     ):
         """Init from a path and a schema object
 
-        Attributes :
+        Arguments :
             - path : path to file of geopackage
             - schema : a BDTopoRouteSchema object
             - tolerance : max distance between two linestring ends for topology
-            - rural : drop non urban chemins and sentiers, keep only urban roads, default False
+            - rural : keep the non urban chemins, sentiers and escaliers without address name,
+              default False
             - metadata : add metadata columns, default False
 
         Results :
             - self.data : a GeoDataFrame with the parsed data with some differences from bdtopo :
                 - single street name, integrating collaborative name if needed and concatenating both sides if different
-                - boolean columns for direction, access and amenities
-                - vehicle speed integrated from vitesse_collaborative if available, otherwise from vitesse_moyenne_vl
+                - boolean columns for road types and amenities
+                - vehicle speed from vitesse_moyenne_vl, or vitesse_collaborative if missing
                 - topology with source and target columns
-                - replace empry strings or "sans object" to pd.NA
+                - empty strings and schema empty values replaced by pd.NA
         """
 
         self.path = path
@@ -136,15 +139,8 @@ class BDTopoParser:
 
         return gdf
 
-    def update_dataframe_attrs(self):
-        """Add attributes to dataframe"""
-        attrs = self.schema.attrs()
-        # add crs to attrs
-        attrs["crs"] = self.data.crs.to_string() if self.data.crs else None
-        self.data.attrs.update(attrs)
-
     def restricted_geoms(self, min_area: int = 10000) -> gpd.GeoSeries:
-        """Return geometries within which access is resticted"""
+        """Return geometries within which access is restricted"""
 
         res = [
             self._read_gpkg(layer, ["geometry"], where)
@@ -155,7 +151,7 @@ class BDTopoParser:
         return res.loc[res.area >= min_area]
 
     def no_access_geoms(self, min_area: int = 10000) -> gpd.GeoSeries:
-        """Return geometries within which wlak is forbidden"""
+        """Return geometries within which walk is forbidden"""
 
         res = [
             self._read_gpkg(layer, ["geometry"], where)
@@ -167,8 +163,8 @@ class BDTopoParser:
 
     # --------------------------------------------------------------------------------------------------------------
     # Save files to parquet
-    def to_parquet(self, path: str, compression: str = "snappy") -> None:
-        """Save to parquet files : routes, restricted, no_access"""
+    def to_parquet(self, path: str | Path, compression: str = "snappy") -> None:
+        """Save to parquet files in the path folder, created if needed : routes, restricted, no_access"""
 
         if isinstance(path, str):
             _path = Path(path)
@@ -176,6 +172,7 @@ class BDTopoParser:
             _path = path
         else:
             raise TypeError("path must be a str or Path")
+        _path.mkdir(parents=True, exist_ok=True)
 
         _filepath = _path / self.schema.parser_file
         to_geoparquet_safe(self.data, _filepath, compression)
@@ -315,39 +312,8 @@ class BDTopoParser:
         for bool_col, subset in self.schema.bool_columns.items():
             self.data[bool_col] = self.schema_mask(subset)
 
-    def schema_mask(self, to_mask: dict | str) -> pd.Series:
-        """Return a boolean mask based on schema dict"""
-        if isinstance(to_mask, str):
-            _d = getattr(self.schema, to_mask)
-        elif isinstance(to_mask, dict):
-            _d = to_mask
-        else:
-            raise TypeError("to_mask must be a string or a dict")
-
-        mask = None
-        for col, values in column_subset(self.data.columns, _d):
-            if isinstance(values, str):
-                new_mask = self.data[col] == values
-            elif isinstance(values, list):
-                new_mask = self.data[col].isin(values)
-            if mask is None:
-                mask = new_mask
-            else:
-                mask |= new_mask
-        return mask.astype("boolean[pyarrow]")
-
-    def is_unnamed(self):
-        """Return a boolean mask if edge is unnamed (no name on left and right)"""
-        return self.data[self.schema.nom_rue].isna()
-
     # -------------------------------------------------------------------------------------------------------------
     # graph based functions
-
-    def graph(self, mask=None) -> pg.PandasGraph:
-        """Create a graph, optionnaly on a a subset of data"""
-        return pg.graph_with_mask(
-            self.data, self.schema.source, self.schema.target, mask=mask
-        )
 
     def set_topology(self, tolerance: float) -> None:
         """Set topology columns"""

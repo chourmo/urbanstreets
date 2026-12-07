@@ -152,7 +152,7 @@ def subset_mergeid(
     id_col: str,
     pos_col: str,
 ) -> pd.DataFrame:
-    """Return mergeid columns. Result is sorted by id and pos"""
+    """Split merge ids where unique columns change, in the id_col column. Result is sorted by id and pos"""
 
     # verify that the dataframe is sorted by id and pos
     index = pd.MultiIndex.from_frame(df[[id_col, pos_col]])
@@ -168,7 +168,7 @@ def subset_mergeid(
     mask_na &= _shift.notna().any(axis=1)
 
     mask |= mask_na
-    res["id"] = mask.astype("int64[pyarrow]").cumsum()
+    res[id_col] = mask.astype("int64[pyarrow]").cumsum()
     return res
 
 
@@ -232,6 +232,8 @@ def to_geoparquet_safe(df, path, compression: str = "zstd"):
 
     # gpd.to_arrow delete attrs, so we need to add geometry column and metadata back
 
+    # private geopandas function: GeoDataFrame.to_arrow does not write the "geo"
+    # GeoParquet metadata (checked with geopandas 1.1.4), check it after upgrades
     metadata = gpd.io.arrow._create_metadata(df)
     metadata = {b"geo": json.dumps(metadata).encode("utf-8")}
 
@@ -290,6 +292,14 @@ def column_subset(cols, mapper: dict | list, validate_values=False) -> Generator
 
 
 def map_dict(df, mapper, default=None):
+    """Map the values of a Series with a dict, keys can map to None for Na.
+
+    The result type comes from the first non None value of the mapper.
+    Values that are not keys of the mapper :
+        - are set to default if default is not None
+        - else are kept if the result type is the type of df, as for renaming values
+        - else are set to Na
+    """
 
     values = [x for x in mapper.values() if x is not None]
     if len(values) == 0:
@@ -313,11 +323,9 @@ def map_dict(df, mapper, default=None):
         res = pd.Series(pd.NA, index=df.index, dtype=_type)
 
     # convert mapper to value:[keys] to do loc once for each value
-    # drop None value as res is already filled with None
+    # keys mapped to None are set to Na, needed when res is a copy of df
     remap = {k: [] for k in set(mapper.values())}
     for key, value in mapper.items():
-        if value is None:
-            pass
         remap[value].append(key)
 
     for key, value in remap.items():

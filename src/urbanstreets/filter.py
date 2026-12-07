@@ -6,6 +6,7 @@ import listandstruct as las
 import pandas as pd
 import pandasgraph as pg
 
+from urbanstreets.base import BDTopoData
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     column_subset,
@@ -19,33 +20,27 @@ from urbanstreets.utils import (
 )
 
 
-class BDTopoFilter:
+class BDTopoFilter(BDTopoData):
     """
-    Parse a bdtopo Geopackage file based on a BDTopoRouteSchema into a dataframe.
+    Filter and simplify the streets parsed by BDTopoParser, read from its parquet cache.
 
-    Filters :
-        - drop dfci and not in service
-        - if rural is False : drop streets with route type chemin, not urban and without an adress
-        - if metadata is True, add columns :
-            - dates
-            - methode_d_acquisition and precision
-            - fictif
-            - source
+    Filters, on the graph of streets :
+        - drop unnamed loops that cars cannot use or that are not attached to another arc
+        - keep only large enough connected components
+        - drop short unnamed rural dead ends (Chemin, Sentier, Route empierrée)
 
     Transformations :
-        - convert cleabs, itineraire_autre and lien_route_nommee to integers by removing the prefix
-        - rename columns :
-            - restriction
-            - liens vers
-            - matières dangeureuses
         - convert non accessible for vl route_empierrée and chemin to sentier
-        - simplify position_sol : add a boolean gue_radier column if set, convert to integer
+        - move some nature and restriction values to a nature_detaillee column
         - modify acces_vehicule_leger, acces_pieton to nullable boolean :
             - True if access, False if no access, Na restricted access
-        - add acces_velo and acces_transport with same semantics as other acces
-        - add boolean direction columns for streets and bus :
-            - True if bidirectional. Reverse geometry and data of sens_circulation if needed
-        - add topology with source and target columns, based on a tolerance distance
+        - add acces_velo and acces_transit with same semantics as other acces
+        - restrict walk access on sentiers within restricted and no-access zones
+        - add boolean direction columns for cars, bus, bikes and walk :
+            - True or False for one way along or against the geometry, Na if bidirectional
+        - rename columns and values
+        - merge continuous arcs with the same attributes, with linear positions
+          for the values that change along a merged arc
     """
 
     def __init__(
@@ -56,13 +51,16 @@ class BDTopoFilter:
         length: int | None = 1000,
         merge_arcs: bool = True,
     ):
-        """Init from a path and a schema object
+        """Init from the cache folder of a BDTopoParser and a schema object
 
-        Attributes :
-            - parser : optional BDTopoParser object, if provided, path and schema are ignored
-            - components : minimum number of arcs in a connected component to keep, None for no filter
-            - length : maximum length of a chemin to keep, None for no filter
-
+        Arguments :
+            - path : folder where BDTopoParser.to_parquet saved its files
+            - schema : a BDTopoRouteSchema object
+            - components : minimum number of arcs in a connected component to keep,
+              0 to keep only the largest component, None for no filter
+            - length : unnamed rural dead ends shorter than length are dropped,
+              None for no filter
+            - merge_arcs : merge continuous arcs with the same attributes
         """
 
         if isinstance(path, str):
@@ -78,7 +76,7 @@ class BDTopoFilter:
         self.data = self._geoparquet_from_cache("parser_file")
         self.crs = self.data.crs
 
-        # graph based filtgering
+        # graph based filtering
         self.drop_unnamed_loops()
         self.filter_components(components)
         self.drop_unnamed_deadends(length)
@@ -89,7 +87,7 @@ class BDTopoFilter:
         self.split_nature_detaillee()
         self.normalize_velo()
 
-        # Change semantics of matières dangeureuses to True if forbidden else None to match other restrictions
+        # Change semantics of matières dangereuses to True if forbidden else None to match other restrictions
         col = "matieres_dangereuses_interdites"
         self.data.loc[~self.data[col], col] = pd.NA
 
@@ -99,7 +97,7 @@ class BDTopoFilter:
         self.fix_lanes()
         self.set_transit_acces()
 
-        # restiction geometries for walk and bike access
+        # restriction geometries for walk and bike access
         restricted = self._geoparquet_from_cache("restricted_file")["geometry"]
         no_access = self._geoparquet_from_cache("no_acces_file")["geometry"]
 
@@ -112,7 +110,7 @@ class BDTopoFilter:
         self.set_bike_direction()
         self.set_walk_direction()
 
-        # Homogeneize direction to True is acces is False
+        # Set direction to bidirectional (Na) if acces is False
         self.unique_dir_for_no_acces()
 
         # Rename columns, values and finalize data
@@ -140,15 +138,10 @@ class BDTopoFilter:
 
         return from_geoparquet_safe(_path, crs=self.crs)
 
-    def to_parquet(self, path, compression="zstd"):
+    def to_parquet(self, path: str | Path, compression: str = "zstd") -> None:
+        """Save the data to a parquet file, creating its folder if needed"""
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         to_geoparquet_safe(self.data, path, compression=compression)
-
-    def update_dataframe_attrs(self):
-        """Add attributes to dataframe"""
-        attrs = self.schema.attrs()
-        # add crs to attrs
-        attrs["crs"] = self.data.crs.to_string() if self.data.crs else None
-        self.data.attrs.update(attrs)
 
     # -------------------------------------------------------------------------------------------------------------
     # data functions
@@ -275,7 +268,7 @@ class BDTopoFilter:
         self.data[col] = df.astype("bool[pyarrow]")
 
     def set_bus_direction(self) -> None:
-        """Converts reserve_bus column to ints"""
+        """Add a boolean direction column for bus, combining car direction and bus lanes"""
 
         col = self.schema.dir_transit
         dir_col = self.schema.reserve_bus
@@ -327,7 +320,7 @@ class BDTopoFilter:
 
         res = forward & reverse
 
-        # if one direction is False and the other is Tru or one is NA, set bidirecionnal : pd.NA
+        # if one direction is False and the other is True or one is NA, set bidirectional : pd.NA
         mask = (forward & ~reverse) | (~forward & reverse)
         mask |= (forward.isna()) | (reverse.isna())
         res.loc[mask] = pd.NA
@@ -478,39 +471,8 @@ class BDTopoFilter:
             mask = self.data[acces] == False
             self.data.loc[mask, dir] = pd.NA
 
-    def schema_mask(self, to_mask: dict | str) -> pd.Series:
-        """Return a boolean mask based on schema dict"""
-        if isinstance(to_mask, str):
-            _d = getattr(self.schema, to_mask)
-        elif isinstance(to_mask, dict):
-            _d = to_mask
-        else:
-            raise TypeError("to_mask must be a string or a dict")
-
-        mask = None
-        for col, values in column_subset(self.data.columns, _d):
-            if isinstance(values, str):
-                new_mask = self.data[col] == values
-            elif isinstance(values, list):
-                new_mask = self.data[col].isin(values)
-            if mask is None:
-                mask = new_mask
-            else:
-                mask |= new_mask
-        return mask.astype("boolean[pyarrow]")
-
-    def is_unnamed(self):
-        """Return a boolean mask if edge is unnamed (no name on left and right)"""
-        return self.data[self.schema.nom_rue].isna()
-
     # -------------------------------------------------------------------------------------------------------------
     # graph based functions
-
-    def graph(self, mask=None) -> pg.PandasGraph:
-        """Create a graph, optionnaly on a a subset of data"""
-        return pg.graph_with_mask(
-            self.data, self.schema.source, self.schema.target, mask=mask
-        )
 
     def is_deadend(self, graph):
         """Return a boolean mask if edge is a deadend (on undirected graph)"""
@@ -521,7 +483,7 @@ class BDTopoFilter:
         return mask | self.data[self.schema.target].isin(deadend.index)
 
     def filter_components(self, comp_size: int | None):
-        """Filter components by minimum component size"""
+        """Filter components by minimum number of arcs, 0 to keep only the largest component"""
         if comp_size is not None:
             graph = self.graph()
             self.data = pg.filter_components(
@@ -556,7 +518,7 @@ class BDTopoFilter:
         self.data = self.data.loc[~mask]
 
     def drop_unnamed_deadends(self, threshold: float | None):
-        """Drop rows with length lower than threshold, no name and rural type, except deadends"""
+        """Drop unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than threshold"""
 
         if threshold is not None:
             graph = self.graph()
