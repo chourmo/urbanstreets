@@ -233,7 +233,7 @@ environments:
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.6-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.2-pyh4616a5c_0.conda
       - pypi: ./
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/branca-0.8.2-pyhd8ed1ab_0.conda
@@ -433,7 +433,7 @@ environments:
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.6-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.2-pyh4616a5c_0.conda
       - pypi: ./
       win-64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/backports.zstd-1.7.0-py314h680f03e_0.conda
@@ -633,7 +633,7 @@ environments:
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.6-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.2-pyh4616a5c_0.conda
       - pypi: ./
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
@@ -9318,9 +9318,9 @@ packages:
   run_exports: {}
   size: 15227
   timestamp: 1796673413607
-- conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.0-pyh4616a5c_0.conda
-  sha256: c5ca36745f5b0d0a2955b29e3c0bcaed87d558a26c5b5cb4e4cdbdfd185981b1
-  md5: d91e4622c603480410b12722f82a8b0a
+- conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.2-pyh4616a5c_0.conda
+  sha256: 26dfef7d529e502e5c788d08af6e326ed0626fec6c33e16b6097074cb5651bdb
+  md5: a5728dd7b707da81fb08e32949f6352f
   depends:
   - pandas >=3.0.5,<4
   - pandasgraph
@@ -9328,8 +9328,8 @@ packages:
   - python *
   license: MIT
   run_exports: {}
-  size: 5323
-  timestamp: 1786780296032
+  size: 6217
+  timestamp: 1796679570668
 - pypi: ./
   name: urbanstreets
   requires_dist:
