@@ -53,6 +53,11 @@ def test_reverse_swaps_sides_and_leaves_schema():
             "to": [2, 4],
             "insee_commune_gauche": ["13001", "13001"],
             "insee_commune_droite": ["13055", "13055"],
+            # left side 1 -> 9, right side 2 -> 10 along the geometry
+            "borne_debut_gauche": ["1", "1"],
+            "borne_fin_gauche": ["9", "9"],
+            "borne_debut_droite": ["2", "2"],
+            "borne_fin_droite": ["10", "10"],
             "reversed": [True, False],
             schema.dir_vl: [True, None],
             schema.dir_velo: [False, True],
@@ -65,6 +70,10 @@ def test_reverse_swaps_sides_and_leaves_schema():
             "to": "int64[pyarrow]",
             "insee_commune_gauche": "string[pyarrow]",
             "insee_commune_droite": "string[pyarrow]",
+            "borne_debut_gauche": "string[pyarrow]",
+            "borne_fin_gauche": "string[pyarrow]",
+            "borne_debut_droite": "string[pyarrow]",
+            "borne_fin_droite": "string[pyarrow]",
             "reversed": "bool[pyarrow]",
             schema.dir_vl: "bool[pyarrow]",
             schema.dir_velo: "bool[pyarrow]",
@@ -79,6 +88,10 @@ def test_reverse_swaps_sides_and_leaves_schema():
     assert (res.loc[0, "from"], res.loc[0, "to"]) == (2, 1)
     assert res.loc[0, "insee_commune_gauche"] == "13055"
     assert res.loc[0, "insee_commune_droite"] == "13001"
+    # reversed: the old right side becomes the left side, read from its end
+    bounds = ["borne_debut_gauche", "borne_fin_gauche", "borne_debut_droite", "borne_fin_droite"]
+    assert res.loc[0, bounds].tolist() == ["10", "2", "9", "1"]
+    assert res.loc[1, bounds].tolist() == ["1", "9", "2", "10"]
     assert list(res.geometry[0].coords) == [(1, 0), (0, 0)]
     assert values(res.loc[[0], [schema.dir_vl, schema.dir_velo, schema.dir_transit]].iloc[0]) == [False, True, None]
     # second row unchanged
@@ -130,3 +143,10 @@ def test_mask_to_na_keeps_existing_nulls():
 
     assert res.index.equals(s.index)
     assert pa.array(res.array).to_pylist() == [[1], None, None, [4]]
+
+
+def test_merge_takes_bounds_from_first_and_last_arcs():
+    # BDTopo: début is the first point and fin the last one, on both sides
+    agg = dict(BDTopoRouteSchema().merge_aggregation())
+    assert agg["borne_debut_gauche"] == agg["borne_debut_droite"] == "first"
+    assert agg["borne_fin_gauche"] == agg["borne_fin_droite"] == "last"
