@@ -99,3 +99,46 @@ def test_parser_to_parquet_creates_folder(tmp_path, monkeypatch):
     parser.to_parquet(folder)
     for name in ["parser_file", "restricted_file", "no_acces_file"]:
         assert (folder / getattr(parser.schema, name)).exists()
+
+
+# -------------------------------------------------------------------------------------
+# GeoParquet round trip
+
+
+def test_geoparquet_round_trip(tmp_path):
+    import pyarrow as pa
+
+    from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
+
+    struct = pa.array(
+        [{"debut": [0.0], "fin": [0.5], "valeur": [1]}, None],
+        type=pa.struct(
+            [
+                ("debut", pa.list_(pa.float32())),
+                ("fin", pa.list_(pa.float32())),
+                ("valeur", pa.list_(pa.int8())),
+            ]
+        ),
+    )
+    df = gpd.GeoDataFrame(
+        {"from": pd.Series([1, 2], dtype="int64[pyarrow]")},
+        geometry=[shapely.LineString([(0, 0), (1, 0)])] * 2,
+        crs=2154,
+        index=[5, 6],
+    )
+    # nested struct column after the geometry
+    df["lanes"] = pd.Series(struct, dtype=pd.ArrowDtype(struct.type), index=df.index)
+    df.attrs = {"source": "from", "crs": "EPSG:2154"}
+
+    path = tmp_path / "streets.parquet"
+    to_geoparquet_safe(df, path)
+    res = from_geoparquet_safe(path)
+
+    assert list(res.columns) == ["from", "lanes", "geometry"]
+    assert res.attrs == df.attrs
+    assert res.crs == df.crs
+    assert res["lanes"].dtype == df["lanes"].dtype
+    assert res.drop(columns="geometry").equals(
+        df[["from", "lanes"]].reset_index(drop=True)
+    )
+    assert from_geoparquet_safe(path, crs=4326).crs.to_epsg() == 4326
