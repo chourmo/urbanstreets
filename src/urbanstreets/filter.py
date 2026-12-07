@@ -123,7 +123,11 @@ class BDTopoFilter:
 
         # merge continuous arcs
         if merge_arcs:
-            self.data = self.merge_arcs(length)
+            self.data = self.merge_arcs()
+
+        # merging makes new loops, and access is now known: drop again the
+        # unnamed loops that cars cannot use
+        self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
 
         # add attributes to dataframe
         self.update_dataframe_attrs()
@@ -525,12 +529,27 @@ class BDTopoFilter:
                 comp_size,
             )
 
-    def drop_unnamed_loops(self):
-        """Drop unnamed loops (same source and target) and no name columns"""
+    def drop_unnamed_loops(self, no_car: pd.Series | None = None):
+        """Drop unnamed loops (same source and target) that cars cannot use.
 
-        mask = self.data[self.schema.source] == self.data[self.schema.target]
-        mask &= self.is_unnamed()
+        An unnamed loop at the end of a road, such as a turning loop, often
+        serves buildings: it is kept if cars can use it, even restricted to
+        residents, and it is attached to another arc.
 
+        Arguments:
+            - no_car : boolean mask of arcs that cars cannot use. By default,
+              BDTopo access value "Physiquement impossible", as in the
+              parsed data
+        """
+        _s, _t = self.schema.source, self.schema.target
+
+        loop = self.data[_s] == self.data[_t]
+        if no_car is None:
+            no_car = self.data[self.schema.acces_vl] == self.schema.noacces
+        others = self.data.loc[~loop]
+        attached = self.data[_s].isin(others[_s]) | self.data[_s].isin(others[_t])
+
+        mask = loop & self.is_unnamed() & (no_car.fillna(False) | ~attached)
         self.data = self.data.loc[~mask]
 
     def drop_unnamed_deadends(self, threshold: float | None):
@@ -555,7 +574,7 @@ class BDTopoFilter:
     # -------------------------------------------------------------------------------------------------------------
     # merge linear arcs (no crossing, similar attributes, same direction)
 
-    def merge_arcs(self, max_length: float) -> None:
+    def merge_arcs(self) -> gpd.GeoDataFrame:
 
         df = self.data.reset_index(drop=True)
 
@@ -567,12 +586,6 @@ class BDTopoFilter:
         cols = ["id", "pos", "reversed"]
         df[cols] = pg.MergeIds(df, self.schema.source, self.schema.target).ids()
         df = self.fill_missing_mergeids(df, "id", "pos", "reversed")
-
-        # drop unnamed loops and deadends after each iteration
-        self.drop_unnamed_loops()
-        self.drop_unnamed_deadends(max_length)
-
-        # fill mergeids nas
 
         # reverse content
         df = self.reverse(df, "reversed")

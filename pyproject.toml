@@ -24,6 +24,7 @@ listandstruct = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
 geometryhelpers = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
 stringhelpers = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
 pandasgraph = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
+pytest = ">=9.0.3,<10"
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-python", version = "0.*" }
@@ -50,3 +51,12 @@ stringhelpers = ">=0.2.0,<0.3"
 pandasgraph = ">=0.4.3,<0.5"
 
 [tool.pixi.tasks]
+test = "pytest"
+test-bdtopo = "pytest -m bdtopo"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not bdtopo'"
+markers = [
+    "bdtopo: runs the parser and the filter on a real BDTopo geopackage, given by the URBANSTREETS_BDTOPO environment variable",
+]
