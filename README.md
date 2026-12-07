@@ -1,26 +1,73 @@
-# urbantransit
-BDTopo parsing to parquet format and tools to use it
+# urbanstreets
 
-Projet Python gere par Pixi.
+Turn the roads of the French [BD TOPO®](https://geoservices.ign.fr/bdtopo) (IGN) into a street network in GeoParquet, ready for routing and analysis by car, bus, bike and walk.
 
-## Prerequis
+The work is done in two steps:
 
-- [Pixi](https://pixi.sh/latest/)
+1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`from` and `to` node ids). It saves the result, and the zones with restricted or no access, to a cache folder.
+2. `BDTopoFilter` reads that cache and produces the network: it drops small components and unusable arcs, sets access and direction for each mode, and merges continuous arcs with the same attributes.
 
 ## Installation
 
+The package is published on the `urbandev` channel of prefix.dev:
+
+```bash
+pixi add --channel https://prefix.dev/urbandev urbanstreets
+```
+
+## Usage
+
+```python
+from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema
+
+schema = BDTopoRouteSchema()
+
+# 1. parse a BD TOPO geopackage into a cache folder (created if needed)
+parser = BDTopoParser("BDT_3-5_GPKG_LAMB93_R93.gpkg", schema)
+parser.to_parquet("cache")
+
+# 2. filter the cached data into a street network
+streets = BDTopoFilter("cache", schema)
+streets.to_parquet("streets.parquet")
+```
+
+`streets.data` is a GeoDataFrame with one row per arc. Column names are given by the schema, and stored in the GeoDataFrame `attrs`:
+
+- `from`, `to`: node ids;
+- `acces_vehicule_leger`, `acces_transit`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted;
+- `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways;
+- `vitesse_moyenne_vl`, `length`, `nom_voie`, `nature`, `nature_detaillee`…;
+- values that change along a merged arc (number of lanes, width, bike lanes…) are lists with linear positions (`debut`, `fin`, from 0 to 1).
+
+### Options
+
+`BDTopoParser(path, schema, tolerance=0, rural=False, metadata=False)`:
+
+- `tolerance`: maximum distance between two line ends to join them in the topology;
+- `rural`: keep the non urban chemins, sentiers and escaliers without an address name;
+- `metadata`: add dates, sources and acquisition columns.
+
+`BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True)`:
+
+- `components`: minimum number of arcs of a connected component to keep, `0` to keep only the largest one, `None` for no filter;
+- `length`: unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than this length are dropped, `None` for no filter;
+- `merge_arcs`: merge continuous arcs with the same attributes.
+
+## Development
+
+The project uses [pixi](https://pixi.sh):
+
 ```bash
 pixi install
+pixi run test
 ```
 
-## Execution
+The `bdtopo` tests parse and filter a real BD TOPO geopackage, given by an environment variable. A whole region takes about 20 seconds:
 
 ```bash
-pixi run run
+URBANSTREETS_BDTOPO=/path/to/bdtopo.gpkg pixi run test-bdtopo
 ```
 
-## Structure
+## License
 
-- `src/urbanstreets/` : package Python
-- `pixi.toml` : environnement et taches Pixi
-- `pyproject.toml` : metadonnees et build Python
+MIT
