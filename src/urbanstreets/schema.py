@@ -419,10 +419,11 @@ class BDTopoRouteSchema:
             "amenagement_cyclable_gauche": "amenagement_cyclable_droit",
             "insee_commune_droite": "insee_commune_gauche",
             "insee_commune_gauche": "insee_commune_droite",
-            "borne_debut_droite": "borne_debut_gauche",
-            "borne_debut_gauche": "borne_debut_droite",
-            "borne_fin_droite": "borne_fin_gauche",
-            "borne_fin_gauche": "borne_fin_droite",
+            # reversing swaps both the sides and the ends of the arc
+            "borne_fin_droite": "borne_debut_gauche",
+            "borne_debut_droite": "borne_fin_gauche",
+            "borne_fin_gauche": "borne_debut_droite",
+            "borne_debut_gauche": "borne_fin_droite",
             "identifiant_voie_ban_gauche": "identifiant_voie_ban_droite",
             "identifiant_voie_ban_droite": "identifiant_voie_ban_gauche",
         }
@@ -527,8 +528,10 @@ class BDTopoRouteSchema:
             ),
             (self.target, "last"),
             ("importance", "min"),
-            ("borne_debut_gauche", "last"),
-            ("borne_fin_gauche", "first"),
+            # BDTopo bounds: début is the first point of the geometry and fin the
+            # last one, on both sides (digitizing direction)
+            ("borne_debut_gauche", "first"),
+            ("borne_fin_gauche", "last"),
             ("borne_debut_droite", "first"),
             ("borne_fin_droite", "last"),
             ("cleabs", "min"),
