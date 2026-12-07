@@ -434,21 +434,23 @@ class BDTopoFilter:
         # spatial selection on restricted and no_access
         mask_sentier = self.data["nature"] == "Sentier"
         if restricted is not None:
-            mask = res.sindex.query(
-                restricted, predicate="contains", output_format="dense"
-            )
-            mask = pd.Series(mask.any(), index=res.index)
-            mask &= mask_sentier
+            mask = self.within_zones(res, restricted) & mask_sentier
             res.loc[mask, col] = pd.NA
 
         if no_access is not None:
-            mask = res.sindex.query(
-                no_access, predicate="contains", output_format="dense"
-            )
-            mask = pd.Series(mask.any(), index=res.index)
-            res.loc[(mask) & (mask_sentier), col] = False
+            mask = self.within_zones(res, no_access) & mask_sentier
+            res.loc[mask, col] = False
 
         self.data[col] = res[col]
+
+    @staticmethod
+    def within_zones(df: gpd.GeoDataFrame, zones: gpd.GeoSeries) -> pd.Series:
+        """Boolean mask of the rows of df whose geometry is contained in one of the zones"""
+        # the query returns pairs of (zone, row) positions
+        _, rows = df.sindex.query(zones, predicate="contains")
+        mask = pd.Series(False, index=df.index)
+        mask.iloc[rows] = True
+        return mask
 
     def set_bike_acces(self):
         """Add a new acces_velo column, True if access, False if no access, Na if restricted"""
