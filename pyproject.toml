@@ -38,4 +38,15 @@ version = "0.1.4"
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
 
+# pixi-build-python does not read [project].dependencies: the conda package
+# gets its dependencies from here. Lower bounds are the versions in pixi.lock.
+[tool.pixi.package.run-dependencies]
+pandas = ">=3.0.5,<4"
+geopandas = ">=1.1.4,<2"
+pyarrow = ">=24.0.0,<27"
+listandstruct = ">=0.6.1,<0.7"
+geometryhelpers = ">=0.4.6,<0.5"
+stringhelpers = ">=0.2.0,<0.3"
+pandasgraph = ">=0.4.3,<0.5"
+
 [tool.pixi.tasks]
