@@ -112,7 +112,8 @@ class BDTopoParser:
     ) -> gpd.GeoDataFrame:
         """Parse Geopackage into streets"""
 
-        cols = self.schema.columns
+        # new list: += would extend the schema's own list
+        cols = list(self.schema.columns)
         if metadata:
             cols += self.schema.metadata_columns
 

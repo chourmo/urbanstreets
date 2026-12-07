@@ -388,12 +388,13 @@ class BDTopoFilter:
 
         col = "nombre_de_voies"
 
-        # if non accessible, set to NA
-        mask = ~self.data[self.schema.acces_vl]
+        # if non accessible, set to NA. Restricted access (NA) counts as
+        # accessible, as in fix_speed
+        mask = self.data[self.schema.acces_vl].eq(False).fillna(False)
         self.data.loc[mask, col] = pd.NA
 
         # if accessible, set minimum to 1
-        width_mask = (self.data[col] == 0) | self.data[col].isna()
+        width_mask = (self.data[col] == 0).fillna(False) | self.data[col].isna()
         self.data.loc[(~mask) & (width_mask), col] = 1
 
         # fix largeur_chaussee
@@ -647,7 +648,8 @@ class BDTopoFilter:
         """Reverse a dataframe with geometry and direction columns"""
 
         dir_cols = self.schema.reverse_booleans()
-        mapper = self.schema.reverse_gauche_droite
+        # copy, to leave the schema's dict unchanged
+        mapper = dict(self.schema.reverse_gauche_droite)
         mapper[self.schema.source] = self.schema.target
         mapper[self.schema.target] = self.schema.source
 

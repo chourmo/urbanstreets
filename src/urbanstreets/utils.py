@@ -191,6 +191,8 @@ def mask_to_na(df, mask):
             mask_array = mask.combine_chunks()
         elif isinstance(mask, pa.Array):
             mask_array = mask
+        # keep the nulls already in the array
+        mask_array = pc.or_(pc.fill_null(mask_array, False), array.is_null())
         res = pa.ListArray.from_arrays(array.offsets, array.values, mask=mask_array)
         res = res.to_pandas(types_mapper=pd.ArrowDtype)
         if isinstance(df, pd.Series):
