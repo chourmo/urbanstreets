@@ -5,7 +5,7 @@ dependencies = ["pandas", "geopandas", "pyarrow"]
 license = "MIT"
 name = "urbanstreets"
 requires-python = ">= 3.13"
-version = "0.1.8"
+version = "0.1.9"
 
 [build-system]
 build-backend = "hatchling.build"
@@ -34,7 +34,7 @@ urbanstreets = { path = ".", editable = true }
 
 [tool.pixi.package] 
 name = "urbanstreets"
-version = "0.1.8"
+version = "0.1.9"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
