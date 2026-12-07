@@ -20,10 +20,10 @@ preview = ["pixi-build"]
 pandas = ">=3.0.2,<4"
 geopandas = ">=1.2.0,<2"
 pyarrow = ">=24,<27"
-listandstruct = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
-geometryhelpers = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
-stringhelpers = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
-pandasgraph = { version = ">=0.1.0", channel = "https://prefix.dev/urbandev" }
+listandstruct = { version = ">=0.6.1,<0.7", channel = "https://prefix.dev/urbandev" }
+geometryhelpers = { version = ">=0.4.6,<0.5", channel = "https://prefix.dev/urbandev" }
+stringhelpers = { version = ">=0.2.2,<0.3", channel = "https://prefix.dev/urbandev" }
+pandasgraph = { version = ">=0.4.3,<0.5", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.0.3,<10"
 
 [tool.pixi.package.build]
