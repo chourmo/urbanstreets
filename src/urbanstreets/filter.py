@@ -125,6 +125,10 @@ class BDTopoFilter:
         if merge_arcs:
             self.data = self.merge_arcs()
 
+        # merging makes new loops, and access is now known: drop again the
+        # unnamed loops that cars cannot use
+        self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
+
         # add attributes to dataframe
         self.update_dataframe_attrs()
 
@@ -525,17 +529,23 @@ class BDTopoFilter:
                 comp_size,
             )
 
-    def drop_unnamed_loops(self):
+    def drop_unnamed_loops(self, no_car: pd.Series | None = None):
         """Drop unnamed loops (same source and target) that cars cannot use.
 
         An unnamed loop at the end of a road, such as a turning loop, often
         serves buildings: it is kept if cars can use it, even restricted to
         residents, and it is attached to another arc.
+
+        Arguments:
+            - no_car : boolean mask of arcs that cars cannot use. By default,
+              BDTopo access value "Physiquement impossible", as in the
+              parsed data
         """
         _s, _t = self.schema.source, self.schema.target
 
         loop = self.data[_s] == self.data[_t]
-        no_car = self.data[self.schema.acces_vl] == self.schema.noacces
+        if no_car is None:
+            no_car = self.data[self.schema.acces_vl] == self.schema.noacces
         others = self.data.loc[~loop]
         attached = self.data[_s].isin(others[_s]) | self.data[_s].isin(others[_t])
 
