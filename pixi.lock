@@ -237,7 +237,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.3.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.4-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.3-pyh4616a5c_0.conda
       - pypi: ./
       osx-arm64:
@@ -439,7 +439,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.4-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.3-pyh4616a5c_0.conda
       - pypi: ./
       win-64:
@@ -634,7 +634,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.4-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.3-pyh4616a5c_0.conda
       - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/1e/9d/9d188a08ff86dc26a9c37b998d1d2257f2b25710f0e0e116e920a19d9b84/pandas-3.1.2-cp315-cp315-win_amd64.whl
@@ -9196,7 +9196,8 @@ packages:
   - vc14_runtime >=14.44.35211
   license: Apache-2.0
   license_family: Apache
-  purls: []
+  purls:
+  - pkg:pypi/unicodedata2?source=hash-mapping
   run_exports: {}
   size: 416693
   timestamp: 1796324100840
@@ -9359,9 +9360,9 @@ packages:
   run_exports: {}
   size: 13584
   timestamp: 1796401516378
-- conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.3-pyh4616a5c_0.conda
-  sha256: b0c490ae7d8289daaaa4105774c5723368c25b494f6ca7b29e935ea266ff7697
-  md5: 270f9012581617b5fd9c3fb012c69a8f
+- conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.4.4-pyh4616a5c_0.conda
+  sha256: 20f9a8a28aa93da3ff7125202aeb228f91d0dcf6acc80bae588c89a80e69504d
+  md5: d1eee0c6105ea2314fbf870922a2891e
   depends:
   - pandas >=3.0.3,<4
   - geopandas >=1.1.4,<2
@@ -9372,8 +9373,8 @@ packages:
   - python *
   license: MIT
   run_exports: {}
-  size: 15227
-  timestamp: 1796673413607
+  size: 15329
+  timestamp: 1797697725702
 - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.3-pyh4616a5c_0.conda
   sha256: 88b874bc843e3028262493dea920e8660d34c5540d4ace78673587720ef39c26
   md5: e534b4e13e78c6b080bdde47eb6a288d
