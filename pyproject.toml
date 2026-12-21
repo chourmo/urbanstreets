@@ -22,8 +22,8 @@ geopandas = ">=1.2.1,<2"
 pyarrow = ">=26.0.1,<27"
 listandstruct = { version = ">=0.6.1,<0.7", channel = "https://prefix.dev/urbandev" }
 geometryhelpers = { version = ">=0.4.7,<0.5", channel = "https://prefix.dev/urbandev" }
-stringhelpers = { version = ">=0.2.3,<0.3", channel = "https://prefix.dev/urbandev" }
-pandasgraph = { version = ">=0.4.3,<0.5", channel = "https://prefix.dev/urbandev" }
+stringhelpers = { version = ">=0.2.5,<0.3", channel = "https://prefix.dev/urbandev" }
+pandasgraph = { version = ">=0.8.0,<0.9", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.2.0,<10"
 
 [tool.pixi.package.build]
@@ -47,8 +47,8 @@ geopandas = ">=1.2.0,<2"
 pyarrow = ">=24.0.0,<27"
 listandstruct = ">=0.6.1,<0.7"
 geometryhelpers = ">=0.4.6,<0.5"
-stringhelpers = ">=0.2.2,<0.3"
-pandasgraph = ">=0.4.3,<0.5"
+stringhelpers = ">=0.2.5,<0.3"
+pandasgraph = ">=0.8.0,<0.9"
 
 [tool.pixi.tasks]
 test = "pytest"
