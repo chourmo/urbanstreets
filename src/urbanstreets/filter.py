@@ -490,8 +490,9 @@ class BDTopoFilter(BDTopoData):
                 self.data,
                 self.schema.source,
                 self.schema.target,
-                graph,
-                comp_size,
+                graph=graph,
+                # 0 keeps the largest component only
+                min_size=comp_size or None,
             )
 
     def drop_unnamed_loops(self, no_car: pd.Series | None = None):
@@ -583,7 +584,7 @@ class BDTopoFilter(BDTopoData):
         df["time_vl"] = df["length"] / df[vitess_col]
 
         cols = ["id", "pos", "reversed"]
-        df[cols] = pg.MergeIds(df, self.schema.source, self.schema.target).ids()
+        df[cols] = pg.merge_chains(df, self.schema.source, self.schema.target)
         df = self.fill_missing_mergeids(df, "id", "pos", "reversed")
 
         # reverse content
