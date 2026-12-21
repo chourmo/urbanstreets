@@ -56,6 +56,6 @@ class BDTopoData:
 
     def graph(self, mask=None) -> pg.PandasGraph:
         """Create a graph, optionally on a subset of data"""
-        return pg.graph_with_mask(
+        return pg.PandasGraph.from_frame(
             self.data, self.schema.source, self.schema.target, mask=mask
         )
