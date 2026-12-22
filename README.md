@@ -37,7 +37,7 @@ streets.to_parquet("streets.parquet")
 - `acces_vehicule_leger`, `acces_transit`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted;
 - `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways;
 - `vitesse_moyenne_vl`, `length`, `nom_voie`, `nature`, `nature_detaillee`…;
-- car speed: BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars has at least 10 km/h;
+- car speed: BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted and bus only streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars or buses has at least 10 km/h;
 - values that change along a merged arc (number of lanes, width, bike lanes…) are lists with linear positions (`debut`, `fin`, from 0 to 1).
 
 ### Options
@@ -56,7 +56,7 @@ streets.to_parquet("streets.parquet")
 
 ### Using the network
 
-`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"tc"` (transit) and `"walk"`:
+`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"vae"` (electric bikes, on the streets of bikes), `"tc"` (transit) and `"walk"`:
 
 ```python
 from urbanstreets import Streets
@@ -64,6 +64,7 @@ from urbanstreets import Streets
 streets = Streets.from_parquet("streets.parquet")
 
 # streets open to the mode, with a travel time in seconds
+# travel_time and reverse_travel_time, along and against the geometry
 walk = streets.df_for_mode("walk", travel_time=True)
 
 # directed graph weighted by travel time: a pandasgraph GeoPandasGraph
@@ -71,7 +72,9 @@ graph = streets.graph_for_mode("vl")
 ```
 
 - `restricted=True` keeps the streets with a restricted access (NA) too;
-- travel times: car speed for cars, car speed or 20 km/h for transit, 5 km/h for walk and 15 km/h for bikes, plus 2 seconds on urban streets for walk and bikes, minus 10 % on bike lanes;
+- travel times: car speed for cars, car speed or 20 km/h for transit; 5 km/h for walk and 15 km/h for bikes on the flat;
+- walk speed changes with the slope as in the hiking function of Tobler (slopes clipped to 25 %); bike speed changes with the slope and the curvature (length / air distance - 1) as in the speed models of Flügel et al. (TØI, Oslo), for bicycles and electric bikes (slopes clipped to 10 %, curvature to 1.5); slopes come from the Z coordinates, so walk and bike times differ along and against the geometry;
+- walk and bikes get a crossing penalty on urban streets: 1 second for each end at a node of degree 3 or more, so 2 seconds between two crossings; none inside zones free of cars, connected components of at least 10 urban streets closed to cars and open to walk (or to bikes, for bikes), at nodes without a street open to cars; bikes save 10 % on bike lanes;
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
 - `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
 - `strokes` gives a stroke id to each arc, as in COINS (Tripathy et al., 2021): arcs that continue each other at the nodes, by the angle of their end segments, share an id; arcs are not merged;

@@ -181,20 +181,69 @@ def test_graph_for_mode(streets):
 
 
 def test_times(streets):
-    # 100 m at 5 km/h is 72 s, plus 2 s on the urban arc
+    # arc 0 climbs 10 m over 100 m: 72 s at 5 km/h divided by the Tobler ratio,
+    # exp(-3.5 * (0.15 - 0.05)); down, -10 % is as fast as the flat. Urban arc 0
+    # ends at a crossing (node 2, degree 3) and a dead end: 1 s
     walk = streets.walk_time()
-    assert walk.iloc[0] == pytest.approx(74.0)
+    assert walk.iloc[0] == pytest.approx(72 / np.exp(-0.35) + 1)
+    assert streets.walk_time(reverse=True).iloc[0] == pytest.approx(73.0)
     assert walk.iloc[1] == pytest.approx(72.0)
 
     # 100 m at 15 km/h is 24 s, minus 10 % with a bike lane
     bike = streets.bike_time()
     assert bike.iloc[1] == pytest.approx(21.6)
-    assert bike.iloc[2] == pytest.approx(24.0)
+    # arc 2 goes down 10 %: below -9 % class of the Oslo model, relative to the
+    # flat (half way between the -1-0 % and 0-1 % classes); up: above 9 %
+    flat = 0.0412 / 2
+    assert bike.iloc[2] == pytest.approx(24 / np.exp(0.0491 - flat))
+    up = streets.bike_time(reverse=True).iloc[2]
+    assert up == pytest.approx(24 / np.exp(-0.4267 - flat))
+    # electric bikes are less sensitive to the slope
+    vae = streets.time_for_mode("vae", reverse=True).iloc[2]
+    assert vae == pytest.approx(24 / np.exp(-0.3232 - 0.0196 / 2))
 
     # transit without car speed: 20 km/h
     assert streets.transit_time().iloc[4] == pytest.approx(100 * 3.6 / 20)
     assert pd.isna(streets.time_for_mode("vl").iloc[4])
     assert streets.time_for_mode("walk", default_speed=4).iloc[1] == pytest.approx(90)
+
+    # both directions in df_for_mode
+    walk_df = streets.df_for_mode("walk", travel_time=True)
+    assert walk_df.attrs["reverse_travel_time"] == "reverse_travel_time"
+    assert walk_df["reverse_travel_time"].iloc[0] == pytest.approx(73.0)
+
+
+def test_crossing_penalty(streets):
+    # only urban arcs: arc 0
+    assert list(streets.crossing_penalty()) == [1.0, 0, 0, 0, 0, 0]
+
+    # all arcs urban; degrees: nodes 2 and 3 are crossings (3 arcs), node 4 has 2
+    streets.data[streets.urbain] = True
+    assert list(streets.crossing_penalty()) == [1.0, 2.0, 1.0, 2.0, 0, 0]
+
+
+def test_curvature(streets):
+    # arc 3 goes up 50 m and down 50 m: 141.4 m for 100 m of air distance
+    curvature = streets.curvature()
+    assert curvature.iloc[0] == 0
+    assert curvature.iloc[3] == pytest.approx(np.sqrt(2) - 1)
+
+    # flat arc 3, no bike lane, not urban: the bike time grows with the curvature
+    bike = streets.bike_time()
+    length = streets.data[streets.length].iloc[3]
+    flat_time = length * 3.6 / 15
+    assert bike.iloc[3] == pytest.approx(flat_time * np.exp(0.2230 * (np.sqrt(2) - 1)))
+
+    # loops get the largest curvature
+    streets.data.loc[5, "geometry"] = shapely.LineString(
+        [(1000, 0), (1100, 0), (1100, 100), (1000, 0)]
+    )
+    assert streets.curvature().iloc[5] == 1.5
+
+
+def test_slope_without_z(streets):
+    streets.data = streets.data.set_geometry(streets.geometry.force_2d())
+    assert list(streets.slope_factor(lambda s: 1 + s, clip=0.1)) == [1.0] * 6
 
 
 def test_bike_time_unmerged_columns():
@@ -301,3 +350,35 @@ def test_strokes_errors(streets):
     streets.data.loc[5, "geometry"] = shapely.LineString([(1000, 0), (1000, 0)])
     with pytest.raises(ValueError, match="single distinct vertex"):
         streets.strokes()
+
+
+def zone_streets(walk: bool) -> Streets:
+    """Pedestrian (or bike only) arcs A-B, B-C, B-D, C-F, and a car street C-E.
+
+    Nodes: A 10, B 11, C 12, D 13, E 14, F 15; B and C have degree 3, every street
+    is urban.
+    """
+    df = make_data().iloc[[0] * 5].reset_index(drop=True)
+    df["from"] = pd.array([10, 11, 11, 12, 12], dtype="int64[pyarrow]")
+    df["to"] = pd.array([11, 12, 13, 14, 15], dtype="int64[pyarrow]")
+    car = [False, False, False, True, False]
+    df[SCHEMA.acces_vl] = pd.array(car, dtype="bool[pyarrow]")
+    df[SCHEMA.acces_pieton] = pd.array(
+        [walk if not c else True for c in car], dtype="bool[pyarrow]"
+    )
+    df[SCHEMA.acces_velo] = pd.array([True] * 5, dtype="bool[pyarrow]")
+    df.attrs = make_data().attrs
+    return Streets(df)
+
+
+def test_crossing_penalty_zones():
+    s = zone_streets(walk=True)
+    # zone of 4 pedestrian arcs: B is free of cars, C has the car street
+    assert list(s.crossing_penalty(zone_size=3)) == [0, 1, 0, 1, 1]
+    assert list(s.crossing_penalty(zone_size=5)) == [1, 2, 1, 1, 1]
+    assert list(s.crossing_penalty(zone_size=None)) == [1, 2, 1, 1, 1]
+
+    # bike only arcs: a zone for bikes, not for walk
+    s = zone_streets(walk=False)
+    assert list(s.crossing_penalty(zone_size=3)) == [1, 2, 1, 1, 1]
+    assert list(s.crossing_penalty(mode="velo", zone_size=3)) == [0, 1, 0, 1, 1]

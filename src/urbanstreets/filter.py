@@ -401,16 +401,19 @@ class BDTopoFilter(BDTopoData):
 
     def fix_speed(self, min_speed=10):
         """Fix vitesse_moyenne_vl column to be consistent with acces_vehicule_leger:
-        NA without access, the raw speed of the BDTopo rules for the streets with a
-        speed of 0 (restricted access), and at least min_speed"""
+        NA without car or bus access, the raw speed of the BDTopo rules for the
+        streets with a speed of 0 (restricted access, bus only), and at least
+        min_speed"""
 
         col = self.schema.vitesse_vl
 
-        # if non accessible, set speed to NA; restricted access (Na) is accessible
+        # if non accessible, set speed to NA; restricted access (Na) is accessible,
+        # and streets reserved to buses keep a speed for transit
         mask = self.data[self.schema.acces_vl].ne(False).fillna(True)
+        mask |= self.data[self.schema.reserve_bus].notna()
         self.data.loc[~mask, col] = pd.NA
 
-        # BDTopo gives a speed of 0 to restricted streets
+        # BDTopo gives a speed of 0 to restricted and bus only streets
         zero = mask & self.data[col].eq(0).fillna(False)
         self.data.loc[zero, col] = self.raw_speed(self.data.loc[zero])
 

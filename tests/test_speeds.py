@@ -35,7 +35,7 @@ def make_filter(rows: list[dict]) -> BDTopoFilter:
             "importance": [r.get("importance", 5) for r in rows],
             "urbain": [r.get("urbain") for r in rows],
             "largeur_de_chaussee": [r.get("largeur_de_chaussee") for r in rows],
-            "reserve_aux_bus": [None] * n,
+            "reserve_aux_bus": [r.get("reserve_aux_bus") for r in rows],
             "nature_de_la_restriction": [None] * n,
         },
         geometry=[shapely.LineString([(i, 0), (i + 1, 0)]) for i in range(n)],
@@ -73,6 +73,21 @@ def test_zero_speed_is_restricted():
     f.fix_speed()
     # raw speed of importance 5, rural: 55
     assert values(f.data[SPEED]) == [30, 30, 55, 20, 55, None]
+
+
+def test_bus_speed():
+    f = make_filter(
+        [
+            {VL: "Libre", SPEED: 30},
+            {VL: "Libre", SPEED: 0, "reserve_aux_bus": "Double sens"},
+            {VL: "Libre", SPEED: 25, "reserve_aux_bus": "Double sens"},
+        ]
+    )
+    f.set_vl_acces()
+    f.fix_speed()
+    # closed to cars, but a speed for buses: raw speed of importance 5 if 0
+    assert values(f.data[VL]) == [True, False, False]
+    assert values(f.data[SPEED]) == [30, 55, 25]
 
 
 def test_raw_speed_rules():
