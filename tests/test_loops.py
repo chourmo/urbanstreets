@@ -11,7 +11,8 @@ NAME, ACCESS = SCHEMA.nom_rue, SCHEMA.acces_vl
 
 
 def make_filter(rows: list[tuple]) -> BDTopoFilter:
-    """A BDTopoFilter holding rows of (from, to, name, access), without reading files."""
+    """A BDTopoFilter holding rows of (from, to, name, access), without reading
+    files."""
     f = object.__new__(BDTopoFilter)
     f.schema = SCHEMA
     f.data = pd.DataFrame(rows, columns=[S, T, NAME, ACCESS]).astype(
@@ -72,4 +73,4 @@ def test_no_car_mask():
     no_car = pd.Series([False, True, pd.NA, False], dtype="boolean")
     f.drop_unnamed_loops(no_car)
     # the loop at 2 is dropped, the loop at 1 has an unknown access and is kept
-    assert sorted(zip(f.data[S], f.data[T])) == [(1, 1), (1, 2), (3, 2)]
+    assert sorted(zip(f.data[S], f.data[T], strict=True)) == [(1, 1), (1, 2), (3, 2)]

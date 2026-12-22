@@ -19,7 +19,8 @@ def merge_linear_struct(
     drop_booleans: bool = False,
     drop_first_last_pos: bool = True,
 ):
-    """Aggregate values into a list while dropping na or duplicates, add linear positions.
+    """Aggregate values into a list while dropping na or duplicates, add linear
+    positions.
 
     Rows must be sorted by id and position. Consecutive rows with the same value make
     one range; a value stops at rows without value (a gap) and starts again after it.
@@ -31,8 +32,11 @@ def merge_linear_struct(
         - pos_end : str, column name for end positions
         - value : str, column name for values to aggregate
         - value_name : str, name of the value column in the struct
-        - drop_booleans : bool, if True, skip boolean columns if it has only Na or one boolean value
-        - drop_first_last_pos : bool, if True, drop first and last positions if they are equal to 0 and 1 respectively, except if value is boolean and drop_booleans is True
+        - drop_booleans : bool, if True, skip boolean columns if it has only Na or one
+          boolean value
+        - drop_first_last_pos : bool, if True, drop first and last positions if they
+          are equal to 0 and 1 respectively, except if value is boolean and
+          drop_booleans is True
 
     Returns:
         - pd.Series of struct of lists, with linear positions and values"""
@@ -117,7 +121,8 @@ def merge_aggregate(
 
 
 def merge_sided(df, cols: dict[str, dict[str, str]] | dict[str, str]):
-    """Merge df columns based on a dict with two values for left and right, values are columns with replace values.
+    """Merge df columns based on a dict with two values for left and right, values
+    are columns with replace values.
 
     Return a pd.Series and list of columns to drop"""
 
@@ -125,7 +130,8 @@ def merge_sided(df, cols: dict[str, dict[str, str]] | dict[str, str]):
         raise TypeError("cols must be a dict")
 
     if not all(isinstance(x, dict) for x in cols.values()):
-        # single case of one column for each side : revert keys and values and rename columns
+        # single case of one column for each side : revert keys and values and rename
+        # columns
         rename = {v: k for k, v in cols.items()}
         res = df[list(cols.values())].rename(columns=rename)
         return las.struct_array(res), list(rename.keys())
@@ -144,7 +150,8 @@ def subset_mergeid(
     id_col: str,
     pos_col: str,
 ) -> pd.DataFrame:
-    """Split merge ids where unique columns change, in the id_col column. Result is sorted by id and pos"""
+    """Split merge ids where unique columns change, in the id_col column. Result is
+    sorted by id and pos"""
 
     # verify that the dataframe is sorted by id and pos
     index = pd.MultiIndex.from_frame(df[[id_col, pos_col]])
@@ -165,34 +172,48 @@ def subset_mergeid(
 
 
 def mask_to_na(df, mask):
-    """Replace values in a Series by Na where mask is True"""
+    """Replace values in a Series by Na where mask is True, Na in mask meaning False.
 
-    # much faster method for pyarrow backed series, as it avoids copying the whole series
-    if is_pyarrow_backed(df):
-        if isinstance(df, pd.Series):
-            array = pa.array(df)
-        elif isinstance(df, pa.ChunkedArray):
-            array = df.combine_chunks()
-        elif isinstance(df, pa.Array):
-            array = df
-        else:
-            raise TypeError("df must be a pandas Series or a pyarrow Array")
-        if isinstance(mask, pd.Series):
-            mask_array = pa.array(mask)
-        elif isinstance(mask, pa.ChunkedArray):
-            mask_array = mask.combine_chunks()
-        elif isinstance(mask, pa.Array):
-            mask_array = mask
-        # keep the nulls already in the array
-        mask_array = pc.or_(pc.fill_null(mask_array, False), array.is_null())
-        res = pa.ListArray.from_arrays(array.offsets, array.values, mask=mask_array)
-        res = res.to_pandas(types_mapper=pd.ArrowDtype)
-        if isinstance(df, pd.Series):
-            res.index = df.index
+    Arguments:
+        - df : pandas Series, or pyarrow Array or ChunkedArray
+        - mask : boolean pandas Series, pyarrow Array or ChunkedArray, numpy array
+          or list, of the length of df
+
+    Returns:
+        - a pandas Series, with the index of df if df is a Series
+    """
+
+    if not is_pyarrow_backed(df):
+        res = df.copy()
+        res.loc[pd.Series(mask, index=df.index).fillna(False).astype(bool)] = pd.NA
         return res
 
-    res = df.copy()
-    res.loc[mask] = pd.NA
+    if isinstance(df, pd.Series):
+        array = pa.array(df)
+    elif isinstance(df, pa.ChunkedArray):
+        array = df.combine_chunks()
+    else:
+        array = df
+
+    if isinstance(mask, pa.ChunkedArray):
+        mask_array = mask.combine_chunks()
+    elif isinstance(mask, pa.Array):
+        mask_array = mask
+    else:
+        mask_array = pa.array(mask, type=pa.bool_())
+    mask_array = pc.fill_null(mask_array, False)
+
+    if isinstance(array, pa.ListArray | pa.LargeListArray):
+        # much faster for lists: only the validity bitmap is rebuilt, the values
+        # are not copied. Keep the nulls already in the array
+        mask_array = pc.or_(mask_array, array.is_null())
+        res = type(array).from_arrays(array.offsets, array.values, mask=mask_array)
+    else:
+        res = pc.if_else(mask_array, pa.scalar(None, type=array.type), array)
+
+    res = res.to_pandas(types_mapper=pd.ArrowDtype)
+    if isinstance(df, pd.Series):
+        res.index = df.index
     return res
 
 
@@ -236,15 +257,14 @@ def from_geoparquet_safe(path, crs: str | None = None) -> gpd.GeoDataFrame:
     return df
 
 
-def column_subset(cols, mapper: dict | list, validate_values=False) -> Generator:
-    """Create a generator of columns within cols that correspond to a mapper list or dict"""
+def column_subset(cols, mapper: dict | list) -> Generator:
+    """Create a generator of columns within cols that correspond to a mapper list or
+    dict"""
 
     if isinstance(mapper, list):
         return (x for x in mapper if x in cols)
     elif not isinstance(mapper, dict):
         raise TypeError("Mapper must be a dict or a list")
-    if validate_values:
-        return ((x, y) for x, y in mapper.items() if x in cols and y in cols)
     return ((x, y) for x, y in mapper.items() if x in cols)
 
 

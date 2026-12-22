@@ -64,7 +64,9 @@ def test_map_dict_same_type_keeps_other_values():
 
 
 def test_map_dict_other_type_sets_na():
-    s = pd.Series(["Libre", "Physiquement impossible", "Autre"], dtype="string[pyarrow]")
+    s = pd.Series(
+        ["Libre", "Physiquement impossible", "Autre"], dtype="string[pyarrow]"
+    )
     res = map_dict(s, {"Libre": True, "Physiquement impossible": False, "x": None})
     assert values(res) == [True, False, None]
 

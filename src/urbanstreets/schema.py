@@ -1,12 +1,29 @@
 from dataclasses import dataclass, field
 
+# bike lane values of BDTopo and their short names; BDTopoFilter.normalize_velo adds
+# the direction to the values of the amenagement_cyclable columns
+BIKE_LANES = {
+    "Piste cyclable": "Piste",
+    "Bande cyclable": "Bande",
+    "Aménagement mixte hors voie verte": "Mixte",
+    "Double sens cyclable non matérialisé": "Double sens",
+    "Goulotte ou rampe": "Rampe",
+}
+BIKE_LANE_DIRECTIONS = ("", " bidi", " contresens")
+
+
+def bike_lane_names() -> dict[str, str]:
+    """Short names of the bike lane values, with their directions"""
+    return {
+        name + direction: short + direction
+        for name, short in BIKE_LANES.items()
+        for direction in BIKE_LANE_DIRECTIONS
+    }
+
 
 @dataclass(frozen=True)
 class BDTopoRouteSchema:
     """Schema for BDTopo route data"""
-
-    version: int = 1
-    bdtopo_version: int = 2026
 
     # layers
     route_layer: str = "troncon_de_route"
@@ -42,10 +59,7 @@ class BDTopoRouteSchema:
     bidi = None
 
     ## access values
-    libre: str = "Libre"
-    restricted: str = "Restreint aux ayants droit"
     noacces: str = "Physiquement impossible"
-    peage: str = "A péage"
 
     # other
     nom_rue: str = "nom_voie"
@@ -65,43 +79,58 @@ class BDTopoRouteSchema:
 
     # struct columns
     struct_value = "valeur"
-    struct_key = "type"
 
     largeur_chaussee_mini: int = 2  # per lane
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # route queries
 
-    # base query, to only keep existing rows
+    # base query of every layer, to only keep existing rows
     shared_query: str = 'etat_de_l_objet="En service"'
 
     # drop dfci rows
     route_dfci_query: str = " and (piste_dfci IS NULL OR NOT piste_dfci)"
 
-    # drop rural rows, keep urban or not chemin and with an adress, used by urban parameter
-    route_rural_query: str = " AND ((urbain) OR ((nature != 'Sentier') AND (nature!='Chemin')  AND (nature != 'Escalier') ) OR (nom_voie_ban_gauche IS NOT NULL) OR (nom_voie_ban_droite IS NOT NULL))"
+    # used when the parser's rural parameter is False: keep the urban arcs, the arcs
+    # that are not Sentier, Chemin or Escalier, and the arcs with an address name
+    route_rural_query: str = (
+        " AND ((urbain) OR ((nature != 'Sentier') AND (nature!='Chemin')  AND "
+        "(nature != 'Escalier') ) OR (nom_voie_ban_gauche IS NOT NULL) OR "
+        "(nom_voie_ban_droite IS NOT NULL))"
+    )
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # other tables queries
 
-    # query for restricted areas for walk : key is Geopackage table, value is a query
+    # zones where walk access is restricted: key is a Geopackage table, value is a query
     restricted_query: dict[str, str] = field(
         default_factory=lambda: {
             "cimetiere": "",
-            "zone_d_activite_ou_d_interet": ' and ((nature IN ("Hôpital", "Maison de retraite", "Stade", "Golf", "Hippodrome", "Université", "Parc des expositions", "Camping")) or (nature_detaillee ="Parc"))',
+            "zone_d_activite_ou_d_interet": (
+                ' and ((nature IN ("Hôpital", "Maison de retraite", "Stade", "Golf", '
+                '"Hippodrome", "Université", "Parc des expositions", "Camping")) or '
+                '(nature_detaillee ="Parc"))'
+            ),
         }
     )
 
-    # query for accessible areas for walk : key is Geopackage table, value is a query
+    # zones where walk is forbidden (no access): key is a Geopackage table, value is a
+    # query
     acces_query: dict[str, str] = field(
         default_factory=lambda: {
-            "zone_d_activite_ou_d_interet": ' and (nature IN ("Carrière", "Déchèterie", "Enceinte militaire", "Sports mécaniques"))',
-            "equipement_de_transport": ' and (nature = "Port") and ((nature_detaillee != "Port de plaisance") or (nature_detaillee IS NULL))',
+            "zone_d_activite_ou_d_interet": (
+                ' and (nature IN ("Carrière", "Déchèterie", "Enceinte militaire", '
+                '"Sports mécaniques"))'
+            ),
+            "equipement_de_transport": (
+                ' and (nature = "Port") and ((nature_detaillee != "Port de plaisance") '
+                "or (nature_detaillee IS NULL))"
+            ),
             "aerodrome": ' and (nature = "Aérodrome")',
         }
     )
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # import
 
     # columns to extract from bdtopo for routes
@@ -185,7 +214,7 @@ class BDTopoRouteSchema:
         }
     )
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # remap values
 
     # copy column=value in a new column nature_detaillee
@@ -228,7 +257,8 @@ class BDTopoRouteSchema:
         }
     )
 
-    # keys are column of type string list, values are the prefix to remove before converting to a list of ints
+    # keys are column of type string list, values are the prefix to remove before
+    # converting to a list of ints
     str_list: dict[str, str] = field(
         default_factory=lambda: {
             "liens_vers_route_nommee": {
@@ -265,7 +295,8 @@ class BDTopoRouteSchema:
         }
     )
 
-    # Map value to Na : most common values should be Na so that they are not grouped in dict or arent meaningful for analysis
+    # Map value to Na : most common values should be Na so that they are not grouped in
+    # dict or arent meaningful for analysis
     map_na: dict[str, list[str] | float | bool] = field(
         default_factory=lambda: {
             "position_par_rapport_au_sol": ["0", "Gué ou radier"],
@@ -310,33 +341,7 @@ class BDTopoRouteSchema:
         }
     )
 
-    # prefixes for streets, no need to capitalize the first caracter, as it will be done in the finalization step. Used to identify street names in nom_collaboratif columns
-    street_prefixes: list[str] = field(
-        default_factory=lambda: [
-            "Avenue",
-            "Boulevard",
-            "Rue",
-            "Place",
-            "Chemin",
-            "Sentier",
-            "Route",
-            "Allée",
-            "Allee",
-            "Impasse",
-            "Voie",
-            "Passage",
-            "Quai",
-            "Traverse",
-            "Promenade",
-            "Crête",
-            "Ancienne Route",
-            "Ancienne route",
-            "Ancien Chemin",
-            "Ancien chemin",
-        ]
-    )
-
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # finalization of data
 
     # columns to drop
@@ -379,37 +384,15 @@ class BDTopoRouteSchema:
                 "Rond-point": "Route",
                 "Bac ou liaison maritime": "Maritime",
             },
-            "nature_detaillee": {
-                "Piste cyclable": "Piste",
-                "Bande cyclable": "Bande",
-                "Aménagement mixte hors voie verte": "Mixte",
-                "Double sens cyclable non matérialisé": "Double sens",
-                "Goulotte ou rampe": "Rampe",
-            },
-            "amenagement_cyclable_gauche": {
-                "Piste cyclable": "Piste",
-                "Piste cyclable bidi": "Piste bidi",
-                "Piste cyclable contresens": "Piste contresens",
-                "Bande cyclable": "Bande",
-                "Bande cyclable bidi": "Bande bidi",
-                "Bande cyclable contresens": "Bande contresens",
-                "Aménagement mixte hors voie verte": "Mixte",
-                "Aménagement mixte hors voie verte bidi": "Mixte bidi",
-                "Aménagement mixte hors voie verte contresens": "Mixte contresens",
-                "Double sens cyclable non matérialisé": "Double sens",
-                "Goulotte ou rampe": "Rampe",
-            },
-            "amenagement_cyclable_droit": {
-                "Piste cyclable": "Piste",
-                "Bande cyclable": "Bande",
-                "Aménagement mixte hors voie verte": "Mixte",
-                "Double sens cyclable non matérialisé": "Double sens",
-                "Goulotte ou rampe": "Rampe",
-            },
+            "nature_detaillee": dict(BIKE_LANES),
+            # the same names on both sides, as merging arcs swaps the sides of the
+            # reversed arcs
+            "amenagement_cyclable_gauche": bike_lane_names(),
+            "amenagement_cyclable_droit": bike_lane_names(),
         }
     )
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # merge linear arcs
 
     # Revers Gauche Droite column names when merging
@@ -493,7 +476,7 @@ class BDTopoRouteSchema:
         ]
     )
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # merging attribute function
 
     def merge_unique_cols(self) -> list[str]:
@@ -546,7 +529,7 @@ class BDTopoRouteSchema:
 
         return agg
 
-    # --------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # attribute functions
 
     def attrs(self) -> dict[str, str]:

@@ -1,11 +1,22 @@
 [project]
 authors = [{name = "chourmo", email = "vincenttinet@icloud.com"}]
 description = "Transform and analyse streets data from BDTopo in a parquet format"
-dependencies = ["pandas>=3.1.2,<4", "geopandas", "pyarrow>=26.0.1,<27"]
+# same bounds as [tool.pixi.package.run-dependencies], checked by the CI.
+# listandstruct, geometryhelpers, stringhelpers and pandasgraph are also required,
+# with the bounds of run-dependencies, but they are only published on the
+# https://prefix.dev/urbandev conda channel: listing them here would make the
+# editable PyPI install of this package fail, as they are not on PyPI. Install
+# urbanstreets as a conda package (pixi) to get them.
+dependencies = [
+  "pandas>=3.0.5,<4",
+  # geopandas 1.2 stores the dataframe attrs in the parquet files
+  "geopandas>=1.2.0,<2",
+  "pyarrow>=24.0.0,<27",
+]
 license = "MIT"
 name = "urbanstreets"
 requires-python = ">= 3.13"
-version = "0.3.0"
+version = "0.3.1"
 
 [build-system]
 build-backend = "hatchling.build"
@@ -25,6 +36,26 @@ geometryhelpers = { version = ">=0.4.7,<0.5", channel = "https://prefix.dev/urba
 stringhelpers = { version = ">=0.2.7,<0.3", channel = "https://prefix.dev/urbandev" }
 pandasgraph = { version = ">=0.16.0,<2", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.2.0,<10"
+ruff = ">=0.17.8,<0.18"
+
+# the oldest supported versions, tested by the CI: Python 3.13 and the lower
+# bounds of the run-dependencies
+[tool.pixi.feature.oldest.dependencies]
+python = "3.13.*"
+pandas = "3.0.5.*"
+geopandas = "1.2.0.*"
+pyarrow = "24.0.0.*"
+listandstruct = { version = "0.6.1.*", channel = "https://prefix.dev/urbandev" }
+geometryhelpers = { version = "0.4.6.*", channel = "https://prefix.dev/urbandev" }
+stringhelpers = { version = "0.2.7.*", channel = "https://prefix.dev/urbandev" }
+pandasgraph = { version = "0.16.0.*", channel = "https://prefix.dev/urbandev" }
+pytest = ">=9.2.0,<10"
+
+[tool.pixi.feature.oldest.pypi-dependencies]
+urbanstreets = { path = ".", editable = true }
+
+[tool.pixi.environments]
+oldest = { features = ["oldest"], no-default-feature = true }
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-python", version = "0.*" }
@@ -34,13 +65,14 @@ urbanstreets = { path = ".", editable = true }
 
 [tool.pixi.package] 
 name = "urbanstreets"
-version = "0.3.0"
+version = "0.3.1"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
 
 # pixi-build-python does not read [project].dependencies: the conda package
-# gets its dependencies from here. Lower bounds are the versions in pixi.lock.
+# gets its dependencies from here. Lower bounds are the oldest supported versions,
+# tested by the CI in the oldest environment.
 [tool.pixi.package.run-dependencies]
 pandas = ">=3.0.5,<4"
 geopandas = ">=1.2.0,<2"
@@ -53,6 +85,16 @@ pandasgraph = ">=0.16.0,<2"
 [tool.pixi.tasks]
 test = "pytest"
 test-bdtopo = "pytest -m bdtopo"
+lint = "ruff check src tests"
+format = "ruff format src tests"
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import sorting, bugbear, pyupgrade
+select = ["E", "W", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

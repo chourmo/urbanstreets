@@ -39,19 +39,23 @@ def make_filter(arcs: list[tuple]) -> BDTopoFilter:
 
 
 def kept(f: BDTopoFilter) -> list[tuple[int, int]]:
-    return sorted(zip(f.data[SCHEMA.source], f.data[SCHEMA.target]))
+    return sorted(zip(f.data[SCHEMA.source], f.data[SCHEMA.target], strict=True))
 
 
 def test_short_branch_dropped_whole():
     # tip 1 - 2 - 100 (junction): 300 + 300 m, unnamed chemins
-    f = make_filter(ROADS + [(1, 2, "Chemin", None, 300), (2, 100, "Chemin", None, 300)])
+    f = make_filter(
+        ROADS + [(1, 2, "Chemin", None, 300), (2, 100, "Chemin", None, 300)]
+    )
     f.drop_unnamed_deadends(1000)
     assert kept(f) == [(100, 101), (100, 102)]
 
 
 def test_long_track_of_short_arcs_kept():
     # 12 arcs of 100 m from tip 1 to the junction: 1200 m > 1000 m
-    track = [(i, i + 1, "Sentier", None, 100) for i in range(1, 12)] + [(12, 100, "Sentier", None, 100)]
+    track = [(i, i + 1, "Sentier", None, 100) for i in range(1, 12)] + [
+        (12, 100, "Sentier", None, 100)
+    ]
     f = make_filter(ROADS + track)
     f.drop_unnamed_deadends(1000)
     assert len(f.data) == len(ROADS) + len(track)
@@ -59,7 +63,10 @@ def test_long_track_of_short_arcs_kept():
 
 def test_unnamed_tail_of_a_named_road():
     # tip 1 - 2 unnamed chemin, then 2 - 100 named road: only the tail is dropped
-    f = make_filter(ROADS + [(1, 2, "Chemin", None, 200), (2, 100, "Route à 1 chaussée", "Rue C", 200)])
+    f = make_filter(
+        ROADS
+        + [(1, 2, "Chemin", None, 200), (2, 100, "Route à 1 chaussée", "Rue C", 200)]
+    )
     f.drop_unnamed_deadends(1000)
     assert (1, 2) not in kept(f)
     assert (2, 100) in kept(f)

@@ -12,12 +12,20 @@ def merge(ids, values, starts, ends, dtype="string[pyarrow]") -> dict:
         {"id": ids, "v": values, "debut": starts, "fin": ends},
         index=range(100, 100 + len(ids)),
     ).astype(
-        {"id": "int64[pyarrow]", "v": dtype, "debut": "float32[pyarrow]", "fin": "float32[pyarrow]"}
+        {
+            "id": "int64[pyarrow]",
+            "v": dtype,
+            "debut": "float32[pyarrow]",
+            "fin": "float32[pyarrow]",
+        }
     )
-    res = merge_linear_struct(df, "id", "debut", "fin", "valeur", "v", drop_first_last_pos=False)
+    res = merge_linear_struct(
+        df, "id", "debut", "fin", "valeur", "v", drop_first_last_pos=False
+    )
     rows = pa.array(res.array).to_pylist()
     return {
-        i: (r["debut"], r["fin"], r["valeur"]) for i, r in zip(res.index, rows)
+        i: (r["debut"], r["fin"], r["valeur"])
+        for i, r in zip(res.index, rows, strict=True)
     }
 
 
