@@ -53,6 +53,28 @@ streets.to_parquet("streets.parquet")
 - `length`: unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than this length are dropped, `None` for no filter;
 - `merge_arcs`: merge continuous arcs with the same attributes.
 
+### Using the network
+
+`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"tc"` (transit) and `"walk"`:
+
+```python
+from urbanstreets import Streets
+
+streets = Streets.from_parquet("streets.parquet")
+
+# streets open to the mode, with a travel time in seconds
+walk = streets.df_for_mode("walk", travel_time=True)
+
+# directed graph weighted by travel time: a pandasgraph GeoPandasGraph
+graph = streets.graph_for_mode("vl")
+```
+
+- `restricted=True` keeps the streets with a restricted access (NA) too;
+- travel times: car speed for cars, car speed or 20 km/h for transit, 5 km/h for walk and 15 km/h for bikes, plus 2 seconds on urban streets for walk and bikes, minus 10 % on bike lanes;
+- `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
+- `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
+- `match` matches other lines, such as transit lines, to the streets of a mode.
+
 ## Development
 
 The project uses [pixi](https://pixi.sh):
