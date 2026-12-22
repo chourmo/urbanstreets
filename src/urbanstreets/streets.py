@@ -14,6 +14,8 @@ from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
 MODES = {
     "vl": ("acces_vl", "dir_vl"),
     "velo": ("acces_velo", "dir_velo"),
+    # electric bike: the streets of bikes, with its own travel times
+    "vae": ("acces_velo", "dir_velo"),
     "tc": ("acces_transit", "dir_transit"),
     "walk": ("acces_pieton", "dir_pieton"),
 }
@@ -36,6 +38,42 @@ COLUMN_ATTRS = (
 
 # attrs of the direction values and of the bike lane column
 VALUE_ATTRS = ("forward", "backward", "bidi", "amenagement_cyclable")
+
+
+def _walk_ratio(slope: np.ndarray) -> np.ndarray:
+    """Walking speed relative to the flat, Tobler's hiking function"""
+    return np.exp(-3.5 * (np.abs(slope + 0.05) - 0.05))
+
+
+# bike speed models of Flügel et al. (TØI, Oslo, Table 5.1, speedmodel_TRPa_final):
+# log-speed coefficients by link gradient class, relative to the 0-1 % class, and
+# of the horizontal curvature index (length / air distance - 1), for the bicycle and
+# the electric bike. Gradients are given at the centre of their class.
+OSLO_GRADIENTS = np.array(
+    [-10, -8, -6.5, -5.5, -4.5, -3.5, -2.5, -1.5, -0.5]
+    + [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 8, 10]
+)
+OSLO_BIKE = {
+    False: np.array(
+        [0.0491, 0.1081, 0.1357, 0.1795, 0.1802, 0.1494, 0.1124, 0.0589, 0.0412]
+        + [0, -0.0973, -0.1299, -0.1951, -0.2669, -0.3034, -0.3854, -0.3949, -0.4267]
+    ),
+    True: np.array(
+        [0.0518, 0.0617, 0.1228, 0.1861, 0.1488, 0.1196, 0.0779, 0.0312, 0.0196]
+        + [0, -0.0376, -0.077, -0.0778, -0.1218, -0.1448, -0.1807, -0.2434, -0.3232]
+    ),
+}
+OSLO_CURVATURE = {False: -0.2230, True: -0.1945}
+# the largest curvature index of the Oslo data
+OSLO_MAX_CURVATURE = 1.5
+
+
+def _bike_ratio(slope: np.ndarray, electric: bool = False) -> np.ndarray:
+    """Cycling speed relative to the flat, from the Oslo gradient classes linearly
+    interpolated, 1 for a slope of 0"""
+    coef = OSLO_BIKE[electric]
+    flat = np.interp(0, OSLO_GRADIENTS, coef)
+    return np.exp(np.interp(slope * 100, OSLO_GRADIENTS, coef) - flat)
 
 
 class _Column:
@@ -221,7 +259,8 @@ class Streets:
         Arguments :
             - mode : one of "vl", "velo", "tc", "walk"
             - restricted : keep the streets with a restricted access (Na) too
-            - travel_time : add a travel_time column, in seconds
+            - travel_time : add travel_time and reverse_travel_time columns, in
+              seconds, along and against the geometry
 
         Returns :
             - a GeoDataFrame with source, target, direction and geometry columns,
@@ -247,7 +286,11 @@ class Streets:
         }
         if travel_time:
             df["travel_time"] = self.time_for_mode(mode).loc[df.index]
+            df["reverse_travel_time"] = self.time_for_mode(mode, reverse=True).loc[
+                df.index
+            ]
             df.attrs["travel_time"] = "travel_time"
+            df.attrs["reverse_travel_time"] = "reverse_travel_time"
 
         return df
 
@@ -256,7 +299,7 @@ class Streets:
 
     def graph_for_mode(self, mode: str, restricted: bool = False) -> pg.GeoPandasGraph:
         """Directed graph of the streets open to the mode, weighted by travel time
-        in seconds.
+        in seconds, along and against the geometry.
 
         Arguments :
             - mode : one of "vl", "velo", "tc", "walk"
@@ -271,6 +314,7 @@ class Streets:
             df.attrs["source"],
             df.attrs["target"],
             weights=df.attrs["travel_time"],
+            reverse_weights=df.attrs["reverse_travel_time"],
             forward=self.is_forward(mode, df.index),
             backward=self.is_backward(mode, df.index),
         )
@@ -432,11 +476,15 @@ class Streets:
     # ----------------------------------------------------------------------------------
     # modal times
 
-    def time_for_mode(self, mode: str, default_speed: float | None = None) -> pd.Series:
-        """Travel time in seconds of each street for the mode.
+    def time_for_mode(
+        self, mode: str, default_speed: float | None = None, reverse: bool = False
+    ) -> pd.Series:
+        """Travel time in seconds of each street for the mode, along the geometry,
+        or against it if reverse.
 
         default_speed, in km/h, replaces the default speed of the walk, bike and
-        transit times; it is ignored for cars, that use the car speed column.
+        transit times; it is ignored for cars, that use the car speed column. Car
+        and transit times are the same in both directions.
         """
         self.validate_mode(mode)
 
@@ -446,10 +494,12 @@ class Streets:
         if mode == "vl":
             return self.car_time()
         elif mode == "velo":
-            return self.bike_time(**speed)
+            return self.bike_time(**speed, reverse=reverse)
+        elif mode == "vae":
+            return self.bike_time(**speed, reverse=reverse, electric=True)
         elif mode == "tc":
             return self.transit_time(**speed)
-        return self.walk_time(**speed)
+        return self.walk_time(**speed, reverse=reverse)
 
     @staticmethod
     def travel_time(length, speed_kmh):
@@ -470,31 +520,54 @@ class Streets:
         return self.travel_time(self.data[self.length], speed)
 
     def walk_time(
-        self, default_speed: float = 5, urban_penalty: float = 2.0
+        self,
+        default_speed: float = 5,
+        urban_penalty: float = 2.0,
+        reverse: bool = False,
+        zone_size: int | None = 10,
     ) -> pd.Series:
-        """Travel time of a pedestrian at default_speed, plus urban_penalty
-        seconds on urban streets (crossings)"""
+        """Travel time of a pedestrian, along the geometry or against it if reverse.
+
+        The speed is default_speed on the flat, changed by the slope as in the
+        hiking function of Tobler, 6 * exp(-3.5 * abs(slope + 0.05)) km/h, relative
+        to its flat speed; slopes are clipped to 25 %. Urban streets get a crossing
+        penalty, except in pedestrian zones of at least zone_size streets, see
+        crossing_penalty.
+        """
         if self.length is None:
             self.cache_lengths()
-        time = self.travel_time(self.data[self.length], default_speed)
-        time.loc[self.data[self.urbain].notna()] += urban_penalty
-        return time
+        factor = self.slope_factor(_walk_ratio, clip=0.25, reverse=reverse)
+        time = self.travel_time(self.data[self.length], default_speed) * factor
+        return time + self.crossing_penalty(urban_penalty, "walk", zone_size)
 
     def bike_time(
         self,
         default_speed: float = 15,
         bike_lane_bonus: float = 0.1,
         urban_penalty: float = 2.0,
+        reverse: bool = False,
+        electric: bool = False,
+        zone_size: int | None = 10,
     ) -> pd.Series:
-        """Travel time of a bike at default_speed, plus urban_penalty seconds on
-        urban streets (crossings), minus bike_lane_bonus (a ratio) on streets with
-        a bike lane"""
+        """Travel time of a bike, along the geometry or against it if reverse.
+
+        The speed is default_speed on the flat and straight streets, changed by the
+        slope and the curvature as in the speed models of Flügel et al. (TØI,
+        Oslo), for the bicycle or the electric bike: slopes are clipped to 10 %,
+        the curvature index (length / air distance - 1) to 1.5. Urban streets get a
+        crossing penalty, except in pedestrian or bike zones of at least zone_size
+        streets, see crossing_penalty, and the time is reduced by
+        bike_lane_bonus (a ratio) on streets with a bike lane.
+        """
         if self.length is None:
             self.cache_lengths()
-        time = self.travel_time(self.data[self.length], default_speed)
-
-        # penalty at crossings in urban areas
-        time.loc[self.data[self.urbain].notna()] += urban_penalty
+        factor = self.slope_factor(
+            lambda slope: _bike_ratio(slope, electric), clip=0.10, reverse=reverse
+        )
+        factor = factor * np.exp(-OSLO_CURVATURE[electric] * self.curvature())
+        time = self.travel_time(self.data[self.length], default_speed) * factor
+        mode = "vae" if electric else "velo"
+        time = time + self.crossing_penalty(urban_penalty, mode, zone_size)
 
         # bonus for bike lanes: one column for merged arcs, one per side otherwise
         lanes = [
@@ -510,6 +583,100 @@ class Streets:
             time.loc[self.data[lanes].notna().any(axis=1)] *= 1 - bike_lane_bonus
 
         return time
+
+    def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:
+        """Horizontal curvature index of each street: 2D length / distance between
+        its ends - 1, 0 for a straight street, clipped to clip (loops get clip)"""
+        geometry = self.geometry.reset_index(drop=True)
+        xy = geometry.get_coordinates()
+        line, c = xy.index.to_numpy(), xy[["x", "y"]].to_numpy()
+        first = np.flatnonzero(np.r_[True, line[1:] != line[:-1]])
+        last = np.r_[first[1:], len(line)] - 1
+        air = np.hypot(*(c[last] - c[first]).T)
+        length = geometry.length.to_numpy()
+        index = np.divide(length, air, out=np.full(len(air), np.inf), where=air > 0)
+        return pd.Series(np.clip(index - 1, 0, clip), index=self.data.index)
+
+    def crossing_penalty(
+        self, penalty: float = 2.0, mode: str = "walk", zone_size: int | None = 10
+    ) -> pd.Series:
+        """Crossing penalty in seconds of each urban street: half the penalty for
+        each end at a crossing, a node of degree 3 or more on the whole network.
+        A street between two crossings gets the penalty, a dead end half of it.
+
+        Crossings inside a zone free of cars get no penalty: a node of a connected
+        component of at least zone_size urban streets dedicated to pedestrians
+        (closed to cars, open to walk), or to bikes for the "velo" and "vae" modes
+        too, where every street is closed to cars. None for no zone.
+        """
+        src, tgt = self.data[self.source], self.data[self.target]
+        degree = pd.concat([src, tgt]).value_counts()
+        crossing = degree >= 3
+
+        if zone_size is not None:
+            urban = self.data[self.urbain].notna()
+            car_closed = self.data[self.acces_vl].eq(False).fillna(False)
+            zone = self._zone_nodes(
+                car_closed & self.is_full_acces("walk") & urban, zone_size
+            )
+            if mode in ("velo", "vae"):
+                bike = self._zone_nodes(
+                    car_closed & self.is_full_acces("velo") & urban, zone_size
+                )
+                nodes = zone.index.union(bike.index)
+                zone = zone.reindex(nodes, fill_value=False) | bike.reindex(
+                    nodes, fill_value=False
+                )
+            # nodes where every street is closed to cars
+            car_free = (
+                pd.concat([car_closed, car_closed])
+                .groupby(pd.concat([src, tgt]).to_numpy())
+                .all()
+            )
+            crossing &= ~(zone.reindex(crossing.index, fill_value=False) & car_free)
+
+        ends = src.map(crossing).astype(int) + tgt.map(crossing).astype(int)
+        urban = self.data[self.urbain].notna()
+        return (ends * penalty / 2).where(urban, 0.0).astype(float)
+
+    def _zone_nodes(self, mask: pd.Series, size: int) -> pd.Series:
+        """Boolean Series indexed by node, True for the nodes of the connected
+        components of the masked streets with at least size streets"""
+        df = self.data.loc[mask.to_numpy()]
+        if df.empty:
+            return pd.Series(dtype=bool)
+        comp = pg.components(df, self.source, self.target)
+        big = comp.map(comp.value_counts()).ge(size).to_numpy()
+        nodes = pd.concat([df[self.source], df[self.target]])
+        return pd.Series(np.tile(big, 2), index=nodes.to_numpy()).groupby(level=0).any()
+
+    def slope_factor(self, ratio, clip: float, reverse: bool = False) -> pd.Series:
+        """Ratio of the travel time with the slope to the travel time on the flat,
+        for each street, along the geometry or against it if reverse.
+
+        ratio gives the speed relative to the flat speed from the slopes, as a
+        numpy array of ratios (0.05 for 5 %), clipped to +/- clip. The slope of
+        each segment is its height difference over its 2D length; streets without
+        Z coordinates are flat.
+        """
+        geometry = self.geometry.reset_index(drop=True)
+        xyz = geometry.get_coordinates(include_z=True)
+        line, c = xyz.index.to_numpy(), xyz[["x", "y", "z"]].to_numpy()
+
+        same = line[1:] == line[:-1]
+        line = line[1:][same]
+        dx = np.hypot(np.diff(c[:, 0]), np.diff(c[:, 1]))[same]
+        dz = np.nan_to_num(np.diff(c[:, 2])[same])
+        slope = np.divide(dz, dx, out=np.zeros_like(dz), where=dx > 0)
+        if reverse:
+            slope = -slope
+        slope = np.clip(slope, -clip, clip)
+
+        n = len(geometry)
+        time = np.bincount(line, dx / ratio(slope), minlength=n)
+        flat = np.bincount(line, dx, minlength=n)
+        factor = np.divide(time, flat, out=np.ones(n), where=flat > 0)
+        return pd.Series(factor, index=self.data.index)
 
     # ----------------------------------------------------------------------------------
     # geometry metrics
