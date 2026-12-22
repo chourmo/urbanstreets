@@ -96,11 +96,15 @@ The `oldest` environment has the oldest supported versions of Python and of the 
 pixi run -e oldest pytest
 ```
 
+`tests/test_pipeline.py` writes a small synthetic BD TOPO geopackage and runs it through the parser, the filter and `Streets`.
+
 The `bdtopo` tests parse and filter a real BD TOPO geopackage, given by an environment variable. A whole region takes about 20 seconds:
 
 ```bash
 URBANSTREETS_BDTOPO=/path/to/bdtopo.gpkg pixi run test-bdtopo
 ```
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

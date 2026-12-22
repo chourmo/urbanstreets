@@ -1,0 +1,564 @@
+"""End to end test: a small synthetic BDTopo geopackage through BDTopoParser,
+BDTopoFilter and Streets.
+
+The geopackage is written by the test, with the layers, columns and value formats
+of BDTopo (troncon_de_route and the zone layers). Coordinates are in Lambert 93,
+in metres from an origin, with Z.
+
+                R              (o)
+                :               H
+                :               #
+                F ============= G ----- J ----- K ~ ~ ~ T
+                |               |       |      (o)
+    M - - A --- B ----- C ----- D ----- E
+          :                             :
+          + . . . . . . . . . . . . . . +
+
+    = pedestrian street, # stairs, : and ~ paths, (o) loops; 100 m between columns
+    of nodes
+
+- M-A: unnamed rural Route empierrée dead end, dropped by the filter
+- A-B-C-D-E: avenue; B-C and C-D have the same attributes but another width
+  and a bike lane on C-D: merged into one arc B-D
+- B-F: one way street; F-G: pedestrian street, closed to cars
+- D-G: steep street, one way against the geometry
+- E-J: bus lane, car speed 0; G-J: car speed 0, open in BDTopo, so restricted
+  for cars, and J-K is a pocket behind it, restricted too
+- G-H: stairs; a closed unnamed loop at H, dropped
+- K: unnamed turning loop, open to cars, kept, restricted as it is in the pocket;
+  K-T: path in a port, no walk
+- F-R: path in a cemetery, restricted walk
+- A-E: bike path, below the avenue
+- dropped by the parser: an arc not in service, a DFCI track, a rural unnamed
+  path; dropped by the filter: an isolated road
+"""
+
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pytest
+import shapely
+
+from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema, Streets
+from urbanstreets.utils import from_geoparquet_safe
+
+SCHEMA = BDTopoRouteSchema()
+S, T = SCHEMA.source, SCHEMA.target
+CRS = "EPSG:2154"
+X0, Y0 = 890_000, 6_250_000
+TOLERANCE = 1e-6  # metres
+
+# nodes (x, y, z), in metres from (X0, Y0)
+NODES = {
+    "M": (-200, 0, 10),
+    "A": (0, 0, 10),
+    "B": (100, 0, 10),
+    "C": (200, 0, 10),
+    "D": (300, 0, 10),
+    "E": (400, 0, 10),
+    "F": (100, 100, 10),
+    "G": (300, 100, 20),
+    "H": (300, 200, 40),
+    "J": (400, 100, 20),
+    "K": (500, 100, 20),
+    "T": (650, 100, 20),
+    "R": (100, 200, 10),
+    "P": (2000, 0, 0),
+    "Q": (2100, 0, 0),
+}
+
+AVENUE = {
+    "importance": "3",
+    "nombre_de_voies": 2,
+    "largeur_de_chaussee": 7.0,
+    "vitesse_moyenne_vl": 40,
+    "nom_voie_ban_gauche": "Avenue de la Gare",
+    "nom_voie_ban_droite": "Avenue de la Gare",
+    "identifiant_voie_ban_gauche": "99001_0001",
+    "identifiant_voie_ban_droite": "99001_0001",
+    "liens_vers_route_nommee": "ROUTNOMM0000000000000001",
+}
+PATH = {
+    "nature": "Sentier",
+    "importance": "6",
+    "nombre_de_voies": None,
+    "largeur_de_chaussee": None,
+    "vitesse_moyenne_vl": 0,
+    "acces_vehicule_leger": "Physiquement impossible",
+    "sens_de_circulation": "Sans objet",
+}
+
+
+def named(name: str, ban_id: str) -> dict:
+    return {
+        "nom_voie_ban_gauche": name,
+        "nom_voie_ban_droite": name,
+        "identifiant_voie_ban_gauche": ban_id,
+        "identifiant_voie_ban_droite": ban_id,
+    }
+
+
+# arcs: (key, nodes or (x, y, z) points, BDTopo values different from the default)
+ARCS = [
+    ("dead_end", "MA", {"nature": "Route empierrée", "urbain": False}),
+    ("avenue_ab", "AB", AVENUE),
+    ("avenue_bc", "BC", AVENUE),
+    (
+        "avenue_cd",
+        "CD",
+        AVENUE
+        | {
+            "largeur_de_chaussee": 9.0,
+            "amenagement_cyclable_droit": "Bande cyclable",
+            "sens_amenagement_cyclable_droit": "Sens direct",
+        },
+    ),
+    # no BDTopo speed: the collaborative speed is used
+    (
+        "avenue_de",
+        "DE",
+        AVENUE | {"vitesse_moyenne_vl": None, "vitesse_collaborative": 45},
+    ),
+    (
+        "one_way",
+        "BF",
+        named("Rue du Marché", "99001_0002") | {"sens_de_circulation": "Sens direct"},
+    ),
+    (
+        "pedestrian",
+        "FG",
+        named("Rue des Écoles", "99001_0003")
+        | {"acces_vehicule_leger": "Physiquement impossible", "vitesse_moyenne_vl": 0},
+    ),
+    (
+        "steep",
+        "DG",
+        named("Montée du Fort", "99001_0004") | {"sens_de_circulation": "Sens inverse"},
+    ),
+    (
+        "bus_lane",
+        "EJ",
+        named("Boulevard des Bus", "99001_0005")
+        | {
+            "importance": "4",
+            "vitesse_moyenne_vl": 0,
+            "reserve_aux_bus": "Double sens",
+        },
+    ),
+    (
+        "zero_speed",
+        "GJ",
+        named("Rue de l'Usine", "99001_0006") | {"vitesse_moyenne_vl": 0},
+    ),
+    ("pocket", "JK", named("Impasse de l'Usine", "99001_0007")),
+    (
+        "turning_loop",
+        [(500, 100, 20), (550, 150, 20), (550, 50, 20), (500, 100, 20)],
+        {"vitesse_moyenne_vl": 10},
+    ),
+    ("stairs", "GH", PATH | {"nature": "Escalier"}),
+    (
+        "closed_loop",
+        [(300, 200, 40), (350, 250, 40), (250, 250, 40), (300, 200, 40)],
+        PATH,
+    ),
+    ("port_path", "KT", PATH | named("Sentier du Port", "99001_0008")),
+    ("cemetery_path", "FR", PATH | named("Allée du Cimetière", "99001_0009")),
+    (
+        "bike_path",
+        [(0, 0, 10), (0, -100, 10), (400, -100, 10), (400, 0, 10)],
+        PATH | {"nature_de_la_restriction": "Piste cyclable"},
+    ),
+    ("isolated", "PQ", named("Route isolée", "99002_0001") | {"insee": "99002"}),
+    # dropped by the parser
+    (
+        "in_project",
+        [(100, 0, 10), (100, -50, 10)],
+        named("Rue Future", "99001_0010") | {"etat_de_l_objet": "En projet"},
+    ),
+    (
+        "dfci",
+        [(400, 0, 10), (400, -300, 10)],
+        {"nature": "Chemin", "urbain": False, "piste_dfci": True},
+    ),
+    ("rural_path", [(-200, 0, 10), (-200, -300, 10)], PATH | {"urbain": False}),
+]
+
+DEFAULT = {
+    "nature": "Route à 1 chaussée",
+    "importance": "5",
+    "position_par_rapport_au_sol": "0",
+    "nombre_de_voies": 1,
+    "largeur_de_chaussee": 4.0,
+    "itineraire_vert": False,
+    "urbain": True,
+    "vitesse_moyenne_vl": 30,
+    "acces_vehicule_leger": "Libre",
+    "acces_pieton": None,
+    "nature_de_la_restriction": None,
+    "periode_de_fermeture": None,
+    "restriction_de_hauteur": None,
+    "restriction_de_poids_total": None,
+    "restriction_de_poids_par_essieu": None,
+    "restriction_de_largeur": None,
+    "restriction_de_longueur": None,
+    "matieres_dangereuses_interdites": False,
+    "borne_debut_gauche": None,
+    "borne_debut_droite": None,
+    "borne_fin_gauche": None,
+    "borne_fin_droite": None,
+    "liens_vers_route_nommee": None,
+    "liens_vers_itineraire_autre": None,
+    "delestage": None,
+    "nom_collaboratif_gauche": None,
+    "nom_collaboratif_droite": None,
+    "nom_voie_ban_gauche": None,
+    "nom_voie_ban_droite": None,
+    "identifiant_voie_ban_gauche": None,
+    "identifiant_voie_ban_droite": None,
+    "sens_amenagement_cyclable_gauche": None,
+    "sens_amenagement_cyclable_droit": None,
+    "amenagement_cyclable_gauche": None,
+    "amenagement_cyclable_droit": None,
+    "vitesse_collaborative": None,
+    "sens_de_circulation": "Double sens",
+    "reserve_aux_bus": None,
+    "etat_de_l_objet": "En service",
+    "piste_dfci": None,
+}
+
+# column types of BDTopo, for the columns that are not strings
+INTEGERS = ["nombre_de_voies", "vitesse_moyenne_vl", "vitesse_collaborative"]
+FLOATS = [
+    "largeur_de_chaussee",
+    "restriction_de_hauteur",
+    "restriction_de_poids_total",
+    "restriction_de_poids_par_essieu",
+    "restriction_de_largeur",
+    "restriction_de_longueur",
+]
+BOOLEANS = [
+    "itineraire_vert",
+    "urbain",
+    "matieres_dangereuses_interdites",
+    "delestage",
+    "piste_dfci",
+]
+
+
+def cleabs(i: int) -> int:
+    return 1000 + i
+
+
+def line(points) -> shapely.LineString:
+    if isinstance(points, str):
+        points = [NODES[n] for n in points]
+    return shapely.LineString([(X0 + x, Y0 + y, z) for x, y, z in points])
+
+
+def zone(xmin, ymin, xmax, ymax) -> shapely.MultiPolygon:
+    return shapely.MultiPolygon(
+        [shapely.box(X0 + xmin, Y0 + ymin, X0 + xmax, Y0 + ymax)]
+    )
+
+
+def roads() -> gpd.GeoDataFrame:
+    rows = []
+    for i, (_, _, values) in enumerate(ARCS):
+        row = DEFAULT | values
+        insee = row.pop("insee", "99001")
+        row["insee_commune_gauche"] = row["insee_commune_droite"] = insee
+        row["cleabs"] = f"TRONROUT{cleabs(i):016d}"
+        rows.append(row)
+
+    df = pd.DataFrame(rows)
+    df[INTEGERS] = df[INTEGERS].astype("Int32")
+    df[FLOATS] = df[FLOATS].astype("Float64")
+    df[BOOLEANS] = df[BOOLEANS].astype("boolean")
+    strings = df.columns.difference(INTEGERS + FLOATS + BOOLEANS)
+    df[strings] = df[strings].astype(object)
+    return gpd.GeoDataFrame(df, geometry=[line(a[1]) for a in ARCS], crs=CRS)
+
+
+def zones(rows: list[dict]) -> gpd.GeoDataFrame:
+    df = pd.DataFrame(rows).assign(etat_de_l_objet="En service")
+    geometry = df.pop("geometry")
+    return gpd.GeoDataFrame(df.astype(object), geometry=list(geometry), crs=CRS)
+
+
+def write_gpkg(path: Path) -> None:
+    layers = {
+        SCHEMA.route_layer: roads(),
+        "cimetiere": zones(
+            [{"nature": "Militaire", "geometry": zone(50, 50, 150, 250)}]
+        ),
+        "zone_d_activite_ou_d_interet": zones(
+            [
+                # not a restricted nature
+                {
+                    "nature": "Mairie",
+                    "nature_detaillee": None,
+                    "geometry": zone(150, 150, 280, 280),
+                }
+            ]
+        ),
+        "equipement_de_transport": zones(
+            [
+                {
+                    "nature": "Port",
+                    "nature_detaillee": None,
+                    "geometry": zone(480, 40, 700, 160),
+                }
+            ]
+        ),
+        # too small: zones under 1 ha are not read
+        "aerodrome": zones([{"nature": "Aérodrome", "geometry": zone(0, 0, 50, 50)}]),
+    }
+    for layer, gdf in layers.items():
+        gdf.to_file(path, layer=layer, driver="GPKG", engine="pyogrio")
+
+
+def arc(df: pd.DataFrame, key: str) -> pd.Series:
+    """The row of an arc of ARCS, by the smallest cleabs of a merged arc"""
+    i = [a[0] for a in ARCS].index(key)
+    rows = df.loc[df["cleabs"] == cleabs(i)]
+    assert len(rows) == 1, f"{key}: {len(rows)} rows"
+    return rows.iloc[0]
+
+
+def kept(df: pd.DataFrame) -> set[str]:
+    """Keys of the arcs of ARCS in df, a merged arc giving the key of its smallest
+    cleabs"""
+    keys = {cleabs(i): a[0] for i, a in enumerate(ARCS)}
+    return {keys[c] for c in df["cleabs"]}
+
+
+def values(s: pd.Series) -> list:
+    return [None if pd.isna(x) else x for x in s]
+
+
+# ------------------------------------------------------------------------------------
+# fixtures
+
+
+@pytest.fixture(scope="module")
+def cache(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("pipeline")
+    gpkg = folder / "bdtopo.gpkg"
+    write_gpkg(gpkg)
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
+def parsed(cache) -> gpd.GeoDataFrame:
+    return from_geoparquet_safe(cache / SCHEMA.parser_file, crs=None)
+
+
+@pytest.fixture(scope="module")
+def unmerged(cache) -> gpd.GeoDataFrame:
+    return BDTopoFilter(cache, SCHEMA, merge_arcs=False).data
+
+
+@pytest.fixture(scope="module")
+def streets_file(cache, tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("streets") / "streets.parquet"
+    BDTopoFilter(cache, SCHEMA).to_parquet(path)
+    return path
+
+
+@pytest.fixture(scope="module")
+def filtered(streets_file) -> gpd.GeoDataFrame:
+    return from_geoparquet_safe(streets_file, crs=None)
+
+
+@pytest.fixture(scope="module")
+def streets(streets_file) -> Streets:
+    return Streets.from_parquet(streets_file)
+
+
+# ------------------------------------------------------------------------------------
+# parser
+
+
+def test_parser_filters(parsed):
+    assert kept(parsed) == {a[0] for a in ARCS} - {"in_project", "dfci", "rural_path"}
+
+
+def test_parser_values(parsed):
+    assert parsed.crs == CRS
+    assert parsed["cleabs"].min() == cleabs(0)
+    avenue = arc(parsed, "avenue_ab")
+    assert avenue[SCHEMA.nom_rue] == "Avenue de la Gare"
+    assert list(avenue["liens_vers_route_nommee"]) == [1]
+    assert arc(parsed, "avenue_de")[SCHEMA.vitesse_vl] == 45
+    # same node ids at the ends of continuous arcs
+    assert arc(parsed, "avenue_ab")[T] == arc(parsed, "avenue_bc")[S]
+
+
+def test_zone_files(cache):
+    restricted = from_geoparquet_safe(cache / SCHEMA.restricted_file, crs=None)
+    no_access = from_geoparquet_safe(cache / SCHEMA.no_acces_file, crs=None)
+    assert len(restricted) == 1
+    assert len(no_access) == 1
+
+
+# ------------------------------------------------------------------------------------
+# filter, before the merge
+
+
+def test_filter_drops(unmerged, parsed):
+    assert kept(parsed) - kept(unmerged) == {"dead_end", "closed_loop", "isolated"}
+
+
+def test_access(unmerged):
+    def access(key: str) -> list:
+        row = arc(unmerged, key)
+        cols = [SCHEMA.acces_vl, SCHEMA.acces_transit, SCHEMA.acces_pieton]
+        return values(row[cols])
+
+    # car, transit, walk
+    assert access("avenue_ab") == [True, True, True]
+    assert access("pedestrian") == [False, False, True]
+    # a car speed of 0 restricts cars, and the streets behind, not walk
+    assert access("zero_speed") == [None, None, True]
+    assert access("pocket") == [None, None, True]
+    assert access("bus_lane") == [False, True, True]
+    assert access("bike_path") == [False, False, False]
+    assert access("cemetery_path") == [False, False, None]
+    assert access("port_path") == [False, False, False]
+
+    assert arc(unmerged, "bike_path")[SCHEMA.acces_velo]
+    # behind the street with a car speed of 0 too
+    assert pd.isna(arc(unmerged, "turning_loop")[SCHEMA.acces_vl])
+
+
+def test_directions(unmerged):
+    assert arc(unmerged, "one_way")[SCHEMA.dir_vl]
+    assert not arc(unmerged, "steep")[SCHEMA.dir_vl]
+    assert pd.isna(arc(unmerged, "avenue_ab")[SCHEMA.dir_vl])
+    assert pd.isna(arc(unmerged, "one_way")[SCHEMA.dir_pieton])
+
+
+def test_speeds(unmerged):
+    def speed(key: str):
+        return arc(unmerged, key)[SCHEMA.vitesse_vl]
+
+    assert speed("avenue_ab") == 40
+    assert speed("avenue_de") == 45
+    # raw speeds of the BDTopo rules: urban roads of importance 5 and 4
+    assert speed("zero_speed") == 40
+    assert speed("bus_lane") == 45
+    assert speed("pocket") == 30
+    assert pd.isna(speed("pedestrian"))
+    open_ = unmerged[SCHEMA.acces_transit].ne(False).fillna(True)
+    assert (unmerged.loc[open_, SCHEMA.vitesse_vl] >= 10).all()
+
+
+# ------------------------------------------------------------------------------------
+# filter, merged arcs
+
+
+def test_merge(filtered, unmerged):
+    assert kept(filtered) == kept(unmerged) - {"avenue_cd"}
+    merged = arc(filtered, "avenue_bc")
+    assert len(filtered) == len(unmerged) - 1
+    assert merged["length"] == pytest.approx(200)
+    # the width changes along the merged arc
+    width = merged["largeur_de_chaussee"]
+    assert list(width[SCHEMA.struct_value]) == [7.0, 9.0]
+    assert list(width[SCHEMA.pos_from]) == pytest.approx([0, 0.5])
+    assert list(width[SCHEMA.pos_to]) == pytest.approx([0.5, 1])
+    # the bike lane on the second half, on the right side
+    lane = merged["amenagement_cyclable"]
+    assert lane["gauche"] is None
+    assert list(lane["droite"][SCHEMA.struct_value]) == ["Bande"]
+    assert list(lane["droite"][SCHEMA.pos_from]) == pytest.approx([0.5])
+    assert list(lane["droite"][SCHEMA.pos_to]) == pytest.approx([1])
+    # a value along the whole arc has no positions
+    lanes = arc(filtered, "avenue_ab")["nombre_de_voies"]
+    assert list(lanes[SCHEMA.struct_value]) == [2]
+    assert lanes[SCHEMA.pos_from] is None
+
+
+def endpoints(geometry: gpd.GeoSeries, index: int) -> np.ndarray:
+    points = shapely.get_point(geometry.to_numpy(), index)
+    return np.c_[shapely.get_x(points), shapely.get_y(points)]
+
+
+def test_geometries(filtered, parsed):
+    assert filtered.crs == CRS
+    assert (filtered.geom_type == "LineString").all()
+    assert filtered.geometry.is_valid.all()
+    assert filtered.geometry.has_z.all()
+    diff = filtered.geometry.length.to_numpy() - filtered["length"].to_numpy()
+    assert (np.abs(diff) <= TOLERANCE).all()
+
+    # the ends of the lines are at their nodes
+    nodes = (
+        pd.concat(
+            [
+                pd.DataFrame(endpoints(parsed.geometry, 0), columns=["x", "y"]).assign(
+                    node=parsed[S].to_numpy()
+                ),
+                pd.DataFrame(endpoints(parsed.geometry, -1), columns=["x", "y"]).assign(
+                    node=parsed[T].to_numpy()
+                ),
+            ]
+        )
+        .groupby("node")[["x", "y"]]
+        .first()
+    )
+    start = endpoints(filtered.geometry, 0) - nodes.loc[filtered[S]].to_numpy()
+    end = endpoints(filtered.geometry, -1) - nodes.loc[filtered[T]].to_numpy()
+    assert (np.hypot(*start.T) <= TOLERANCE).all()
+    assert (np.hypot(*end.T) <= TOLERANCE).all()
+
+
+# ------------------------------------------------------------------------------------
+# Streets
+
+
+@pytest.mark.parametrize("mode", ["vl", "tc", "walk", "velo", "vae"])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_modes(streets, mode, restricted):
+    df = streets.df_for_mode(mode, travel_time=True, restricted=restricted)
+    assert len(df) > 0
+    assert df["travel_time"].notna().all()
+    assert df["reverse_travel_time"].notna().all()
+    assert (df["travel_time"] > 0).all()
+    graph = streets.graph_for_mode(mode, restricted=restricted)
+    assert graph is not None
+
+
+def test_mode_streets(streets):
+    def keys(mode: str, restricted: bool = False) -> set[str]:
+        df = streets.df_for_mode(mode, restricted=restricted)
+        return kept(streets.data.loc[df.index])
+
+    assert "bus_lane" not in keys("vl")
+    assert "bus_lane" in keys("tc")
+    assert "zero_speed" not in keys("vl")
+    assert {"zero_speed", "pocket"} <= keys("vl", restricted=True)
+    assert "bike_path" in keys("velo")
+    assert "bike_path" not in keys("walk")
+    assert "cemetery_path" not in keys("walk")
+    assert "cemetery_path" in keys("walk", restricted=True)
+
+
+def test_slope(streets):
+    walk = streets.df_for_mode("walk", travel_time=True)
+    steep = walk.loc[arc(streets.data, "steep").name]
+    # uphill along the geometry, 10 % slope
+    assert steep["travel_time"] > steep["reverse_travel_time"]
+
+
+def test_strokes(streets):
+    strokes = streets.strokes()
+    data = streets.data
+    assert len(strokes) == len(data)
+    # the avenue is straight: one stroke
+    avenue = [arc(data, k).name for k in ["avenue_ab", "avenue_bc", "avenue_de"]]
+    assert strokes.loc[avenue].nunique() == 1
