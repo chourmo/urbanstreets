@@ -3,6 +3,7 @@ from pathlib import Path
 import geometryhelpers as gh
 import geopandas as gpd
 import listandstruct as las
+import numpy as np
 import pandas as pd
 import pandasgraph as pg
 
@@ -514,15 +515,18 @@ class BDTopoFilter(BDTopoData):
               BDTopo access value "Physiquement impossible", as in the
               parsed data
         """
-        _s, _t = self.schema.source, self.schema.target
+        source = self.data[self.schema.source].to_numpy()
+        target = self.data[self.schema.target].to_numpy()
 
-        loop = self.data[_s] == self.data[_t]
+        loop = source == target
         if no_car is None:
             no_car = self.data[self.schema.acces_vl] == self.schema.noacces
-        others = self.data.loc[~loop]
-        attached = self.data[_s].isin(others[_s]) | self.data[_s].isin(others[_t])
+        # a loop is attached if its node is an end of an arc that is not a loop
+        others = np.concatenate([source[~loop], target[~loop]])
+        attached = np.isin(source, others)
 
-        mask = loop & self.is_unnamed() & (no_car.fillna(False) | ~attached)
+        mask = loop & self.is_unnamed().to_numpy(dtype=bool, na_value=False)
+        mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached
         self.data = self.data.loc[~mask]
 
     def drop_unnamed_deadends(self, threshold: float | None):
@@ -537,27 +541,35 @@ class BDTopoFilter(BDTopoData):
         if threshold is None:
             return
 
-        _s, _t = self.schema.source, self.schema.target
-        source = self.data[_s].to_numpy()
-        target = self.data[_t].to_numpy()
+        n_arcs = len(self.data)
         length = self.data.geometry.length.to_numpy()
         rural = self.data["nature"].isin(["Chemin", "Sentier", "Route empierrée"])
-        candidate = (self.is_unnamed() & rural).fillna(False).to_numpy(dtype=bool)
+        candidate = (self.is_unnamed() & rural).to_numpy(dtype=bool, na_value=False)
 
-        # arcs at each node, a loop counting twice, kept for nodes of degree 1 or 2
-        ends = pd.DataFrame(
-            {
-                "node": pd.concat([self.data[_s], self.data[_t]], ignore_index=True),
-                "arc": list(range(len(self.data))) * 2,
-            }
+        # node numbers from 0, for the ends of the arcs: sources then targets
+        ends, _ = pd.factorize(
+            np.concatenate(
+                [
+                    self.data[self.schema.source].to_numpy(),
+                    self.data[self.schema.target].to_numpy(),
+                ]
+            )
         )
-        degree = ends["node"].value_counts()
-        ends = ends.loc[ends["node"].map(degree).le(2).to_numpy()]
-        arcs_at = ends.groupby("node", sort=False)["arc"].agg(list).to_dict()
+        source, target = ends[:n_arcs], ends[n_arcs:]
+        # a loop counts twice
+        degree = np.bincount(ends)
+
+        # the first two arcs at each node, -1 if none: enough for nodes of degree 1
+        # or 2, the only ones a branch goes through
+        order = np.argsort(ends, kind="stable")
+        arcs = order % n_arcs
+        start = np.flatnonzero(np.r_[True, np.diff(ends[order]) != 0])
+        first = arcs[start]
+        second = np.where(degree >= 2, arcs[np.minimum(start + 1, len(arcs) - 1)], -1)
 
         to_drop = []
-        for tip in degree.index[degree.to_numpy() == 1]:
-            arc, node = arcs_at[tip][0], tip
+        for tip in np.flatnonzero(degree == 1):
+            arc, node = first[tip], tip
             branch, total = [], 0.0
             while candidate[arc] and arc not in branch:
                 branch.append(arc)
@@ -567,16 +579,16 @@ class BDTopoFilter(BDTopoData):
                 node = target[arc] if source[arc] == node else source[arc]
                 if degree[node] != 2:
                     break
-                others = [a for a in arcs_at[node] if a != arc]
-                if not others:
+                # the other arc at the node, none for a loop
+                arc = first[node] if first[node] != arc else second[node]
+                if arc == branch[-1] or arc < 0:
                     break
-                arc = others[0]
             if branch and total <= threshold:
                 to_drop.extend(branch)
 
-        keep = pd.Series(True, index=self.data.index)
-        keep.iloc[to_drop] = False
-        self.data = self.data.loc[keep].copy()
+        keep = np.ones(n_arcs, dtype=bool)
+        keep[to_drop] = False
+        self.data = self.data.loc[keep]
 
     # ----------------------------------------------------------------------------------
     # merge linear arcs (no crossing, similar attributes, same direction)
