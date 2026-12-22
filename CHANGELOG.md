@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.3.7 (2026-12-22)
 
 - **output** Arcs without a commune on either side get the commune of the BD TOPO
   `commune` layer that contains their middle; the others keep no commune (on R93,
