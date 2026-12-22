@@ -37,6 +37,7 @@ streets.to_parquet("streets.parquet")
 - `acces_vehicule_leger`, `acces_transit`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted;
 - `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways;
 - `vitesse_moyenne_vl`, `length`, `nom_voie`, `nature`, `nature_detaillee`…;
+- car speed: BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars has at least 10 km/h;
 - values that change along a merged arc (number of lanes, width, bike lanes…) are lists with linear positions (`debut`, `fin`, from 0 to 1).
 
 ### Options

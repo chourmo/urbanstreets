@@ -20,6 +20,15 @@ from urbanstreets.utils import (
     to_geoparquet_safe,
 )
 
+# raw car speeds of the BDTopo rules, in km/h, before the penalties of BDTopo (BDTopo
+# content description 3.3, October 2023, "Vitesse moyenne VL"): BDTopo gives a speed
+# of 0 to restricted streets, they get these speeds instead.
+# Type autoroutier, by importance: (rural, urban); the speeds of the roads that are
+# not Autoroute are used, the administrative class is not read
+RAW_SPEED_MOTORWAY = {1: (105, 95), 2: (100, 90), 3: (95, 85), 4: (90, 67), 5: (90, 67)}
+# other roads, by importance: (rural, urban)
+RAW_SPEED_ROAD = {1: (80, 50), 2: (80, 50), 3: (75, 50), 4: (70, 45), 5: (55, 40)}
+
 
 class BDTopoFilter(BDTopoData):
     """
@@ -36,6 +45,8 @@ class BDTopoFilter(BDTopoData):
         - move some nature and restriction values to a nature_detaillee column
         - modify acces_vehicule_leger, acces_pieton to nullable boolean :
             - True if access, False if no access, Na restricted access
+        - restrict car access where BDTopo gives a car speed of 0 (barrier, private
+          road...), and give the raw speed of the BDTopo rules to restricted streets
         - add acces_velo and acces_transit with same semantics as other acces
         - restrict walk access on sentiers within restricted and no-access zones
         - add boolean direction columns for cars, bus, bikes and walk :
@@ -342,7 +353,12 @@ class BDTopoFilter(BDTopoData):
 
     def set_vl_acces(self):
         """Simplify acces_vehicule_leger column to nullable boolean, enforce coherence
-        on connected_components on restricted acces"""
+        on connected_components on restricted acces.
+
+        BDTopo gives a car speed of 0 to the streets that cars cannot use (barrier,
+        private road...): open streets with a speed of 0 are restricted. Walk and bike
+        access copy the restricted car access without these streets.
+        """
 
         col = self.schema.acces_vl
         res = self.data[col].copy()
@@ -355,16 +371,25 @@ class BDTopoFilter(BDTopoData):
         mask |= self.schema_mask("no_access_vl")
         mask |= self.schema_mask("nature_rest_velo")
         res.loc[mask] = False
-        self.data[col] = res
 
-        # enforce coherence on connected_components on restricted acces
-        mask = self.data["acces_vehicule_leger"]
-        graph = self.graph(mask)
-        comp = graph.components()
+        # restricted access without the speed rule, copied by walk and bike access
+        self.restricted_vl = self._restrict_components(res).isna()
+
+        zero_speed = self.data[self.schema.vitesse_vl].eq(0).fillna(False)
+        res.loc[res.eq(True).fillna(False) & zero_speed] = pd.NA
+        self.data[col] = self._restrict_components(res)
+
+    def _restrict_components(self, access: pd.Series) -> pd.Series:
+        """Restrict the access of the open streets outside the largest connected
+        component of the open streets"""
+        mask = access.eq(True).fillna(False)
+        comp = self.graph(mask).components()
         comp = comp.loc[comp != comp.value_counts().index[0]]
         mask &= self.data[self.schema.source].isin(comp.index)
 
-        self.data.loc[mask, col] = pd.NA
+        access = access.copy()
+        access.loc[mask] = pd.NA
+        return access
 
     def set_transit_acces(self):
         col = self.schema.acces_transit
@@ -375,17 +400,57 @@ class BDTopoFilter(BDTopoData):
         self.data.loc[mask, col] = pd.NA
 
     def fix_speed(self, min_speed=10):
-        """Fix vitesse_moyenne_vl column to be consistent with acces_vehicule_leger"""
+        """Fix vitesse_moyenne_vl column to be consistent with acces_vehicule_leger:
+        NA without access, the raw speed of the BDTopo rules for the streets with a
+        speed of 0 (restricted access), and at least min_speed"""
 
-        col = "vitesse_moyenne_vl"
+        col = self.schema.vitesse_vl
 
-        # if non accessible, set speed to NA
-        mask = self.data[self.schema.acces_vl].eq(True)
-        mask |= self.data[self.schema.acces_vl].isna()
+        # if non accessible, set speed to NA; restricted access (Na) is accessible
+        mask = self.data[self.schema.acces_vl].ne(False).fillna(True)
         self.data.loc[~mask, col] = pd.NA
+
+        # BDTopo gives a speed of 0 to restricted streets
+        zero = mask & self.data[col].eq(0).fillna(False)
+        self.data.loc[zero, col] = self.raw_speed(self.data.loc[zero])
 
         # if accessible, set minimum speed
         self.data.loc[mask & (self.data[col] < min_speed), col] = min_speed
+
+    @staticmethod
+    def raw_speed(df: pd.DataFrame) -> np.ndarray:
+        """Raw car speed in km/h of the BDTopo rules, before the BDTopo penalties,
+        from the nature, importance, urbain and largeur_de_chaussee columns; 0 if no
+        rule applies. The rules for tolls and level crossings (50 km/h) are not
+        applied, they need other layers"""
+
+        nature = df["nature"]
+        importance = df["importance"].astype("Int64").fillna(0).to_numpy()
+        urban = df["urbain"].eq(True).fillna(False).to_numpy(dtype=bool)
+        width = df["largeur_de_chaussee"].astype("Float64")
+
+        def by_importance(speeds: dict) -> np.ndarray:
+            rural = pd.Series(importance).map({k: v[0] for k, v in speeds.items()})
+            town = pd.Series(importance).map({k: v[1] for k, v in speeds.items()})
+            return np.where(urban, town, rural).astype(float)
+
+        # rules in the order of BDTopo, the first one that applies is used
+        rules = [
+            (nature.eq("Route empierrée"), 10),
+            (nature.eq("Chemin"), 1),
+            (importance == 6, 10),
+            (width.gt(0) & width.lt(2.9), 10),
+            (nature.eq("Type autoroutier"), by_importance(RAW_SPEED_MOTORWAY)),
+            (nature.eq("Rond-point"), 25),
+            (nature.eq("Bretelle") & (importance <= 4), 60),
+            (nature.eq("Bretelle"), 55),
+            (np.ones(len(df), dtype=bool), by_importance(RAW_SPEED_ROAD)),
+        ]
+        conditions = [
+            np.asarray(pd.Series(c).fillna(False), dtype=bool) for c, _ in rules
+        ]
+        speeds = np.select(conditions, [v for _, v in rules], default=np.nan)
+        return np.nan_to_num(speeds, nan=0.0).astype(np.int64)
 
     def fix_lanes(self):
         """Fix nombre_de_voies column to be consistent with acces_vehicule_leger,
@@ -434,8 +499,11 @@ class BDTopoFilter(BDTopoData):
         mask |= self.data[self.schema.vitesse_vl] > 90
         res.loc[mask, col] = False
 
-        # copy access restrictions from vl_access
-        mask = self.data[self.schema.acces_vl].isna()
+        # copy access restrictions from vl_access, without the streets restricted
+        # for a car speed of 0 (barrier, private road...)
+        mask = getattr(self, "restricted_vl", None)
+        if mask is None:
+            mask = self.data[self.schema.acces_vl].isna()
         res.loc[mask, col] = pd.NA
 
         # spatial selection on restricted and no_access
