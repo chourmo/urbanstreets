@@ -251,3 +251,53 @@ def test_metrics(streets):
     assert streets.data["sinuosity"].iloc[0] == 100
     assert streets.data["pente_positive"].iloc[0] == pytest.approx(10.0)
     assert np.isfinite(streets.data["pente_negative"].iloc[2])
+
+
+# -------------------------------------------------------------------------------------
+# continuity
+
+
+def test_strokes(streets):
+    # node 2: arc 0 continues straight into arc 1 (180), arc 3 leaves at 135 from
+    # arc 0 but arc 0 prefers arc 1; node 3: same for arcs 1, 2 and 3; node 4:
+    # arcs 2 and 4 at 90
+    strokes = streets.strokes()
+    assert strokes.name == "stroke"
+    assert list(strokes.index) == list(streets.data.index)
+    assert list(strokes) == [0, 0, 0, 1, 0, 2]
+
+    # 90 is not above 100: arc 4 is a stroke of its own
+    assert list(streets.strokes(angle_threshold=100)) == [0, 0, 0, 1, 2, 3]
+
+
+def test_strokes_mask(streets):
+    # without arc 1, arc 3 links arcs 0 and 2 at 135
+    strokes = streets.strokes(mask=streets.data.index != 1)
+    assert list(strokes.index) == [0, 2, 3, 4, 5]
+    assert list(strokes) == [0, 0, 0, 0, 1]
+
+
+def test_strokes_loop_and_repeated_vertex(streets):
+    df = streets.data
+    # a repeated last vertex is skipped
+    df.loc[0, "geometry"] = shapely.LineString([(0, 0), (100, 0), (100, 0)])
+    # a loop at node 9, never linked to itself
+    loop = df.iloc[[5]].copy()
+    loop.index = [6]
+    loop["from"], loop["to"] = 9, 9
+    loop["geometry"] = [
+        shapely.LineString([(1100, 0), (1150, 50), (1150, -50), (1100, 0)])
+    ]
+    streets.data = pd.concat([df, loop])
+
+    strokes = streets.strokes()
+    assert list(strokes.loc[[0, 1, 2, 3, 4]]) == [0, 0, 0, 1, 0]
+    # node 9: arc 5 ends at 180 - 45 from both ends of the loop; ties choose the
+    # first end of the loop, then the loop is linked once
+    assert strokes.loc[5] == strokes.loc[6]
+
+
+def test_strokes_errors(streets):
+    streets.data.loc[5, "geometry"] = shapely.LineString([(1000, 0), (1000, 0)])
+    with pytest.raises(ValueError, match="single distinct vertex"):
+        streets.strokes()

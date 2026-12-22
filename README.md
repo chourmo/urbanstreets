@@ -73,6 +73,7 @@ graph = streets.graph_for_mode("vl")
 - travel times: car speed for cars, car speed or 20 km/h for transit, 5 km/h for walk and 15 km/h for bikes, plus 2 seconds on urban streets for walk and bikes, minus 10 % on bike lanes;
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
 - `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
+- `strokes` gives a stroke id to each arc, as in COINS (Tripathy et al., 2021): arcs that continue each other at the nodes, by the angle of their end segments, share an id; arcs are not merged;
 - `match` matches other lines, such as transit lines, to the streets of a mode.
 
 ## Development
