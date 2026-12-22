@@ -31,6 +31,7 @@ class BDTopoParser(BDTopoData):
         - convert lists in text (such as itineraire_autre) to lists of integers
         - single street name, from address names or collaborative names
         - speed from vitesse_moyenne_vl, or vitesse_collaborative if missing
+        - commune of the arcs without one on either side, from the commune layer
         - empty strings and schema empty values to Na
         - boolean columns based on schema values
         - add topology with source and target columns, based on a tolerance distance
@@ -73,6 +74,7 @@ class BDTopoParser(BDTopoData):
         self.data = self._roads_from_gpkg(rural, metadata)
 
         # Convert values
+        self.fill_communes()
         self.copy_vitesse()
         self.fix_names()
 
@@ -243,6 +245,35 @@ class BDTopoParser(BDTopoData):
         is_empty = df == ""
         is_space = df.str.isspace()
         return is_empty | is_space
+
+    def fill_communes(self) -> None:
+        """Set the commune of the arcs without one on either side to the commune
+        that contains the middle of the arc, from the commune layer. Arcs whose
+        middle is in no commune (sea, out of France) keep no commune. Arcs with a
+        commune on one side only are unchanged."""
+
+        cols = ["insee_commune_gauche", "insee_commune_droite"]
+        missing = pd.Series(True, index=self.data.index)
+        for col in cols:
+            missing &= self.data[col].isna() | self.data[col].eq("").fillna(False)
+        if not missing.any():
+            return
+
+        middle = self.data.geometry[missing].interpolate(0.5, normalized=True)
+        communes = gpd.read_file(
+            self.path,
+            layer=self.schema.commune_layer,
+            columns=[self.schema.commune_code],
+            bbox=tuple(middle.total_bounds),
+            engine="pyogrio",
+        )
+        found = gpd.sjoin(
+            middle.to_frame("geometry"), communes, predicate="within", how="inner"
+        )
+        # a point on the border of two communes: the first one
+        code = found.loc[~found.index.duplicated(), self.schema.commune_code]
+        for col in cols:
+            self.data.loc[code.index, col] = code
 
     def copy_vitesse(self) -> None:
         """Copy vitesse collaborative to vitesse_moyenne_vl if na"""
