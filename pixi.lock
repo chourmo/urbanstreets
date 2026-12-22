@@ -237,7 +237,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.3.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.16.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-1.0.0-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.7-pyh4616a5c_0.conda
       - pypi: ./
       osx-arm64:
@@ -439,7 +439,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.16.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-1.0.0-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.7-pyh4616a5c_0.conda
       - pypi: ./
       win-64:
@@ -634,7 +634,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
       - conda: https://prefix.dev/urbandev/noarch/geometryhelpers-0.4.7-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/listandstruct-0.6.1-pyh4616a5c_0.conda
-      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.16.0-pyh4616a5c_0.conda
+      - conda: https://prefix.dev/urbandev/noarch/pandasgraph-1.0.0-pyh4616a5c_0.conda
       - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.7-pyh4616a5c_0.conda
       - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/1e/9d/9d188a08ff86dc26a9c37b998d1d2257f2b25710f0e0e116e920a19d9b84/pandas-3.1.2-cp315-cp315-win_amd64.whl
@@ -7169,8 +7169,7 @@ packages:
   - libbrotlicommon 1.2.1 hf02afa3_1
   license: MIT
   license_family: MIT
-  purls:
-  - pkg:pypi/brotli?source=hash-mapping
+  purls: []
   run_exports: {}
   size: 336848
   timestamp: 1794870798188
@@ -9361,15 +9360,15 @@ packages:
   run_exports: {}
   size: 13584
   timestamp: 1796401516378
-- conda: https://prefix.dev/urbandev/noarch/pandasgraph-0.16.0-pyh4616a5c_0.conda
-  sha256: d5cdb887c245030f8613a3ac26990eba66b8d632dc8f120d694fe38d4a3d6c66
-  md5: d8a5d64e6a6ad290ff53e06e4ea946e8
+- conda: https://prefix.dev/urbandev/noarch/pandasgraph-1.0.0-pyh4616a5c_0.conda
+  sha256: 0004f09b8ae9adbdaf1f661dd2ff2852dca87cf013befac847551ca35ad5b06c
+  md5: 19529e0219d47cf988228312de822e7d
   depends:
   - pandas >=3.0.3,<4
   - pyarrow >=24.0.0,<27
   - numpy >=2.5.1,<3
   - scipy >=1.18.0,<2
-  - python >=3.11
+  - python >=3.12
   - python *
   constrains:
   - geopandas >=1.1.4,<2
@@ -9377,8 +9376,8 @@ packages:
   - pandana >=0.8.1,<0.9
   license: MIT
   run_exports: {}
-  size: 39768
-  timestamp: 1797873504244
+  size: 39802
+  timestamp: 1797881207758
 - conda: https://prefix.dev/urbandev/noarch/stringhelpers-0.2.7-pyh4616a5c_0.conda
   sha256: a6d450d9738b7bffd4aae6e7599ca3d4b428a6da3679b96d4e986c0c373adc2d
   md5: 2760a2644404bd98602621adc6eba8be
