@@ -85,8 +85,10 @@ def test_bus_speed():
     )
     f.set_vl_acces()
     f.fix_speed()
-    # closed to cars, but a speed for buses: raw speed of importance 5 if 0
+    f.set_transit_acces()
+    # closed to cars, open to buses, with a speed: raw speed of importance 5 if 0
     assert values(f.data[VL]) == [True, False, False]
+    assert values(f.data[SCHEMA.acces_transit]) == [True, True, True]
     assert values(f.data[SPEED]) == [30, 55, 25]
 
 

@@ -392,12 +392,14 @@ class BDTopoFilter(BDTopoData):
         return access
 
     def set_transit_acces(self):
+        """Transit access: the car access, and open on the streets reserved to
+        buses"""
         col = self.schema.acces_transit
         reserv_col = self.schema.reserve_bus
 
         self.data[col] = self.data[self.schema.acces_vl]
         mask = self.data[reserv_col].notna()
-        self.data.loc[mask, col] = pd.NA
+        self.data.loc[mask, col] = True
 
     def fix_speed(self, min_speed=10):
         """Fix vitesse_moyenne_vl column to be consistent with acces_vehicule_leger:
