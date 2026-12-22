@@ -1,7 +1,8 @@
 """Parser and filter on a real BDTopo geopackage.
 
 Run with `pixi run test-bdtopo`, with the path of a BDTopo geopackage
-in the URBANSTREETS_BDTOPO environment variable. A whole region takes minutes.
+in the URBANSTREETS_BDTOPO environment variable. A whole region takes about
+20 seconds.
 """
 
 import os
@@ -49,11 +50,16 @@ def endpoints(geometry, index: int) -> np.ndarray:
 
 @pytest.fixture(scope="session")
 def node_coords(parsed) -> pd.DataFrame:
-    """Node coordinates: first point of the arcs leaving it, last point of those reaching it."""
+    """Node coordinates: first point of the arcs leaving it, last point of those
+    reaching it."""
     nodes = pd.concat(
         [
-            pd.DataFrame(endpoints(parsed.geometry, 0), columns=["x", "y"]).assign(node=parsed[S].to_numpy()),
-            pd.DataFrame(endpoints(parsed.geometry, -1), columns=["x", "y"]).assign(node=parsed[T].to_numpy()),
+            pd.DataFrame(endpoints(parsed.geometry, 0), columns=["x", "y"]).assign(
+                node=parsed[S].to_numpy()
+            ),
+            pd.DataFrame(endpoints(parsed.geometry, -1), columns=["x", "y"]).assign(
+                node=parsed[T].to_numpy()
+            ),
         ]
     )
     return nodes.groupby("node")[["x", "y"]].first()

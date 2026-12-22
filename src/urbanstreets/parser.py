@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import geopandas as gpd
-from pandas.api.types import is_string_dtype
 import listandstruct as las
 import pandas as pd
 import pandasgraph as pg
 import stringhelpers as sh
+from pandas.api.types import is_string_dtype
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.schema import BDTopoRouteSchema
@@ -50,15 +50,18 @@ class BDTopoParser(BDTopoData):
             - path : path to file of geopackage
             - schema : a BDTopoRouteSchema object
             - tolerance : max distance between two linestring ends for topology
-            - rural : keep the non urban chemins, sentiers and escaliers without address name,
-              default False
+            - rural : keep the non urban chemins, sentiers and escaliers without
+              address name, default False
             - metadata : add metadata columns, default False
 
         Results :
-            - self.data : a GeoDataFrame with the parsed data with some differences from bdtopo :
-                - single street name, integrating collaborative name if needed and concatenating both sides if different
+            - self.data : a GeoDataFrame with the parsed data with some differences
+              from bdtopo :
+                - single street name, integrating collaborative name if needed and
+                  concatenating both sides if different
                 - boolean columns for road types and amenities
-                - vehicle speed from vitesse_moyenne_vl, or vitesse_collaborative if missing
+                - vehicle speed from vitesse_moyenne_vl, or vitesse_collaborative if
+                  missing
                 - topology with source and target columns
                 - empty strings and schema empty values replaced by pd.NA
         """
@@ -97,7 +100,7 @@ class BDTopoParser(BDTopoData):
                     "date_as_object": False,
                 },
                 columns=columns,
-                where='etat_de_l_objet="En service"' + where,
+                where=self.schema.shared_query + where,
                 datetime_as_string=True,
             )
 
@@ -106,7 +109,7 @@ class BDTopoParser(BDTopoData):
             layer=layer,
             engine="pyogrio",
             columns=columns,
-            where='etat_de_l_objet="En service"' + where,
+            where=self.schema.shared_query + where,
             datetime_as_string=True,
         )
 
@@ -161,10 +164,11 @@ class BDTopoParser(BDTopoData):
         res = pd.concat(res, ignore_index=True)["geometry"]
         return res.loc[res.area >= min_area]
 
-    # --------------------------------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # Save files to parquet
     def to_parquet(self, path: str | Path, compression: str = "snappy") -> None:
-        """Save to parquet files in the path folder, created if needed : routes, restricted, no_access"""
+        """Save to parquet files in the path folder, created if needed : routes,
+        restricted, no_access"""
 
         if isinstance(path, str):
             _path = Path(path)
@@ -185,7 +189,7 @@ class BDTopoParser(BDTopoData):
         _filepath = _path / self.schema.no_acces_file
         to_geoparquet_safe(no_access, _filepath, compression)
 
-    # -------------------------------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # Data cleaning functions
 
     def recast(self) -> None:
@@ -250,7 +254,8 @@ class BDTopoParser(BDTopoData):
     def fix_names(
         self, concatenate: str | None = " / ", threshold: float = 0.75
     ) -> None:
-        """Make left and right ban_names consistent, copy collaborative names if missing"""
+        """Make left and right ban_names consistent, copy collaborative names if
+        missing"""
 
         col_nom_g = "nom_voie_ban_gauche"
         col_nom_d = "nom_voie_ban_droite"
@@ -312,7 +317,7 @@ class BDTopoParser(BDTopoData):
         for bool_col, subset in self.schema.bool_columns.items():
             self.data[bool_col] = self.schema_mask(subset)
 
-    # -------------------------------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # graph based functions
 
     def set_topology(self, tolerance: float) -> None:

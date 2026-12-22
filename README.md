@@ -49,7 +49,7 @@ streets.to_parquet("streets.parquet")
 
 `BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True)`:
 
-- `components`: minimum number of arcs of a connected component to keep, `0` to keep only the largest one, `None` for no filter;
+- `components`: minimum number of nodes of a connected component to keep, `0` to keep only the largest one, `None` for no filter;
 - `length`: unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than this length are dropped, `None` for no filter;
 - `merge_arcs`: merge continuous arcs with the same attributes.
 
@@ -60,6 +60,13 @@ The project uses [pixi](https://pixi.sh):
 ```bash
 pixi install
 pixi run test
+pixi run lint
+```
+
+The `oldest` environment has the oldest supported versions of Python and of the dependencies, also tested by the CI:
+
+```bash
+pixi run -e oldest pytest
 ```
 
 The `bdtopo` tests parse and filter a real BD TOPO geopackage, given by an environment variable. A whole region takes about 20 seconds:

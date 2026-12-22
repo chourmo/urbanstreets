@@ -1,6 +1,8 @@
-"""Tests of schema immutability, fix_lanes and mask_to_na, without data files."""
+"""Tests of schema immutability, fix_lanes, mask_to_na and bike lane names, without
+data files."""
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import shapely
@@ -89,11 +91,18 @@ def test_reverse_swaps_sides_and_leaves_schema():
     assert res.loc[0, "insee_commune_gauche"] == "13055"
     assert res.loc[0, "insee_commune_droite"] == "13001"
     # reversed: the old right side becomes the left side, read from its end
-    bounds = ["borne_debut_gauche", "borne_fin_gauche", "borne_debut_droite", "borne_fin_droite"]
+    bounds = [
+        "borne_debut_gauche",
+        "borne_fin_gauche",
+        "borne_debut_droite",
+        "borne_fin_droite",
+    ]
     assert res.loc[0, bounds].tolist() == ["10", "2", "9", "1"]
     assert res.loc[1, bounds].tolist() == ["1", "9", "2", "10"]
     assert list(res.geometry[0].coords) == [(1, 0), (0, 0)]
-    assert values(res.loc[[0], [schema.dir_vl, schema.dir_velo, schema.dir_transit]].iloc[0]) == [False, True, None]
+    assert values(
+        res.loc[[0], [schema.dir_vl, schema.dir_velo, schema.dir_transit]].iloc[0]
+    ) == [False, True, None]
     # second row unchanged
     assert (res.loc[1, "from"], res.loc[1, "to"]) == (3, 4)
     assert res.loc[1, "insee_commune_gauche"] == "13001"
@@ -150,3 +159,60 @@ def test_merge_takes_bounds_from_first_and_last_arcs():
     agg = dict(BDTopoRouteSchema().merge_aggregation())
     assert agg["borne_debut_gauche"] == agg["borne_debut_droite"] == "first"
     assert agg["borne_fin_gauche"] == agg["borne_fin_droite"] == "last"
+
+
+def test_mask_to_na_masks():
+    s = pd.Series(
+        pa.array([[1], [2], [3]]),
+        dtype=pd.ArrowDtype(pa.list_(pa.int64())),
+        index=[10, 11, 12],
+    )
+    # numpy array, list, pandas Series, Na meaning False
+    for mask in [
+        np.array([True, False, False]),
+        [True, False, None],
+        pd.Series([True, False, None], dtype="boolean[pyarrow]"),
+    ]:
+        res = mask_to_na(s, mask)
+        assert res.index.equals(s.index)
+        assert pa.array(res.array).to_pylist() == [None, [2], [3]]
+
+
+def test_mask_to_na_not_lists():
+    s = pd.Series([1.5, None, 3.5], dtype="double[pyarrow]", index=[10, 11, 12])
+    res = mask_to_na(s, np.array([False, False, True]))
+    assert res.dtype == s.dtype
+    assert res.index.equals(s.index)
+    assert values(res) == [1.5, None, None]
+
+    # numpy backed Series
+    s = pd.Series([1.5, 2.5, 3.5], index=[10, 11, 12])
+    res = mask_to_na(s, pa.array([True, None, False]))
+    assert values(res) == [None, 2.5, 3.5]
+
+
+# -------------------------------------------------------------------------------------
+# bike lane names
+
+
+def test_bike_lane_names_on_both_sides():
+    f = object.__new__(BDTopoFilter)
+    f.schema = BDTopoRouteSchema()
+    lanes = [
+        "Piste cyclable bidi",
+        "Bande cyclable contresens",
+        "Aménagement mixte hors voie verte",
+        "Voie verte bidi",
+        None,
+    ]
+    f.data = pd.DataFrame(
+        {"amenagement_cyclable_gauche": lanes, "amenagement_cyclable_droit": lanes},
+        dtype="string[pyarrow]",
+    )
+
+    f.rename_values()
+
+    short = ["Piste bidi", "Bande contresens", "Mixte", "Voie verte bidi", None]
+    # merging arcs swaps the sides of reversed arcs: both sides have the same names
+    assert values(f.data["amenagement_cyclable_gauche"]) == short
+    assert values(f.data["amenagement_cyclable_droit"]) == short
