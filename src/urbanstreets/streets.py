@@ -4,6 +4,7 @@ from pathlib import Path
 
 import geometryhelpers as gh
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pandasgraph as pg
 
@@ -334,6 +335,99 @@ class Streets:
             self.target,
             min_size=threshold or None,
         )
+
+    # ----------------------------------------------------------------------------------
+    # continuity
+
+    @staticmethod
+    def _end_vectors(geometry: gpd.GeoSeries) -> tuple[np.ndarray, np.ndarray]:
+        """Unit vectors of the first and last segments of each line, pointing away
+        from its source and from its target, in 2D; repeated vertices are skipped"""
+        xy = geometry.reset_index(drop=True).get_coordinates()
+        coords, line = xy[["x", "y"]].to_numpy(), xy.index.to_numpy()
+
+        # drop a vertex equal to the previous one of the same line
+        same = (line[1:] == line[:-1]) & (coords[1:] == coords[:-1]).all(axis=1)
+        keep = np.concatenate([[True], ~same])
+        coords, line = coords[keep], line[keep]
+
+        first = np.flatnonzero(np.r_[True, line[1:] != line[:-1]])
+        last = np.r_[first[1:], len(line)] - 1
+        if len(first) != len(geometry) or (first == last).any():
+            raise ValueError("a line is empty or has a single distinct vertex")
+
+        def unit(v):
+            return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+        return (
+            unit(coords[first + 1] - coords[first]),
+            unit(coords[last - 1] - coords[last]),
+        )
+
+    def strokes(
+        self, angle_threshold: float = 0.0, mask: pd.Series | None = None
+    ) -> pd.Series:
+        """Stroke id of each arc, as in COINS (Tripathy et al., 2021): arcs that
+        continue each other at the nodes share the same id. Arcs are not merged.
+        Strokes are geographic: they use all the arcs, whatever their modes.
+
+        At each node, the angle between two arcs is measured between their end
+        segments, 180 for a straight continuation. Each arc end chooses the other
+        arc of the node with the largest angle; two arcs are linked if they choose
+        each other and their angle is larger than angle_threshold, in degrees.
+
+        Arguments :
+            - angle_threshold : angle under which two arcs are never linked
+            - mask : arcs to use, such as an area, all arcs if None
+
+        Returns a Series of stroke ids, numbered from 0 in the order of the arcs,
+        with the index of the arcs used.
+        """
+        df = self.data if mask is None else self.data.loc[mask]
+        n = len(df)
+        from_vec, to_vec = self._end_vectors(df.geometry)
+
+        # one row per arc end: arc position, node and unit vector leaving the node
+        ends = pd.DataFrame(
+            {
+                "arc": np.tile(np.arange(n), 2),
+                "node": np.concatenate(
+                    [df[self.source].to_numpy(), df[self.target].to_numpy()]
+                ),
+                "x": np.concatenate([from_vec[:, 0], to_vec[:, 0]]),
+                "y": np.concatenate([from_vec[:, 1], to_vec[:, 1]]),
+            }
+        )
+        ends["end"] = np.arange(len(ends))
+
+        # pairs of ends of two different arcs at the same node
+        pairs = ends.merge(ends, on="node", suffixes=("", "_other"))
+        pairs = pairs.loc[pairs["arc"] != pairs["arc_other"]]
+        cos = pairs["x"] * pairs["x_other"] + pairs["y"] * pairs["y_other"]
+        pairs["angle"] = np.degrees(np.arccos(cos.clip(-1, 1)))
+
+        # best pair of each end, the smallest other end on ties
+        best = pairs.sort_values(
+            ["end", "angle", "end_other"], ascending=[True, False, True]
+        ).drop_duplicates("end")
+
+        # links: mutual best pairs above the threshold, each pair once
+        best_of = pd.Series(best["end_other"].to_numpy(), index=best["end"].to_numpy())
+        mutual = best_of.reindex(best["end_other"]).to_numpy() == best["end"].to_numpy()
+        links = best.loc[
+            mutual
+            & (best["angle"] > angle_threshold).to_numpy()
+            & (best["end"] < best["end_other"]).to_numpy()
+        ]
+
+        # strokes: components of the graph of the links, with every arc as a node
+        arcs = np.arange(n)
+        graph = pg.PandasGraph(
+            np.concatenate([arcs, links["arc"].to_numpy()]),
+            np.concatenate([arcs, links["arc_other"].to_numpy()]),
+        )
+        components = graph.components().reindex(arcs).to_numpy()
+        return pd.Series(pd.factorize(components)[0], index=df.index, name="stroke")
 
     # ----------------------------------------------------------------------------------
     # modal times
