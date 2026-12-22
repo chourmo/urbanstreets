@@ -4,6 +4,19 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** Arcs without a commune on either side get the commune of the BD TOPO
+  `commune` layer that contains their middle; the others keep no commune (on R93,
+  arcs without a commune on the left side go from 3,975 to 809). The parser needs the
+  `commune` layer.
+- **output** Walk is closed on bretelles; bikes, which copy walk access, too, except
+  with a bike lane.
+- **output** Bikes are closed on stairs, except with a bike lane.
+- Schema: `commune_layer`, `commune_code`, `no_access_pieton`, `no_access_velo` and
+  `walk_max_speed` (90 km/h, as before); fixed prefix of `liens_vers_route_nommee`
+  (`ROUTNOMM`, same ids).
+
 ## 0.3.6 (2026-12-22)
 
 - An end to end test writes a small synthetic BD TOPO geopackage and runs it through

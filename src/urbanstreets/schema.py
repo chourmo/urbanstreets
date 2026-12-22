@@ -27,6 +27,8 @@ class BDTopoRouteSchema:
 
     # layers
     route_layer: str = "troncon_de_route"
+    commune_layer: str = "commune"
+    commune_code: str = "code_insee"
 
     # parser file names
     parser_file: str = "parsed.parquet"
@@ -257,12 +259,34 @@ class BDTopoRouteSchema:
         }
     )
 
+    # column: values for which acces_pieton is False
+    no_access_pieton: dict[str, list[str]] = field(
+        default_factory=lambda: {
+            "nature": [
+                "Bretelle",
+                "Bac ou liaison maritime",
+            ]
+        }
+    )
+
+    # column: values for which acces_velo is False, except with a bike lane
+    no_access_velo: dict[str, list[str]] = field(
+        default_factory=lambda: {
+            "nature": [
+                "Escalier",
+            ]
+        }
+    )
+
+    # car speed (vitesse_moyenne_vl, km/h) above which walk and bikes are closed
+    walk_max_speed: int = 90
+
     # keys are column of type string list, values are the prefix to remove before
     # converting to a list of ints
     str_list: dict[str, str] = field(
         default_factory=lambda: {
             "liens_vers_route_nommee": {
-                "prefix": "ROUTENOMM",
+                "prefix": "ROUTNOMM",
                 "dtype": "int64[pyarrow]",
                 "sep": "/",
             },

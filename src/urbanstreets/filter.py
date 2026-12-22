@@ -49,6 +49,8 @@ class BDTopoFilter(BDTopoData):
           road...), and give the raw speed of the BDTopo rules to restricted streets
         - add acces_velo and acces_transit with same semantics as other acces
         - restrict walk access on sentiers within restricted and no-access zones
+        - close walk access on bretelles and ferries, and bike access on stairs
+          without a bike lane
         - add boolean direction columns for cars, bus, bikes and walk :
             - True or False for one way along or against the geometry, Na if
               bidirectional
@@ -487,7 +489,13 @@ class BDTopoFilter(BDTopoData):
         no_access: gpd.GeoSeries = None,
     ):
         """Simplify acces_pieton column to nullable boolean, set to restricted or
-        no_access within geometries"""
+        no_access within geometries.
+
+        Closed: type autoroutier, piste cyclable, schema.no_access_pieton natures
+        (bretelles, ferries) and car speeds above schema.walk_max_speed. Restricted:
+        the restricted car access, without the speed 0 rule, and sentiers in
+        restricted zones.
+        """
 
         col = self.schema.acces_pieton
 
@@ -498,10 +506,11 @@ class BDTopoFilter(BDTopoData):
         res[col] = res[col].fillna(True)
 
         # no walk access cases
+        speed = self.data[self.schema.vitesse_vl]
         mask = self.data["type_autoroutier"].eq(True)
         mask |= self.data[self.schema.nature_detaillee] == "Piste cyclable"
-        mask |= self.data["nature"] == "Bac ou liaison maritime"
-        mask |= self.data[self.schema.vitesse_vl] > 90
+        mask |= self.schema_mask("no_access_pieton")
+        mask |= speed > self.schema.walk_max_speed
         res.loc[mask, col] = False
 
         # copy access restrictions from vl_access, without the streets restricted
@@ -535,11 +544,15 @@ class BDTopoFilter(BDTopoData):
 
     def set_bike_acces(self):
         """Add a new acces_velo column, True if access, False if no access, Na if
-        restricted"""
+        restricted: the walk access, closed on schema.no_access_velo natures (stairs),
+        open with a bike lane"""
 
         col = self.schema.acces_velo
         # copy walk_acces column
         self.data[col] = self.data[self.schema.acces_pieton]
+
+        # no bike access (stairs)
+        self.data.loc[self.schema_mask("no_access_velo").fillna(False), col] = False
 
         # set acces True to bike lanes
         mask = self.data[self.schema.amgt_velo].notna().any(axis=1)

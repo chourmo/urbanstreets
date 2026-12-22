@@ -4,7 +4,7 @@ Turn the roads of the French [BD TOPO®](https://geoservices.ign.fr/bdtopo) (IGN
 
 The work is done in two steps:
 
-1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`from` and `to` node ids). It saves the result, and the zones with restricted or no access, to a cache folder.
+1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`from` and `to` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle. It saves the result, and the zones with restricted or no access, to a cache folder.
 2. `BDTopoFilter` reads that cache and produces the network: it drops small components and unusable arcs, sets access and direction for each mode, and merges continuous arcs with the same attributes.
 
 ## Installation
@@ -35,6 +35,7 @@ streets.to_parquet("streets.parquet")
 
 - `from`, `to`: node ids;
 - `acces_vehicule_leger`, `acces_transit`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted; streets reserved to buses are open to transit;
+- walk is closed on motorways, bretelles, ferries, bike paths and streets faster than 90 km/h, closed on paths inside no-access zones (quarries, military areas, ports…), and restricted with restricted car access (private roads…) and on paths inside restricted zones (cemeteries, hospitals, parks…); bikes have the access of walk, closed on stairs, and open on every street with a bike lane;
 - `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways;
 - `vitesse_moyenne_vl`, `length`, `nom_voie`, `nature`, `nature_detaillee`…;
 - car speed: BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted and bus only streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars or buses has at least 10 km/h;

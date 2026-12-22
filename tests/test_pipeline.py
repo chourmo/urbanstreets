@@ -10,7 +10,7 @@ in metres from an origin, with Z.
                 :               #
                 F ============= G ----- J ----- K ~ ~ ~ T
                 |               |       |      (o)
-    M - - A --- B ----- C ----- D ----- E
+    M - - A --- B ----- C ----- D ----- E ------------------- V
           :                             :
           + . . . . . . . . . . . . . . +
 
@@ -20,17 +20,19 @@ in metres from an origin, with Z.
 - M-A: unnamed rural Route empierrée dead end, dropped by the filter
 - A-B-C-D-E: avenue; B-C and C-D have the same attributes but another width
   and a bike lane on C-D: merged into one arc B-D
-- B-F: one way street; F-G: pedestrian street, closed to cars
+- B-F: one way bretelle, closed to walk and bikes; F-G: pedestrian street,
+  closed to cars
 - D-G: steep street, one way against the geometry
 - E-J: bus lane, car speed 0; G-J: car speed 0, open in BDTopo, so restricted
   for cars, and J-K is a pocket behind it, restricted too
-- G-H: stairs; a closed unnamed loop at H, dropped
+- G-H: stairs, closed to bikes, without commune; a closed unnamed loop at H, dropped
 - K: unnamed turning loop, open to cars, kept, restricted as it is in the pocket;
   K-T: path in a port, no walk
 - F-R: path in a cemetery, restricted walk
 - A-E: bike path, below the avenue
+- E-V: rural road at 80 km/h, open to walk and bikes
 - dropped by the parser: an arc not in service, a DFCI track, a rural unnamed
-  path; dropped by the filter: an isolated road
+  path; dropped by the filter: an isolated road, out of the commune layer
 """
 
 from pathlib import Path
@@ -65,6 +67,7 @@ NODES = {
     "K": (500, 100, 20),
     "T": (650, 100, 20),
     "R": (100, 200, 10),
+    "V": (700, 0, 10),
     "P": (2000, 0, 0),
     "Q": (2100, 0, 0),
 }
@@ -124,7 +127,8 @@ ARCS = [
     (
         "one_way",
         "BF",
-        named("Rue du Marché", "99001_0002") | {"sens_de_circulation": "Sens direct"},
+        named("Rue du Marché", "99001_0002")
+        | {"nature": "Bretelle", "sens_de_circulation": "Sens direct"},
     ),
     (
         "pedestrian",
@@ -158,7 +162,7 @@ ARCS = [
         [(500, 100, 20), (550, 150, 20), (550, 50, 20), (500, 100, 20)],
         {"vitesse_moyenne_vl": 10},
     ),
-    ("stairs", "GH", PATH | {"nature": "Escalier"}),
+    ("stairs", "GH", PATH | {"nature": "Escalier", "insee": None}),
     (
         "closed_loop",
         [(300, 200, 40), (350, 250, 40), (250, 250, 40), (300, 200, 40)],
@@ -171,7 +175,13 @@ ARCS = [
         [(0, 0, 10), (0, -100, 10), (400, -100, 10), (400, 0, 10)],
         PATH | {"nature_de_la_restriction": "Piste cyclable"},
     ),
-    ("isolated", "PQ", named("Route isolée", "99002_0001") | {"insee": "99002"}),
+    ("isolated", "PQ", named("Route isolée", "99002_0001") | {"insee": None}),
+    (
+        "fast_road",
+        "EV",
+        named("Route de la Plage", "99001_0011")
+        | {"urbain": False, "vitesse_moyenne_vl": 80},
+    ),
     # dropped by the parser
     (
         "in_project",
@@ -315,6 +325,12 @@ def write_gpkg(path: Path) -> None:
         ),
         # too small: zones under 1 ha are not read
         "aerodrome": zones([{"nature": "Aérodrome", "geometry": zone(0, 0, 50, 50)}]),
+        # without etat_de_l_objet, as in BDTopo; the isolated road is out of it
+        SCHEMA.commune_layer: gpd.GeoDataFrame(
+            {SCHEMA.commune_code: ["99001"]},
+            geometry=[zone(-300, -400, 800, 400)],
+            crs=CRS,
+        ),
     }
     for layer, gdf in layers.items():
         gdf.to_file(path, layer=layer, driver="GPKG", engine="pyogrio")
@@ -394,6 +410,10 @@ def test_parser_values(parsed):
     assert avenue[SCHEMA.nom_rue] == "Avenue de la Gare"
     assert list(avenue["liens_vers_route_nommee"]) == [1]
     assert arc(parsed, "avenue_de")[SCHEMA.vitesse_vl] == 45
+    # communes from the commune layer, when missing on both sides
+    for col in ["insee_commune_gauche", "insee_commune_droite"]:
+        assert arc(parsed, "stairs")[col] == "99001"
+        assert pd.isna(arc(parsed, "isolated")[col])
     # same node ids at the ends of continuous arcs
     assert arc(parsed, "avenue_ab")[T] == arc(parsed, "avenue_bc")[S]
 
@@ -422,6 +442,8 @@ def test_access(unmerged):
     # car, transit, walk
     assert access("avenue_ab") == [True, True, True]
     assert access("pedestrian") == [False, False, True]
+    assert access("one_way") == [True, True, False]  # bretelle
+    assert access("fast_road") == [True, True, True]
     # a car speed of 0 restricts cars, and the streets behind, not walk
     assert access("zero_speed") == [None, None, True]
     assert access("pocket") == [None, None, True]
@@ -431,6 +453,10 @@ def test_access(unmerged):
     assert access("port_path") == [False, False, False]
 
     assert arc(unmerged, "bike_path")[SCHEMA.acces_velo]
+    assert arc(unmerged, "fast_road")[SCHEMA.acces_velo]
+    assert not arc(unmerged, "one_way")[SCHEMA.acces_velo]
+    assert not arc(unmerged, "stairs")[SCHEMA.acces_velo]
+    assert arc(unmerged, "stairs")[SCHEMA.acces_pieton]
     # behind the street with a car speed of 0 too
     assert pd.isna(arc(unmerged, "turning_loop")[SCHEMA.acces_vl])
 
