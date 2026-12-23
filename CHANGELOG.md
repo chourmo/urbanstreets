@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.5.0 (2026-12-23)
 
 - **output** File format 0.5: the provenance is the block of provenancehelpers
   (`producer`, `software`, `sources`, `steps`), in the `provenance` key of the
