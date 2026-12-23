@@ -9,6 +9,7 @@ import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
 
+from urbanstreets.columns import COLUMNS
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
     from_geoparquet_safe,
@@ -181,6 +182,7 @@ class Streets:
             hilbert=True,
             covering_bbox=True,
             row_group_size=row_group_size,
+            columns=COLUMNS,
         )
 
     def cache_lengths(self) -> None:

@@ -103,7 +103,7 @@ def split_linear(
     Returns:
         - a GeoDataFrame with a new RangeIndex, the sub-arcs of an arc in order
           along its geometry, and the attrs of df, with split_linear added to
-          the steps (etapes) of the provenance
+          the steps of the provenance
     """
     sc = schema if schema is not None else BDTopoRouteSchema()
     between = sc.rule_between

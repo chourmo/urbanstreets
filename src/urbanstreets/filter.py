@@ -8,7 +8,8 @@ import pandasgraph as pg
 import pyarrow as pa
 
 from urbanstreets.base import BDTopoData
-from urbanstreets.provenance import FORMAT_VERSION, now, schema_changes, versions
+from urbanstreets.columns import COLUMNS
+from urbanstreets.provenance import filter_provenance
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
@@ -100,20 +101,11 @@ class BDTopoFilter(BDTopoData):
         self.crs = self.data.crs
 
         # provenance: the source and parser of the cache, and this filter
-        parsed = self.data.attrs.get("provenance") or {}
-        self.provenance = {
-            "format": FORMAT_VERSION,
-            "creation": now(),
-            "versions": versions(),
-            "source": parsed.get("source"),
-            "parser": parsed.get("parser"),
-            "filtre": {
-                "components": components,
-                "length": length,
-                "merge_arcs": merge_arcs,
-            },
-            "schema": schema_changes(schema),
-        }
+        self.provenance = filter_provenance(
+            self.data.attrs.get("provenance"),
+            schema,
+            {"components": components, "length": length, "merge_arcs": merge_arcs},
+        )
 
         # graph based filtering
         self.drop_unnamed_loops()
@@ -198,6 +190,7 @@ class BDTopoFilter(BDTopoData):
             hilbert=True,
             covering_bbox=True,
             row_group_size=row_group_size,
+            columns=COLUMNS,
         )
 
     # ----------------------------------------------------------------------------------

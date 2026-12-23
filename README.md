@@ -63,21 +63,35 @@ GDAL (QGIS) reads `restriction.hauteur`, `adresse_gauche.identifiant_voie_ban`â€
 
 ### Provenance
 
-The `attrs` of the GeoDataFrame, written in the parquet file, have a `provenance` dict:
+The file carries the provenance block of [provenancehelpers](https://github.com/chourmo/provenancehelpers), in the `provenance` key of its Parquet metadata (read back in `df.attrs["provenance"]` by `from_geoparquet_safe`):
 
-- `format`: the version of the file format (`"0.4"`);
-- `creation` and `versions`: the time of the filter (UTC) and the versions of urbanstreets, pandasgraph, geometryhelpers, stringhelpers and listandstruct;
-- `source`: the name of the BD TOPO geopackage (never its folder), and, when the name follows the IGN naming (`BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`), its `produit`, `format`, `projection`, `zone` and `edition` date; `derniere_modification`: the last change of the `troncon_de_route` layer in the geopackage;
-- `parser`: the parameters of `BDTopoParser`, with its time, versions and schema changes; `filtre`: the parameters of `BDTopoFilter`;
-- `schema`: the fields of the schema that differ from the default `BDTopoRouteSchema()`;
-- `etapes`: the steps applied to the file afterwards, as `split_linear`.
+- `producer`: `urbanstreets`, its version and the version of the file format (`format_version`, `"0.5"`); `software`: the versions of urbanstreets, pandasgraph, geometryhelpers, stringhelpers and listandstruct; `created`: the time of the filter (UTC);
+- `sources`: the name of the BD TOPO geopackage (`file`, never its folder), its `edition` date when the name follows the IGN naming (`BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`), and `modified`, the last change of the `troncon_de_route` layer in the geopackage;
+- `steps`: `parser` and `filter` with their time and parameters, `schema` being the fields of the schema that differ from the default `BDTopoRouteSchema()`; then the steps applied to the file afterwards, as `split_linear`.
 
 ```python
-from urbanstreets.utils import from_geoparquet_safe
+import provenancehelpers as ph
 
-df = from_geoparquet_safe("streets.parquet")
-df.attrs["provenance"]["source"]["edition"]  # "2026-03-15"
+source = ph.read_provenance("streets.parquet")["sources"][0]
+source["edition"]  # "2026-03-15"
+
+from urbanstreets.provenance import parse_bdtopo_name
+
+parse_bdtopo_name(source["file"])["zone"]  # "R93"
 ```
+
+A parser cache written before 0.5 has no such block: `BDTopoFilter` warns, and the network does not name its source.
+
+### Column documentation
+
+Each column of the network is documented in the metadata of its Parquet field, in French: a description, and the unit (`longueur`, `vitesse_moyenne_vl`, `largeur_de_chaussee`) or the BD TOPO column when there is one (see `urbanstreets.columns.COLUMNS`).
+
+```python
+ph.read_columns("streets.parquet")["longueur"]
+# {"description": "Longueur 2D de l'arc", "unit": "m"}
+```
+
+cataloghelpers shows them in the README of the dataset. The field metadata is lost when the file is rewritten through pandas or geopandas: write it with `to_geoparquet_safe(df, path, columns=COLUMNS)`.
 
 ### Reading the file
 

@@ -39,7 +39,7 @@ jobs:
               project[name] = dep[len(name):]
           run = p["tool"]["pixi"]["package"]["run-dependencies"]
           # the packages of the urbandev channel are only in run-dependencies
-          urbandev = {"listandstruct", "geometryhelpers", "stringhelpers", "pandasgraph"}
+          urbandev = {"listandstruct", "geometryhelpers", "stringhelpers", "pandasgraph", "provenancehelpers"}
           pypi = {k: v for k, v in run.items() if k not in urbandev}
           assert project == pypi, f"project.dependencies {project} != run-dependencies {pypi}"
           # the oldest environment pins the lower bounds

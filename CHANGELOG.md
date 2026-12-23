@@ -4,6 +4,28 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.5.0 (2026-12-23)
+
+- **output** File format 0.5: the provenance is the block of provenancehelpers
+  (`producer`, `software`, `sources`, `steps`), in the `provenance` key of the
+  Parquet metadata instead of the attrs written by geopandas;
+  `from_geoparquet_safe` reads it back in `df.attrs["provenance"]`. The source
+  keeps its file name, edition and last change (`file`, `edition`, `modified`),
+  not the product, format, projection and zone of the name; the parameters of
+  the parser and the filter are in the steps `parser` and `filter`.
+  `urbanstreets.provenance.parse_bdtopo_name(file)` gives the zone and the
+  other parts of an IGN file name.
+  **breaking** for code reading the former `provenance` dict.
+- **output** Each column of the network is documented (description in French,
+  unit or BD TOPO column) in the metadata of its Parquet field:
+  `urbanstreets.columns.COLUMNS`, written by `BDTopoFilter.to_parquet` and
+  `Streets.to_parquet`.
+- `to_geoparquet_safe` gets a `columns` argument, and writes through pyarrow
+  (about 0.5 GB more memory and 1.5 s more for the network of a region).
+- `BDTopoFilter` on a parser cache written before 0.5 warns, and gives a
+  provenance without source.
+- Requires provenancehelpers 0.2.0 or later.
+
 ## 0.4.1 (2026-12-23)
 
 - Fix: `Streets.bike_lanes`, `bike_time` and the bike graph failed on files with
