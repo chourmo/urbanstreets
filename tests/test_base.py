@@ -1,6 +1,7 @@
 """Tests of the shared methods, map_dict and to_parquet folders, without data files."""
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pytest
 import shapely
@@ -144,3 +145,69 @@ def test_geoparquet_round_trip(tmp_path):
         df[["from", "lanes"]].reset_index(drop=True)
     )
     assert from_geoparquet_safe(path, crs=4326).crs.to_epsg() == 4326
+
+
+def test_geoparquet_layout_and_partial_reads(tmp_path):
+    import json
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
+
+    rng = np.random.default_rng(0)
+    n = 1000
+    x, y = rng.uniform(0, 1000, n), rng.uniform(0, 1000, n)
+    struct = pa.array(
+        [{"hauteur": float(i), "largeur": None} for i in range(n)],
+        type=pa.struct([("hauteur", pa.float64()), ("largeur", pa.float64())]),
+    )
+    df = gpd.GeoDataFrame(
+        {
+            "id": pd.Series(np.arange(n), dtype="int64[pyarrow]"),
+            "restriction": pd.Series(struct, dtype=pd.ArrowDtype(struct.type)),
+        },
+        geometry=shapely.linestrings(
+            np.stack([np.column_stack([x, y]), np.column_stack([x + 1, y + 1])], 1)
+        ),
+        crs=2154,
+    )
+    df.attrs = {"provenance": {"format": "0.4"}}
+    path = tmp_path / "streets.parquet"
+    to_geoparquet_safe(df, path, hilbert=True, covering_bbox=True, row_group_size=100)
+
+    meta = pq.ParquetFile(path).metadata
+    assert meta.num_row_groups == 10
+    geo = json.loads(pq.read_schema(path).metadata[b"geo"])
+    assert "covering" in geo["columns"]["geometry"]
+    # the source dataframe is not changed, the file is sorted
+    assert df["id"].tolist() == list(range(n))
+    res = from_geoparquet_safe(path)
+    assert "bbox" not in res.columns
+    assert res.attrs == df.attrs
+    assert (np.diff(res.geometry.hilbert_distance(df.total_bounds)) >= 0).all()
+    assert sorted(res["id"]) == list(range(n))
+
+    # a subset of the columns, without the struct column, the geometry added
+    sub = from_geoparquet_safe(path, columns=["id"])
+    assert list(sub.columns) == ["id", "geometry"]
+    assert sub.attrs == df.attrs
+    assert sub["id"].dtype == "int64[pyarrow]"
+    # with the struct column
+    sub = from_geoparquet_safe(path, columns=["restriction", "geometry"])
+    assert sub["restriction"].dtype == df["restriction"].dtype
+
+    # the index of a file is not read as a column
+    indexed = tmp_path / "indexed.parquet"
+    df.set_index(df["id"].to_numpy() + 10).to_parquet(indexed)
+    sub = from_geoparquet_safe(indexed, columns=["id"])
+    assert list(sub.columns) == ["id", "geometry"]
+    with pytest.raises(ValueError):
+        from_geoparquet_safe(indexed, bbox=(0, 0, 1, 1))
+
+    # rows of an area
+    box = (0, 0, 200, 200)
+    area = from_geoparquet_safe(path, bbox=box)
+    expected = df.cx[0:200, 0:200]
+    assert sorted(area["id"]) == sorted(expected["id"])
+    assert area.attrs == df.attrs

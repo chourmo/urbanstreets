@@ -79,6 +79,23 @@ df = from_geoparquet_safe("streets.parquet")
 df.attrs["provenance"]["source"]["edition"]  # "2026-03-15"
 ```
 
+### Reading the file
+
+The rows of the file are sorted by the Hilbert distance of their geometry, in row groups of 50,000 arcs, with a GeoParquet 1.1 covering bbox: reads of an area skip most of the file, in geopandas and in GDAL (tested with GDAL 3.13; QGIS reads the file with its own GDAL version). `from_geoparquet_safe` reads the struct and list columns with pyarrow dtypes and the `attrs`, all the columns or some of them (the geometry is always read), in a bbox or not (files without a covering bbox, as those before 0.4.0, cannot be read by bbox):
+
+```python
+from urbanstreets import Streets
+from urbanstreets.utils import from_geoparquet_safe
+
+box = (887000, 6242000, 897000, 6252000)  # xmin, ymin, xmax, ymax in Lambert 93
+df = from_geoparquet_safe(
+    "streets.parquet", columns=["source", "target", "longueur"], bbox=box
+)
+streets = Streets.from_parquet("streets.parquet", bbox=box)
+```
+
+`gpd.read_parquet` needs `to_pandas_kwargs={"types_mapper": pd.ArrowDtype}` for the struct columns, and fails with `columns` (pandas cannot rebuild the dtype of the struct columns that are not read): use `from_geoparquet_safe`. On R93, the file is about 120 MB, read in about 0.6 s, and the arcs of a 10 km square in about 0.04 s.
+
 ### Sub-arcs with simple values
 
 `split_linear` splits the arcs whose values change along them into sub-arcs with simple values, at every start and end of the rules of `lineaire`:

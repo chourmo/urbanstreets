@@ -9,7 +9,11 @@ import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
 
-from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
+from urbanstreets.utils import (
+    ROW_GROUP_SIZE,
+    from_geoparquet_safe,
+    to_geoparquet_safe,
+)
 
 # modes and their access and direction attributes, as named in the attrs
 MODES = {
@@ -151,15 +155,33 @@ class Streets:
             setattr(self, k, v)
 
     @classmethod
-    def from_parquet(cls, path: str | Path) -> "Streets":
-        """Read a parquet file written by BDTopoFilter"""
-        return cls(from_geoparquet_safe(path))
+    def from_parquet(
+        cls,
+        path: str | Path,
+        bbox: tuple[float, float, float, float] | None = None,
+    ) -> "Streets":
+        """Read a parquet file written by BDTopoFilter, only the arcs that
+        intersect bbox (xmin, ymin, xmax, ymax) if given"""
+        return cls(from_geoparquet_safe(path, bbox=bbox))
 
-    def to_parquet(self, path: str | Path, compression: str = "zstd") -> None:
-        """Save to a parquet file with the attrs, creating its folder if needed"""
+    def to_parquet(
+        self,
+        path: str | Path,
+        compression: str = "zstd",
+        row_group_size: int = ROW_GROUP_SIZE,
+    ) -> None:
+        """Save to a parquet file with the attrs, creating its folder if needed,
+        sorted and with a covering bbox as BDTopoFilter.to_parquet"""
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.data.attrs = dict(self.attrs)
-        to_geoparquet_safe(self.data, path, compression=compression)
+        to_geoparquet_safe(
+            self.data,
+            path,
+            compression=compression,
+            hilbert=True,
+            covering_bbox=True,
+            row_group_size=row_group_size,
+        )
 
     def cache_lengths(self) -> None:
         """Cache lengths in a column, if not already present"""
