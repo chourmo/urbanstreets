@@ -60,6 +60,24 @@ arc["lineaire"]["largeur_de_chaussee"]
 
 GDAL (QGIS) reads `restriction.hauteur`, `adresse_gauche.identifiant_voie_ban`… as simple fields, and the lists of `lineaire` and `numeros` as JSON strings.
 
+### Provenance
+
+The `attrs` of the GeoDataFrame, written in the parquet file, have a `provenance` dict:
+
+- `format`: the version of the file format (`"0.4"`);
+- `creation` and `versions`: the time of the filter (UTC) and the versions of urbanstreets, pandasgraph, geometryhelpers, stringhelpers and listandstruct;
+- `source`: the name of the BD TOPO geopackage (never its folder), and, when the name follows the IGN naming (`BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`), its `produit`, `format`, `projection`, `zone` and `edition` date; `derniere_modification`: the last change of the `troncon_de_route` layer in the geopackage;
+- `parser`: the parameters of `BDTopoParser`, with its time, versions and schema changes; `filtre`: the parameters of `BDTopoFilter`;
+- `schema`: the fields of the schema that differ from the default `BDTopoRouteSchema()`;
+- `etapes`: the steps applied to the file afterwards, as `split_linear`.
+
+```python
+from urbanstreets.utils import from_geoparquet_safe
+
+df = from_geoparquet_safe("streets.parquet")
+df.attrs["provenance"]["source"]["edition"]  # "2026-03-15"
+```
+
 ### Sub-arcs with simple values
 
 `split_linear` splits the arcs whose values change along them into sub-arcs with simple values, at every start and end of the rules of `lineaire`:

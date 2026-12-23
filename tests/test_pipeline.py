@@ -591,7 +591,10 @@ def test_split_linear(filtered):
     split = split_linear(filtered)
     # the merged avenue B-D is split in two, every other arc is kept
     assert len(split) == len(filtered) + 1
-    assert split.attrs == filtered.attrs
+    provenance = split.attrs.pop("provenance")
+    assert split.attrs == {k: v for k, v in filtered.attrs.items() if k != "provenance"}
+    assert provenance["etapes"] == ["split_linear"]
+    assert "etapes" not in filtered.attrs["provenance"]
     assert split[SCHEMA.lineaire].isna().all()
     merged = arc(filtered, "avenue_bc").name
     parts = split.loc[split["arc"] == merged]
@@ -624,6 +627,24 @@ def test_split_linear(filtered):
     # the split network works for Streets
     graph = Streets(split).graph_for_mode("vl")
     assert graph is not None
+
+
+def test_provenance(filtered, parsed):
+    prov = filtered.attrs["provenance"]
+    assert prov["format"] == "0.4"
+    assert set(prov["versions"]) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
+    assert prov["versions"]["urbanstreets"] is not None
+    # the file name only, never its folder; the test name is not an IGN name
+    assert prov["source"]["fichier"] == "bdtopo.gpkg"
+    assert "edition" not in prov["source"]
+    assert prov["source"]["derniere_modification"] is not None
+    assert prov["parser"]["rural"] is False
+    assert prov["parser"]["schema"] == {}
+    assert prov["filtre"] == {"components": 0, "length": 1000, "merge_arcs": True}
+    assert prov["schema"] == {}
+    assert prov == parsed.attrs["provenance"] | {
+        k: prov[k] for k in ["creation", "versions", "filtre", "schema"]
+    }
 
 
 def endpoints(geometry: gpd.GeoSeries, index: int) -> np.ndarray:

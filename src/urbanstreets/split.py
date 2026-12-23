@@ -7,6 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from urbanstreets.provenance import add_step
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import to_arrow
 
@@ -62,7 +63,8 @@ def split_linear(
 
     Returns:
         - a GeoDataFrame with a new RangeIndex, the sub-arcs of an arc in order
-          along its geometry, and the attrs of df
+          along its geometry, and the attrs of df, with split_linear added to
+          the steps (etapes) of the provenance
     """
     sc = schema if schema is not None else BDTopoRouteSchema()
     between = sc.rule_between
@@ -178,5 +180,5 @@ def split_linear(
     order = np.lexsort((np.arange(len(res)), df.index.get_indexer(res[arc])))
     res = res.iloc[order].reset_index(drop=True)
     res = res[[c for c in res.columns if c != res.geometry.name] + [res.geometry.name]]
-    res.attrs = dict(df.attrs)
+    res.attrs = add_step(df.attrs, "split_linear")
     return res
