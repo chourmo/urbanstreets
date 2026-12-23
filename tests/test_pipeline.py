@@ -23,7 +23,8 @@ in metres from an origin, with Z.
   merged into one arc B-D
 - B-F: one way bretelle, closed to walk and bikes; F-G: pedestrian street,
   closed to cars
-- D-G: steep street, one way against the geometry
+- D-G: steep street, one way against the geometry, with a contraflow for bikes
+  without marking: both ways for bikes
 - E-J: bus lane, car speed 0; G-J: car speed 0, open in BDTopo, so restricted
   for cars, and J-K is a pocket behind it, restricted too
 - G-H: stairs, closed to bikes, without commune; a closed unnamed loop at H, dropped
@@ -176,7 +177,11 @@ ARCS = [
     (
         "steep",
         "DG",
-        named("Montée du Fort", "99001_0004") | {"sens_de_circulation": "Sens inverse"},
+        named("Montée du Fort", "99001_0004")
+        | {
+            "sens_de_circulation": "Sens inverse",
+            "nature_de_la_restriction": "Double sens cyclable non matérialisé",
+        },
     ),
     (
         "bus_lane",
@@ -502,6 +507,9 @@ def test_access(unmerged):
 def test_directions(unmerged):
     assert arc(unmerged, "one_way")[SCHEMA.dir_vl]
     assert not arc(unmerged, "steep")[SCHEMA.dir_vl]
+    # contraflow for bikes without marking
+    assert pd.isna(arc(unmerged, "steep")[SCHEMA.dir_velo])
+    assert arc(unmerged, "steep")[SCHEMA.nature_detaillee] == "Double sens"
     assert pd.isna(arc(unmerged, "avenue_ab")[SCHEMA.dir_vl])
     assert pd.isna(arc(unmerged, "one_way")[SCHEMA.dir_pieton])
 
@@ -534,7 +542,8 @@ def test_merge(filtered, unmerged):
     # one value for the arc: the longest one, the first one on equal lengths
     assert merged["largeur_de_chaussee"] == 7.0
     assert merged["nombre_de_voies"] == 2
-    assert merged["amenagement_cyclable_droit"] == "Bande"
+    # bike lanes of each side: {type, sens}, sens True along the geometry
+    assert merged["amenagement_cyclable_droit"] == {"type": "Bande", "sens": True}
     assert pd.isna(merged["amenagement_cyclable_gauche"])
     # the smallest restriction, Na without restriction
     assert merged[SCHEMA.restriction]["hauteur"] == 3.5
@@ -548,7 +557,7 @@ def test_merge(filtered, unmerged):
         {"valeur": 9.0, "entre": [0.5, 1.0]},
     ]
     assert lineaire["amenagement_cyclable_droit"] == [
-        {"valeur": "Bande", "entre": [0.5, 1.0]}
+        {"valeur": {"type": "Bande", "sens": True}, "entre": [0.5, 1.0]}
     ]
     hauteur = [r["valeur"]["hauteur"] for r in lineaire[SCHEMA.restriction]]
     assert hauteur == [3.5]
@@ -594,7 +603,7 @@ def test_split_linear(filtered):
     # simple values of each part
     assert (bc["largeur_de_chaussee"], cd["largeur_de_chaussee"]) == (7.0, 9.0)
     assert pd.isna(bc["amenagement_cyclable_droit"])
-    assert cd["amenagement_cyclable_droit"] == "Bande"
+    assert cd["amenagement_cyclable_droit"] == {"type": "Bande", "sens": True}
     assert bc[SCHEMA.restriction]["hauteur"] == 3.5
     assert pd.isna(cd[SCHEMA.restriction])
     assert bc["nombre_de_voies"] == cd["nombre_de_voies"] == 2

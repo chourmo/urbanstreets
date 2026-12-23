@@ -4,6 +4,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
+import pyarrow as pa
 import pytest
 import shapely
 
@@ -240,6 +241,29 @@ def test_curvature(streets):
 def test_slope_without_z(streets):
     streets.data = streets.data.set_geometry(streets.geometry.force_2d())
     assert list(streets.slope_factor(lambda s: 1 + s, clip=0.1)) == [1.0] * 6
+
+
+def test_bike_lanes_by_direction():
+    df = make_data()
+    lane = pd.ArrowDtype(pa.struct([("type", pa.string()), ("sens", pa.bool_())]))
+    # arc 0: lane on the left against the geometry; arc 1: both ways; arc 3: on
+    # the right along the geometry
+    df["amenagement_cyclable_gauche"] = pd.array(
+        [{"type": "Bande", "sens": False}] + [None] * 5, dtype=lane
+    )
+    df["amenagement_cyclable_droit"] = pd.array(
+        [None, {"type": "Piste", "sens": None}, None, {"type": "Bande", "sens": True}]
+        + [None] * 2,
+        dtype=lane,
+    )
+    s = Streets(df)
+    assert list(s.bike_lanes()) == [False, True, False, True, False, False]
+    assert list(s.bike_lanes(reverse=True)) == [True, True, False, False, False, False]
+
+    ratio = s.bike_time() / s.bike_time(bike_lane_bonus=0)
+    assert list(ratio.round(6)) == [1, 0.9, 1, 0.9, 1, 1]
+    ratio = s.bike_time(reverse=True) / s.bike_time(reverse=True, bike_lane_bonus=0)
+    assert list(ratio.round(6)) == [0.9, 0.9, 1, 1, 1, 1]
 
 
 def test_bike_time_single_lane_column():

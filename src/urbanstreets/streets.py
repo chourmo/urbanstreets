@@ -7,6 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
+import pyarrow as pa
 
 from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
 
@@ -558,7 +559,8 @@ class Streets:
         the curvature index (length / air distance - 1) to 1.5. Urban streets get a
         crossing penalty, except in pedestrian or bike zones of at least zone_size
         streets, see crossing_penalty, and the time is reduced by
-        bike_lane_bonus (a ratio) on streets with a bike lane.
+        bike_lane_bonus (a ratio) on streets with a bike lane in the direction of
+        travel, see bike_lanes.
         """
         if self.length is None:
             self.cache_lengths()
@@ -570,20 +572,38 @@ class Streets:
         mode = "vae" if electric else "velo"
         time = time + self.crossing_penalty(urban_penalty, mode, zone_size)
 
-        # bonus for bike lanes: one column for merged arcs, one per side otherwise
-        lanes = [
-            col
-            for col in [
-                self.cyclable,
-                f"{self.cyclable}_gauche",
-                f"{self.cyclable}_droit",
-            ]
-            if col in self.data.columns
-        ]
-        if lanes:
-            time.loc[self.data[lanes].notna().any(axis=1)] *= 1 - bike_lane_bonus
+        # bonus for the bike lanes usable in the direction of travel
+        time.loc[self.bike_lanes(reverse).to_numpy()] *= 1 - bike_lane_bonus
 
         return time
+
+    def bike_lanes(self, reverse: bool = False) -> pd.Series:
+        """True for the streets with a bike lane usable along the geometry, or
+        against it if reverse.
+
+        Bike lanes are a struct column {type, sens} for each side (sens: forward
+        along the geometry, backward against it, Na both ways). Files written
+        before urbanstreets 0.4.0 have string columns, without direction: any lane
+        is usable both ways."""
+        res = pd.Series(False, index=self.data.index)
+        way = self.backward if reverse else self.forward
+        for col in [
+            self.cyclable,
+            f"{self.cyclable}_gauche",
+            f"{self.cyclable}_droit",
+        ]:
+            if col not in self.data.columns:
+                continue
+            lane = self.data[col]
+            usable = lane.notna()
+            dtype = lane.dtype
+            if isinstance(dtype, pd.ArrowDtype) and pa.types.is_struct(
+                dtype.pyarrow_dtype
+            ):
+                sens = lane.struct.field("sens")
+                usable &= sens.isna() | sens.eq(way)
+            res |= usable.fillna(False).astype(bool)
+        return res
 
     def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:
         """Horizontal curvature index of each street: 2D length / distance between

@@ -128,15 +128,23 @@ def row_lists(
     return pd.Series(pd.arrays.ArrowExtensionArray(lists), index=pd.Index(ids, name=id))
 
 
-def longest_value(df: pd.DataFrame, id: str, value: str, length: str) -> pd.Series:
-    """Value of each id with the largest total length, Na values skipped; on equal
-    lengths, the first one. Returns a pd.Series indexed by the ids with a value"""
-    codes, _ = pd.factorize(df[value])
-    mask = codes >= 0
+def longest_rows(
+    df: pd.DataFrame, id: str, values: list[str], length: str
+) -> pd.Series:
+    """Row position of the values of each id with the largest total length, rows
+    whose values are all Na skipped; on equal lengths, the first ones. Returns a
+    pd.Series of row positions indexed by the ids with a value"""
+    mask = df[values].notna().any(axis=1).to_numpy()
+    if len(values) == 1:
+        codes, _ = pd.factorize(df[values[0]])
+        codes = codes[mask]
+    else:
+        sub = df.loc[mask, values]
+        codes = sub.groupby(values, dropna=False, sort=False).ngroup().to_numpy()
     data = pd.DataFrame(
         {
             "id": df[id].to_numpy()[mask],
-            "code": codes[mask],
+            "code": codes,
             "length": df[length].to_numpy(dtype="float64")[mask],
             "row": np.flatnonzero(mask),
         }
@@ -145,10 +153,19 @@ def longest_value(df: pd.DataFrame, id: str, value: str, length: str) -> pd.Seri
         length=("length", "sum"), row=("row", "first")
     )
     totals = totals.reset_index().sort_values("length", ascending=False, kind="stable")
-    totals = totals.drop_duplicates("id")
-    res = df[value].iloc[totals["row"].to_numpy()]
-    res.index = pd.Index(totals["id"].to_numpy(), name=id)
-    return res.sort_index()
+    totals = totals.drop_duplicates("id").sort_values("id")
+    return pd.Series(
+        totals["row"].to_numpy(), index=pd.Index(totals["id"].to_numpy(), name=id)
+    )
+
+
+def longest_value(df: pd.DataFrame, id: str, value: str, length: str) -> pd.Series:
+    """Value of each id with the largest total length, Na values skipped; on equal
+    lengths, the first one. Returns a pd.Series indexed by the ids with a value"""
+    rows = longest_rows(df, id, [value], length)
+    res = df[value].iloc[rows.to_numpy()]
+    res.index = rows.index
+    return res
 
 
 def any_true(df: pd.DataFrame, id: str, value: str) -> pd.Series:

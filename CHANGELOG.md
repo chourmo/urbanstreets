@@ -25,6 +25,20 @@ from a BD TOPO geopackage are marked **output**.
     last arcs, wrong when these had no numbers (on R93, about 19,000 arcs on each
     side) or when the numbering changes its direction (about 2,900 arcs).
   - Positions in float64, a range starts exactly where the previous one ends.
+  - Bike lanes in `amenagement_cyclable_gauche` and `amenagement_cyclable_droit`
+    as `{type, sens}`, `sens` relative to the geometry as in BD TOPO (`True` along
+    it, `False` against it, NA both ways). They were strings with the direction
+    relative to the traffic of the side (`"Piste bidi"`, `"Bande contresens"`),
+    misleading on one way streets.
+- **output** Bikes go both ways on one way streets with a contraflow bike lane
+  without marking (BD TOPO "Double sens cyclable non matérialisé", 36 arcs on R93).
+- The bike lane bonus of `Streets.bike_time` only applies in the direction of the
+  lane: along the geometry, or against it with `reverse=True` (on R93, 440 arcs
+  have a lane usable in one direction only). `Streets.bike_lanes` gives the arcs
+  with a usable lane; files before 0.4.0 keep a bonus in both directions.
+- **output** The coherency of bike lane directions (left lane against the geometry,
+  right lane along it) is only applied to streets that are not one way for cars:
+  on R93, 7 arcs of one way streets stay one way for bikes.
 - **output** Arcs are not merged across a change of commune or of BAN street id
   (NA values do not prevent a merge): about +5,800 arcs on R93.
 - **output** With pandasgraph 1.0.2, chains of two arcs between a node of degree 3

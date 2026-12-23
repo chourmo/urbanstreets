@@ -60,6 +60,9 @@ def test_reverse_swaps_sides_and_leaves_schema():
             "borne_fin_gauche": ["9", "9"],
             "borne_debut_droite": ["2", "2"],
             "borne_fin_droite": ["10", "10"],
+            # left lane along the geometry, right lane both ways
+            "sens_amenagement_cyclable_gauche": [True, True],
+            "sens_amenagement_cyclable_droit": [None, None],
             "reversed": [True, False],
             schema.dir_vl: [True, None],
             schema.dir_velo: [False, True],
@@ -76,6 +79,8 @@ def test_reverse_swaps_sides_and_leaves_schema():
             "borne_fin_gauche": "string[pyarrow]",
             "borne_debut_droite": "string[pyarrow]",
             "borne_fin_droite": "string[pyarrow]",
+            "sens_amenagement_cyclable_gauche": "bool[pyarrow]",
+            "sens_amenagement_cyclable_droit": "bool[pyarrow]",
             "reversed": "bool[pyarrow]",
             schema.dir_vl: "bool[pyarrow]",
             schema.dir_velo: "bool[pyarrow]",
@@ -100,6 +105,10 @@ def test_reverse_swaps_sides_and_leaves_schema():
     assert res.loc[0, bounds].tolist() == ["10", "2", "9", "1"]
     assert res.loc[1, bounds].tolist() == ["1", "9", "2", "10"]
     assert list(res.geometry[0].coords) == [(1, 0), (0, 0)]
+    # the left lane becomes the right one, against the new geometry
+    lanes = ["sens_amenagement_cyclable_gauche", "sens_amenagement_cyclable_droit"]
+    assert values(res.loc[0, lanes]) == [None, False]
+    assert values(res.loc[1, lanes]) == [True, None]
     assert values(
         res.loc[[0], [schema.dir_vl, schema.dir_velo, schema.dir_transit]].iloc[0]
     ) == [False, True, None]
@@ -201,10 +210,10 @@ def test_bike_lane_names_on_both_sides():
     f = object.__new__(BDTopoFilter)
     f.schema = BDTopoRouteSchema()
     lanes = [
-        "Piste cyclable bidi",
-        "Bande cyclable contresens",
+        "Piste cyclable",
+        "Bande cyclable",
         "Aménagement mixte hors voie verte",
-        "Voie verte bidi",
+        "Voie verte",
         None,
     ]
     f.data = pd.DataFrame(
@@ -214,7 +223,47 @@ def test_bike_lane_names_on_both_sides():
 
     f.rename_values()
 
-    short = ["Piste bidi", "Bande contresens", "Mixte", "Voie verte bidi", None]
-    # merging arcs swaps the sides of reversed arcs: both sides have the same names
+    short = ["Piste", "Bande", "Mixte", "Voie verte", None]
     assert values(f.data["amenagement_cyclable_gauche"]) == short
     assert values(f.data["amenagement_cyclable_droit"]) == short
+
+
+def test_bike_lane_coherency_on_two_way_streets_only():
+    f = object.__new__(BDTopoFilter)
+    f.schema = BDTopoRouteSchema()
+    # (car direction, left lane direction, right lane direction)
+    rows = [
+        ("Double sens", "Sens direct", "Sens direct"),
+        ("Sens direct", "Sens direct", "Sens direct"),
+        ("Double sens", "Sens direct", "Sens inverse"),
+        ("Sens inverse", "Sens direct", "Sens inverse"),
+        ("Double sens", "Sens inverse", "Sens inverse"),
+        ("Double sens", "Double sens", None),
+    ]
+    f.data = pd.DataFrame(
+        {
+            "sens_de_circulation": [r[0] for r in rows],
+            "nature_detaillee": [None] * len(rows),
+            "nature_de_la_restriction": [None] * len(rows),
+            "amenagement_cyclable_gauche": ["Bande cyclable"] * len(rows),
+            "sens_amenagement_cyclable_gauche": [r[1] for r in rows],
+            "amenagement_cyclable_droit": ["Bande cyclable"] * 5 + [None],
+            "sens_amenagement_cyclable_droit": [r[2] for r in rows],
+        },
+        dtype="string[pyarrow]",
+    )
+
+    f.normalize_velo()
+
+    left = values(f.data["sens_amenagement_cyclable_gauche"])
+    right = values(f.data["sens_amenagement_cyclable_droit"])
+    # two way: the left lane goes against the geometry
+    assert (left[0], right[0]) == (False, True)
+    # one way: unchanged
+    assert (left[1], right[1]) == (True, True)
+    # two way, lanes on the wrong sides: switched
+    assert (left[2], right[2]) == (False, True)
+    assert (left[3], right[3]) == (True, False)
+    assert (left[4], right[4]) == (False, True)
+    # both ways, no lane on the right
+    assert (left[5], right[5]) == (None, None)

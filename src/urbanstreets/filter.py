@@ -15,6 +15,7 @@ from urbanstreets.utils import (
     column_subset,
     from_geoparquet_safe,
     linear_rules,
+    longest_rows,
     longest_value,
     map_dict,
     merge_aggregate,
@@ -143,6 +144,8 @@ class BDTopoFilter(BDTopoData):
         # merge continuous arcs
         if merge_arcs:
             self.data = self.merge_arcs()
+        else:
+            self.data = self.bike_lanes(self.data)
 
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
@@ -225,23 +228,28 @@ class BDTopoFilter(BDTopoData):
             mask = res[amgt].isna()
             res.loc[mask, dir] = pd.NA
 
-        # direction coherency :
+        # direction coherency, only on streets that are not one way for cars: with
+        # traffic on the right, the left lane goes against the geometry and the
+        # right lane along it. On one way streets, lanes on both sides may go the
+        # same way, or one of them against the traffic
+        one_way = self.data[self.schema.sens_circulation].isin(
+            ["Sens direct", "Sens inverse"]
+        )
+        two_way = ~one_way.fillna(False).astype(bool)
         res.loc[
-            (
-                res["sens_amenagement_cyclable_gauche"].isin(
-                    ["Sens direct", "Double sens"]
-                )
+            two_way
+            & res["sens_amenagement_cyclable_gauche"].isin(
+                ["Sens direct", "Double sens"]
             )
             & (res["sens_amenagement_cyclable_droit"] == "Sens direct"),
             "sens_amenagement_cyclable_gauche",
         ] = "Sens inverse"
 
         res.loc[
-            (res["sens_amenagement_cyclable_gauche"] == "Sens inverse")
-            & (
-                res["sens_amenagement_cyclable_droit"].isin(
-                    ["Sens inverse", "Double sens"]
-                )
+            two_way
+            & (res["sens_amenagement_cyclable_gauche"] == "Sens inverse")
+            & res["sens_amenagement_cyclable_droit"].isin(
+                ["Sens inverse", "Double sens"]
             ),
             "sens_amenagement_cyclable_droit",
         ] = "Sens direct"
@@ -259,28 +267,16 @@ class BDTopoFilter(BDTopoData):
         ]:
             res[col] = map_dict(res[col], self.schema.direction_map)
 
-        # switch directions if right direction is False and left direction is True
+        # switch directions if right direction is False and left direction is True,
+        # on streets that are not one way for cars
         mask = ~res["sens_amenagement_cyclable_droit"]
         mask &= res["sens_amenagement_cyclable_gauche"]
+        mask = mask.fillna(False).astype(bool) & two_way
         res.loc[mask, "sens_amenagement_cyclable_droit"] = True
         res.loc[mask, "sens_amenagement_cyclable_gauche"] = False
 
-        # merge direction in amenagement : bidi if NA, contresens if True on left, False
-        # on right
-        col, dir_col = (
-            "amenagement_cyclable_droit",
-            "sens_amenagement_cyclable_droit",
-        )
-        res.loc[res[dir_col].isna(), col] = res[col] + " bidi"
-        res.loc[~res[dir_col], col] = res[col] + " contresens"
-
-        col, dir_col = (
-            "amenagement_cyclable_gauche",
-            "sens_amenagement_cyclable_gauche",
-        )
-        res.loc[res[dir_col].isna(), col] = res[col] + " bidi"
-        res.loc[res[dir_col], col] = res[col] + " contresens"
-
+        # sens columns stay booleans relative to the geometry (True along it, False
+        # against it, Na both ways), as in BDTopo
         bike_cols.remove(self.schema.nature_detaillee)
         self.data[bike_cols] = res[bike_cols]
 
@@ -327,6 +323,9 @@ class BDTopoFilter(BDTopoData):
             df.loc[mask] = self.merge_directions(
                 df.loc[mask], self.data.loc[mask, dir_col + dir]
             )
+
+        # contraflow without marking: both ways
+        df.loc[self.schema_mask("bike_contraflow")] = self.schema.bidi
 
         self.data[self.schema.dir_velo] = df.astype("bool[pyarrow]")
 
@@ -764,6 +763,25 @@ class BDTopoFilter(BDTopoData):
             between_key=sc.rule_between,
         )
 
+        # bike lanes of each side, {type, sens}: the longest one
+        for name, cols in sc.amenagement_cyclable.items():
+            fields = list(cols.values())
+            rows = longest_rows(df, "id", fields, length)
+            lanes = df[fields].iloc[rows.to_numpy()].set_axis(rows.index)
+            lanes = lanes.reindex(merged.index)
+            merged = merged.drop(columns=[x for x in fields if x in merged.columns])
+            merged[name] = self.lane_struct(lanes, cols)
+            rules[name] = linear_rules(
+                df,
+                "id",
+                fields,
+                "_debut",
+                "_fin",
+                names=list(cols),
+                value_key=sc.rule_value,
+                between_key=sc.rule_between,
+            )
+
         lineaire = [align_arrow(x, merged.index) for x in rules.values()]
         mask = np.logical_and.reduce([x.is_null().to_numpy(False) for x in lineaire])
         merged[sc.lineaire] = pd.arrays.ArrowExtensionArray(
@@ -815,6 +833,31 @@ class BDTopoFilter(BDTopoData):
         # an arc without length: every row on the whole arc
         debut[total <= 0] = 0.0
         return debut, fin
+
+    @staticmethod
+    def lane_struct(
+        df: pd.DataFrame, cols: dict[str, str]
+    ) -> pd.arrays.ArrowExtensionArray:
+        """Struct array of the bike lanes of a side, from its columns {field: column},
+        Na without lane type"""
+        first = next(iter(cols.values()))
+        return pd.arrays.ArrowExtensionArray(
+            pa.StructArray.from_arrays(
+                [to_arrow(df[x]) for x in cols.values()],
+                names=list(cols),
+                mask=to_arrow(df[first].isna()),
+            )
+        )
+
+    def bike_lanes(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Replace the bike lane columns of each side by a struct column {type,
+        sens}"""
+        df = df.copy()
+        for name, cols in self.schema.amenagement_cyclable.items():
+            struct = self.lane_struct(df, cols)
+            df = df.drop(columns=list(cols.values()))
+            df[name] = struct
+        return df
 
     def reverse(self, df: pd.DataFrame, reverse_col: str) -> pd.DataFrame:
         """Reverse a dataframe with geometry and direction columns"""
