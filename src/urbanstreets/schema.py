@@ -1,7 +1,6 @@
 from dataclasses import dataclass, field
 
-# bike lane values of BDTopo and their short names; BDTopoFilter.normalize_velo adds
-# the direction to the values of the amenagement_cyclable columns
+# bike lane values of BDTopo and their short names
 BIKE_LANES = {
     "Piste cyclable": "Piste",
     "Bande cyclable": "Bande",
@@ -9,16 +8,6 @@ BIKE_LANES = {
     "Double sens cyclable non matérialisé": "Double sens",
     "Goulotte ou rampe": "Rampe",
 }
-BIKE_LANE_DIRECTIONS = ("", " bidi", " contresens")
-
-
-def bike_lane_names() -> dict[str, str]:
-    """Short names of the bike lane values, with their directions"""
-    return {
-        name + direction: short + direction
-        for name, short in BIKE_LANES.items()
-        for direction in BIKE_LANE_DIRECTIONS
-    }
 
 
 @dataclass(frozen=True)
@@ -248,6 +237,13 @@ class BDTopoRouteSchema:
         }
     )
 
+    # contraflow bike lanes without marking: bikes go both ways
+    bike_contraflow: dict[str, list[str]] = field(
+        default_factory=lambda: {
+            "nature_detaillee": ["Double sens cyclable non matérialisé"],
+        }
+    )
+
     # column: values for which acces_vehicule_leger is False
     no_access_vl: dict[str, list[str]] = field(
         default_factory=lambda: {
@@ -375,8 +371,6 @@ class BDTopoRouteSchema:
             "vitesse_collaborative",
             "sens_de_circulation",
             "reserve_aux_bus",
-            "sens_amenagement_cyclable_gauche",
-            "sens_amenagement_cyclable_droit",
         ]
     )
 
@@ -407,10 +401,8 @@ class BDTopoRouteSchema:
                 "Bac ou liaison maritime": "Maritime",
             },
             "nature_detaillee": dict(BIKE_LANES),
-            # the same names on both sides, as merging arcs swaps the sides of the
-            # reversed arcs
-            "amenagement_cyclable_gauche": bike_lane_names(),
-            "amenagement_cyclable_droit": bike_lane_names(),
+            "amenagement_cyclable_gauche": dict(BIKE_LANES),
+            "amenagement_cyclable_droit": dict(BIKE_LANES),
         }
     )
 
@@ -422,6 +414,8 @@ class BDTopoRouteSchema:
         default_factory=lambda: {
             "amenagement_cyclable_droit": "amenagement_cyclable_gauche",
             "amenagement_cyclable_gauche": "amenagement_cyclable_droit",
+            "sens_amenagement_cyclable_droit": "sens_amenagement_cyclable_gauche",
+            "sens_amenagement_cyclable_gauche": "sens_amenagement_cyclable_droit",
             "commune_droite": "commune_gauche",
             "commune_gauche": "commune_droite",
             # reversing swaps both the sides and the ends of the arc
@@ -453,9 +447,25 @@ class BDTopoRouteSchema:
             "peage",
             "gue",
             "controle",
-            "amenagement_cyclable_gauche",
-            "amenagement_cyclable_droit",
         ]
+    )
+
+    # bike lanes of each side: one struct column per side {type, sens}, sens True
+    # along the geometry, False against it, Na both ways, as BDTopo gives it
+    # (relative to the digitizing direction). Linear values: the type and sens of
+    # the longest length of the arc, and the details in the lineaire column.
+    # Struct column: {field: column}
+    amenagement_cyclable: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {
+            "amenagement_cyclable_gauche": {
+                "type": "amenagement_cyclable_gauche",
+                "sens": "sens_amenagement_cyclable_gauche",
+            },
+            "amenagement_cyclable_droit": {
+                "type": "amenagement_cyclable_droit",
+                "sens": "sens_amenagement_cyclable_droit",
+            },
+        }
     )
 
     # restrictions de gabarit, a routing constraint: one struct column, Na without
@@ -525,7 +535,10 @@ class BDTopoRouteSchema:
         ]
 
     def reverse_booleans(self) -> list[str]:
-        return [self.dir_vl, self.dir_velo, self.dir_transit]
+        """Boolean direction columns, negated when an arc is reversed"""
+        res = [self.dir_vl, self.dir_velo, self.dir_transit]
+        res.extend(x["sens"] for x in self.amenagement_cyclable.values())
+        return res
 
     def merge_aggregation(self) -> list[tuple[str, str]]:
         """Return a list of tuples for aggregation in groupby"""
