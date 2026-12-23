@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.4.0 (2026-12-23)
 
 - **output** New format of the output file, for 0.4.0:
   - Column names: `source` and `target` (were `from` and `to`), `acces_vl` (was
