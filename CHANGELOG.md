@@ -30,6 +30,9 @@ from a BD TOPO geopackage are marked **output**.
     it, `False` against it, NA both ways). They were strings with the direction
     relative to the traffic of the side (`"Piste bidi"`, `"Bande contresens"`),
     misleading on one way streets.
+  - The BD TOPO arcs of each arc in `troncons`, `{cleabs, entre: [debut, fin]}`,
+    in order along the arc; `cleabs` stays the smallest one, an id of the arc. A
+    merged arc only kept its smallest `cleabs`.
 - **output** Bikes go both ways on one way streets with a contraflow bike lane
   without marking (BD TOPO "Double sens cyclable non matérialisé", 36 arcs on R93).
 - The bike lane bonus of `Streets.bike_time` only applies in the direction of the
@@ -43,7 +46,8 @@ from a BD TOPO geopackage are marked **output**.
   (NA values do not prevent a merge): about +5,800 arcs on R93.
 - **output** With pandasgraph 1.0.2, chains of two arcs between a node of degree 3
   or more and a dead end are merged (on R93, 753,113 arcs become 740,024).
-- `split_linear` splits the arcs into sub-arcs with simple values.
+- `split_linear` splits the arcs into sub-arcs with simple values, and with
+  `troncons=True` into one sub-arc for each BD TOPO arc.
 - Provenance of the network in the `provenance` key of the `attrs`, written in the
   parquet file: format version, creation time, versions, source geopackage (name,
   IGN edition, last change of the layer), parameters of the parser and the filter,
