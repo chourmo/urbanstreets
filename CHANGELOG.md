@@ -4,6 +4,34 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** New format of the output file, for 0.4.0:
+  - Column names: `source` and `target` (were `from` and `to`), `acces_vl` (was
+    `acces_vehicule_leger`), `acces_tc` (was `acces_transit`), `longueur` (was
+    `length`), `commune_gauche` and `commune_droite` (were the `commune` struct),
+    `matieres_dangereuses_interdites`, no accents (`chaussee_separee`,
+    `voie_centrale_banalisee`, `peage`, `gue`).
+  - Values that change along a merged arc: one simple column each (the value on
+    the longest length, `True` if true on a part of the arc for booleans), and the
+    details in a single `lineaire` column, as lists of rules
+    `{valeur, entre: [debut, fin]}`, only where a value changes. They were lists of
+    positions and values in each column.
+  - Restrictions of size and weight in one `restriction` struct, the smallest of
+    each along the arc, NA without restriction.
+  - Addresses in `adresse_gauche` and `adresse_droite`
+    (`{identifiant_voie_ban, numeros}`): the numbers of each numbered BD TOPO arc
+    with their positions. The numbers of a merged arc were those of its first and
+    last arcs, wrong when these had no numbers (on R93, about 19,000 arcs on each
+    side) or when the numbering changes its direction (about 2,900 arcs).
+  - Positions in float64, a range starts exactly where the previous one ends.
+- **output** Arcs are not merged across a change of commune or of BAN street id
+  (NA values do not prevent a merge): about +5,800 arcs on R93.
+- **output** With pandasgraph 1.0.2, chains of two arcs between a node of degree 3
+  or more and a dead end are merged (on R93, 753,113 arcs become 740,024).
+- `split_linear` splits the arcs into sub-arcs with simple values.
+- Requires pandasgraph >= 1.0.2 and geometryhelpers >= 0.4.10 (`line_substrings`).
+
 ## 0.3.7 (2026-12-22)
 
 - **output** Arcs without a commune on either side get the commune of the BD TOPO

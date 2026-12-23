@@ -3,96 +3,170 @@
 from collections.abc import Generator
 
 import geopandas as gpd
-import listandstruct as las
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 
-def merge_linear_struct(
+def to_arrow(values) -> pa.Array:
+    """A pyarrow Array from a pandas Series or a pyarrow (Chunked)Array"""
+    array = pa.array(values) if not isinstance(values, pa.ChunkedArray) else values
+    if isinstance(array, pa.ChunkedArray):
+        array = array.combine_chunks()
+    return array
+
+
+def _lists(values: pa.Array, ids: np.ndarray) -> tuple[np.ndarray, pa.ListArray]:
+    """Group values in lists by ids, values sorted by ids. Return the unique ids and
+    the lists"""
+    uniq, first = np.unique(ids, return_index=True)
+    offsets = pa.array(np.append(first, len(ids)), type=pa.int32())
+    return uniq, pa.ListArray.from_arrays(offsets, values)
+
+
+def _between(debut: np.ndarray, fin: np.ndarray) -> pa.ListArray:
+    """A list<double> array of [debut, fin] pairs"""
+    values = np.column_stack([debut, fin]).ravel().astype("float64")
+    offsets = pa.array(np.arange(0, len(values) + 1, 2), type=pa.int32())
+    return pa.ListArray.from_arrays(offsets, pa.array(values))
+
+
+def linear_rules(
     df: pd.DataFrame,
     id: str,
-    pos_start: str,
-    pos_end: str,
-    value_name: str,
-    value: str,
-    drop_booleans: bool = False,
-    drop_first_last_pos: bool = True,
-):
-    """Aggregate values into a list while dropping na or duplicates, add linear
-    positions.
+    values: list[str],
+    debut: str,
+    fin: str,
+    names: list[str] | None = None,
+    value_key: str = "valeur",
+    between_key: str = "entre",
+) -> pd.Series:
+    """Linear rules of the values that change along the arcs.
 
-    Rows must be sorted by id and position. Consecutive rows with the same value make
-    one range; a value stops at rows without value (a gap) and starts again after it.
+    Rows are sorted by id and position, debut and fin are the positions of the rows
+    along their arc, from 0 to 1. Consecutive rows of an id with the same values,
+    Na being a value, make one run; runs without any value are gaps and get no
+    rule. Ids with a single run from 0 to 1 (the same values on the whole arc), or
+    without any value, get no rules.
 
     Arguments:
         - df : pd.DataFrame
-        - id : str, column name for grouping
-        - pos_start : str, column name for start positions
-        - pos_end : str, column name for end positions
-        - value : str, column name for values to aggregate
-        - value_name : str, name of the value column in the struct
-        - drop_booleans : bool, if True, skip boolean columns if it has only Na or one
-          boolean value
-        - drop_first_last_pos : bool, if True, drop first and last positions if they
-          are equal to 0 and 1 respectively, except if value is boolean and
-          drop_booleans is True
+        - id : column of the arc ids
+        - values : columns of the values; with several columns, the value of a rule
+          is a struct of them
+        - debut, fin : columns of the positions
+        - names : names of the struct fields, default values
+        - value_key, between_key : keys of a rule
 
     Returns:
-        - pd.Series of struct of lists, with linear positions and values"""
+        - pd.Series indexed by the ids with rules, of lists of rules
+          {value_key: value, between_key: [debut, fin]}
+    """
 
-    # test if values column should be added for booleans
-    _skip_bool = False
-    if drop_booleans and df[value].dtype == "bool[pyarrow]":
-        _skip_bool = df[value].nunique(dropna=True) <= 1
+    data = df[[id] + values]
+    run_start = is_changed_na(data).any(axis=1).to_numpy()
+    run_end = np.append(run_start[1:], True)
+    has_value = data[values].notna().any(axis=1).to_numpy()
+    starts = np.flatnonzero(run_start & has_value)
+    ends = np.flatnonzero(run_end & has_value)
 
-    data = df[[id, value, pos_start, pos_end]].copy()
+    ids = df[id].to_numpy()[starts]
+    deb = df[debut].to_numpy(dtype="float64")[starts]
+    end = df[fin].to_numpy(dtype="float64")[ends]
 
-    # BUG if data in float16['pyarrow'], many operations are not implemented by pyarrow.
-    # Convert to float32 and restore type at the end
-    _is_float_16 = data[value].dtype == "float16[pyarrow]"
-    if _is_float_16:
-        data[value] = data[value].astype("float32[pyarrow]")
+    # ids with a single run on the whole arc get no rules
+    uniq, first, counts = np.unique(ids, return_index=True, return_counts=True)
+    single = (counts == 1) & (deb[first] == 0) & (end[first] == 1)
+    keep = np.isin(ids, uniq[~single])
+    rows = starts[keep]
 
-    # runs of consecutive rows with the same id and value, Na being a value: a run
-    # starts where the id or the value changes, and ends before the next run starts
-    run_start = is_changed_na(data[[id, value]]).any(axis=1)
-    run_end = run_start.shift(-1, fill_value=True)
+    if len(values) == 1:
+        valeur = to_arrow(df[values[0]].iloc[rows])
+    else:
+        valeur = pa.StructArray.from_arrays(
+            [to_arrow(df[x].iloc[rows]) for x in values],
+            names=names if names is not None else values,
+        )
+    rules = pa.StructArray.from_arrays(
+        [valeur, _between(deb[keep], end[keep])], names=[value_key, between_key]
+    )
+    rule_ids, lists = _lists(rules, ids[keep])
+    return pd.Series(
+        pd.arrays.ArrowExtensionArray(lists), index=pd.Index(rule_ids, name=id)
+    )
 
-    # runs without value are gaps: a value stops at a gap and does not span it
-    has_value = data[value].notna()
-    res = data.loc[run_start & has_value, [id, value, pos_start]].copy()
-    res.loc[:, pos_end] = data.loc[run_end & has_value, pos_end].values
 
-    if _is_float_16:
-        res[value] = res[value].astype("float16[pyarrow]")
+def row_lists(
+    df: pd.DataFrame,
+    id: str,
+    columns: dict[str, str],
+    debut: str,
+    fin: str,
+    between_key: str = "entre",
+) -> pd.Series:
+    """Lists of the rows of each id, as structs of columns and positions.
 
-    # group in lists
-    table = las.list_array(df=res[pos_start], ids=res[id], ignore_index=False)
-    table = table.to_frame(name=pos_start)
-    table.loc[:, pos_end] = las.list_array(
-        res[pos_end], res[id], ignore_index=True
-    ).values
+    Rows are sorted by id and position.
 
-    if not _skip_bool:
-        _name = value_name if value_name is not None else value
-        table.loc[:, _name] = las.list_array(
-            res[value], ids=res[id], ignore_index=True
-        ).values
+    Arguments:
+        - df : pd.DataFrame
+        - id : column of the ids
+        - columns : struct field name: column name
+        - debut, fin : columns of the positions of the rows
+        - between_key : name of the positions field, [debut, fin]
 
-    # replace debut fin if both are equal to 0/1, except if bool are skipped
-    if not _skip_bool and drop_first_last_pos:
-        mask = table[pos_start].list[0] == 0
-        mask &= table[pos_end].list[0] == 1
-        mask = pa.array(mask)
-        table.loc[:, pos_start] = mask_to_na(table[pos_start], mask)
-        table.loc[:, pos_end] = mask_to_na(table[pos_end], mask)
+    Returns:
+        - pd.Series indexed by the ids of df, of lists of structs
+    """
+    fields = [to_arrow(df[col]) for col in columns.values()]
+    fields.append(
+        _between(df[debut].to_numpy(dtype="float64"), df[fin].to_numpy("float64"))
+    )
+    rows = pa.StructArray.from_arrays(fields, names=[*columns, between_key])
+    ids, lists = _lists(rows, df[id].to_numpy())
+    return pd.Series(pd.arrays.ArrowExtensionArray(lists), index=pd.Index(ids, name=id))
 
-    # convert to struct
-    res = las.struct_array(table)
-    res.index = table.index
-    res.name = value
+
+def longest_value(df: pd.DataFrame, id: str, value: str, length: str) -> pd.Series:
+    """Value of each id with the largest total length, Na values skipped; on equal
+    lengths, the first one. Returns a pd.Series indexed by the ids with a value"""
+    codes, _ = pd.factorize(df[value])
+    mask = codes >= 0
+    data = pd.DataFrame(
+        {
+            "id": df[id].to_numpy()[mask],
+            "code": codes[mask],
+            "length": df[length].to_numpy(dtype="float64")[mask],
+            "row": np.flatnonzero(mask),
+        }
+    )
+    totals = data.groupby(["id", "code"], sort=False).agg(
+        length=("length", "sum"), row=("row", "first")
+    )
+    totals = totals.reset_index().sort_values("length", ascending=False, kind="stable")
+    totals = totals.drop_duplicates("id")
+    res = df[value].iloc[totals["row"].to_numpy()]
+    res.index = pd.Index(totals["id"].to_numpy(), name=id)
+    return res.sort_index()
+
+
+def any_true(df: pd.DataFrame, id: str, value: str) -> pd.Series:
+    """True if a value of an id is True, else False if a value is False, else Na.
+    Returns a boolean pd.Series indexed by id"""
+    ids = df[id].to_numpy()
+    present = df[value].eq(True).fillna(False).astype(bool).groupby(ids).any()
+    known = df[value].notna().groupby(ids).any()
+    res = present.astype("bool[pyarrow]")
+    res[~known] = pd.NA
+    res.index.name = id
     return res
+
+
+def align_arrow(values: pd.Series, index: pd.Index) -> pa.Array:
+    """The values of a pd.Series in the order of index, null for missing labels"""
+    pos = values.index.get_indexer(index)
+    return to_arrow(values).take(pa.array(pos, mask=pos < 0))
 
 
 def merge_aggregate(
@@ -118,29 +192,6 @@ def merge_aggregate(
     merged = merged.rename(columns=rename)
 
     return merged
-
-
-def merge_sided(df, cols: dict[str, dict[str, str]] | dict[str, str]):
-    """Merge df columns based on a dict with two values for left and right, values
-    are columns with replace values.
-
-    Return a pd.Series and list of columns to drop"""
-
-    if not isinstance(cols, dict):
-        raise TypeError("cols must be a dict")
-
-    if not all(isinstance(x, dict) for x in cols.values()):
-        # single case of one column for each side : revert keys and values and rename
-        # columns
-        rename = {v: k for k, v in cols.items()}
-        res = df[list(cols.values())].rename(columns=rename)
-        return las.struct_array(res), list(rename.keys())
-
-    res = df[[y for x in cols.values() for y in x]].copy()
-    subcols = [(side, y) for side, x in cols.items() for y in x.values()]
-    res.columns = pd.MultiIndex.from_tuples(subcols)
-    to_drop = [y for x in cols.values() for y in x]
-    return las.struct_array(res), list(to_drop)
 
 
 def subset_mergeid(

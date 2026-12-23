@@ -1,0 +1,182 @@
+"""Split merged arcs into sub-arcs with simple values, from the lineaire column."""
+
+import geometryhelpers as gh
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from urbanstreets.schema import BDTopoRouteSchema
+from urbanstreets.utils import to_arrow
+
+
+def _flat_rules(rules: pa.ListArray, between: str) -> tuple[np.ndarray, ...]:
+    """Row, start and end of each rule of a list<struct> array, with its values"""
+    row = pc.list_parent_indices(rules).to_numpy()
+    flat = pc.list_flatten(rules)
+    pairs = pc.list_flatten(flat.field(between)).to_numpy(zero_copy_only=False)
+    pairs = pairs.reshape(-1, 2)
+    return row, pairs[:, 0], pairs[:, 1], flat
+
+
+def _find(row, debut, fin, sub_row, sub_mid) -> np.ndarray:
+    """Index of the range (row, debut, fin) that contains the middle of each
+    sub-arc, -1 if none. Ranges sorted by row and start, without overlap"""
+    if len(row) == 0:
+        return np.full(len(sub_row), -1)
+    # rows are below 1e9 and positions in [0, 1]: a monotonic key
+    key = row * 2.0 + debut
+    idx = np.searchsorted(key, sub_row * 2.0 + sub_mid, side="right") - 1
+    ok = idx >= 0
+    safe = np.where(ok, idx, 0)
+    ok &= (row[safe] == sub_row) & (fin[safe] > sub_mid)
+    return np.where(ok, idx, -1)
+
+
+def _take(values: pa.Array, idx: np.ndarray) -> pa.Array:
+    return values.take(pa.array(idx, mask=idx < 0))
+
+
+def split_linear(
+    df: gpd.GeoDataFrame,
+    schema: BDTopoRouteSchema | None = None,
+    arc: str = "arc",
+) -> gpd.GeoDataFrame:
+    """Split the arcs whose values change along them into sub-arcs with simple
+    values, at every start and end of the rules of the lineaire column.
+
+    Each sub-arc gets the values of the rules that cover it (Na where a rule
+    leaves a gap), the other values of its arc, its part of the geometry and its
+    length; the restriction column gets the restrictions of the sub-arc. The
+    address numbers of each side are kept on the sub-arc that contains them, with
+    positions along the sub-arc. New nodes get ids after the largest node id. The
+    lineaire column is Na on every sub-arc. vitesse_moyenne_vl and cleabs stay
+    the values of the merged arc.
+
+    Arguments:
+        - df : GeoDataFrame written by BDTopoFilter, with merged arcs
+        - schema : the schema of the data, default BDTopoRouteSchema()
+        - arc : name of a new column with the index label of the arc of each
+          sub-arc
+
+    Returns:
+        - a GeoDataFrame with a new RangeIndex, the sub-arcs of an arc in order
+          along its geometry, and the attrs of df
+    """
+    sc = schema if schema is not None else BDTopoRouteSchema()
+    between = sc.rule_between
+    lineaire = to_arrow(df[sc.lineaire].array)
+    split = ~lineaire.is_null().to_numpy(zero_copy_only=False)
+
+    rows = np.flatnonzero(split)
+    lin = lineaire.filter(pa.array(split))
+
+    # break points of each arc: 0, 1 and the ends of every rule
+    points_row = [np.arange(len(rows)), np.arange(len(rows))]
+    points_pos = [np.zeros(len(rows)), np.ones(len(rows))]
+    rules = {}
+    for name in lin.type.names:
+        field = lin.field(name)
+        rules[name] = _flat_rules(field, between)
+        r, d, f, _ = rules[name]
+        points_row += [r, r]
+        points_pos += [d, f]
+    p_row = np.concatenate(points_row)
+    # break points closer than 1e-9 of the arc length are the same point
+    p_pos = np.round(np.concatenate(points_pos), 9)
+    order = np.lexsort((p_pos, p_row))
+    p_row, p_pos = p_row[order], p_pos[order]
+    keep = np.append(True, (p_row[1:] != p_row[:-1]) | (p_pos[1:] != p_pos[:-1]))
+    p_row, p_pos = p_row[keep], p_pos[keep]
+
+    # sub-arcs between consecutive break points of an arc
+    same = p_row[1:] == p_row[:-1]
+    s_row = p_row[:-1][same]
+    s_debut = p_pos[:-1][same]
+    s_fin = p_pos[1:][same]
+    s_mid = (s_debut + s_fin) / 2
+
+    parts = df.iloc[rows[s_row]].copy()
+    first = np.append(True, s_row[1:] != s_row[:-1])
+    last = np.append(s_row[1:] != s_row[:-1], True)
+
+    # values of the rules covering each sub-arc, the arc value elsewhere
+    for name, (r, d, f, flat) in rules.items():
+        has_rules = ~lin.field(name).is_null().to_numpy(zero_copy_only=False)
+        values = _take(flat.field(sc.rule_value), _find(r, d, f, s_row, s_mid))
+        current = to_arrow(parts[name].array)
+        mask = pa.array(has_rules[s_row])
+        parts[name] = pd.arrays.ArrowExtensionArray(
+            pc.if_else(mask, values.cast(current.type), current)
+        )
+
+    # address numbers: each sub-arc keeps the numbers of its arc that are inside
+    # it, with positions along the sub-arc. Rules and numbers start and end at the
+    # ends of the BDTopo arcs, so a number is never across two sub-arcs
+    width = s_fin - s_debut
+    for name in sc.adresse:
+        adresse = to_arrow(parts[name].array)
+        # r: the sub-arc of each number, as parts has one row per sub-arc
+        r, d, f, flat = _flat_rules(adresse.field(sc.adresse_numbers), between)
+        tol = 1e-9
+        idx = np.flatnonzero((d >= s_debut[r] - tol) & (f <= s_fin[r] + tol))
+        r, d, f = r[idx], d[idx], f[idx]
+        w = np.where(width[r] > 0, width[r], 1.0)
+        entre = np.column_stack(
+            [
+                np.clip((d - s_debut[r]) / w, 0, 1),
+                np.where(width[r] > 0, np.clip((f - s_debut[r]) / w, 0, 1), 1.0),
+            ]
+        )
+        entre = pa.ListArray.from_arrays(
+            pa.array(np.arange(0, 2 * len(idx) + 1, 2), type=pa.int32()),
+            pa.array(entre.ravel()),
+        )
+        items = pa.StructArray.from_arrays(
+            [flat.field(x).take(pa.array(idx)) for x in ("debut", "fin")] + [entre],
+            names=["debut", "fin", between],
+        )
+        counts = np.bincount(r, minlength=len(s_row))
+        offsets = pa.array(np.append(0, np.cumsum(counts)), type=pa.int32())
+        lists = pa.ListArray.from_arrays(offsets, items, mask=pa.array(counts == 0))
+        ban = adresse.field("identifiant_voie_ban")
+        parts[name] = pd.arrays.ArrowExtensionArray(
+            pa.StructArray.from_arrays(
+                [ban, lists],
+                names=["identifiant_voie_ban", sc.adresse_numbers],
+                mask=pc.and_(ban.is_null(), lists.is_null()),
+            )
+        )
+
+    # geometry and length of each sub-arc
+    geometry = gh.line_substrings(parts.geometry, s_debut, s_fin)
+    parts = parts.set_geometry(geometry.to_numpy(), crs=df.crs)
+    parts[sc.longueur] = parts.geometry.length
+
+    # nodes: the ends of the arc, new ids inside it
+    inner = ~last
+    start = max(df[sc.source].max(), df[sc.target].max()) + 1
+    new_ids = np.full(len(s_row), -1, dtype="int64")
+    new_ids[inner] = start + np.arange(inner.sum())
+    source = parts[sc.source].to_numpy(dtype="int64").copy()
+    target = parts[sc.target].to_numpy(dtype="int64").copy()
+    target[inner] = new_ids[inner]
+    after = np.flatnonzero(~first)
+    source[after] = new_ids[after - 1]
+    parts[sc.source] = pd.array(source, dtype=df[sc.source].dtype)
+    parts[sc.target] = pd.array(target, dtype=df[sc.target].dtype)
+
+    parts[sc.lineaire] = pd.arrays.ArrowExtensionArray(
+        pa.nulls(len(parts), type=lineaire.type)
+    )
+    parts[arc] = df.index[rows[s_row]]
+
+    whole = df.loc[~split].copy()
+    whole[arc] = df.index[~split]
+    res = pd.concat([whole, parts])
+    order = np.lexsort((np.arange(len(res)), df.index.get_indexer(res[arc])))
+    res = res.iloc[order].reset_index(drop=True)
+    res = res[[c for c in res.columns if c != res.geometry.name] + [res.geometry.name]]
+    res.attrs = dict(df.attrs)
+    return res

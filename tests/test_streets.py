@@ -34,8 +34,8 @@ def make_data() -> gpd.GeoDataFrame:
     ]
     df = gpd.GeoDataFrame(
         {
-            "from": [1, 2, 3, 2, 4, 8],
-            "to": [2, 3, 4, 3, 5, 9],
+            "source": [1, 2, 3, 2, 4, 8],
+            "target": [2, 3, 4, 3, 5, 9],
             SCHEMA.acces_vl: [True, True, True, None, False, True],
             SCHEMA.acces_transit: [True, True, True, None, False, True],
             SCHEMA.acces_velo: [True, True, True, True, True, True],
@@ -45,24 +45,18 @@ def make_data() -> gpd.GeoDataFrame:
             SCHEMA.dir_velo: [None, True, False, None, None, None],
             SCHEMA.dir_pieton: [None] * 6,
             SCHEMA.vitesse_vl: [36, 72, 36, 36, None, 36],
-            # urban arcs: a struct, null if not urban
-            SCHEMA.urbain: [
-                {"debut": [0.0], "fin": [1.0]},
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            "amenagement_cyclable": [None, "Piste bidi", None, None, None, None],
+            # urban arcs: True on any part of the arc
+            SCHEMA.urbain: [True, False, None, False, False, False],
+            "amenagement_cyclable_gauche": [None] * 6,
+            "amenagement_cyclable_droit": [None, "Piste bidi", None, None, None, None],
             "nom_voie": ["Rue A", "Rue A", None, None, None, None],
         },
         geometry=[shapely.LineString(c) for c in lines],
         crs=2154,
     ).astype(
         {
-            "from": "int64[pyarrow]",
-            "to": "int64[pyarrow]",
+            "source": "int64[pyarrow]",
+            "target": "int64[pyarrow]",
             SCHEMA.acces_vl: "bool[pyarrow]",
             SCHEMA.acces_transit: "bool[pyarrow]",
             SCHEMA.acces_velo: "bool[pyarrow]",
@@ -72,7 +66,9 @@ def make_data() -> gpd.GeoDataFrame:
             SCHEMA.dir_velo: "bool[pyarrow]",
             SCHEMA.dir_pieton: "bool[pyarrow]",
             SCHEMA.vitesse_vl: "int16[pyarrow]",
-            "amenagement_cyclable": "string[pyarrow]",
+            SCHEMA.urbain: "bool[pyarrow]",
+            "amenagement_cyclable_gauche": "string[pyarrow]",
+            "amenagement_cyclable_droit": "string[pyarrow]",
             "nom_voie": "string[pyarrow]",
         }
     )
@@ -91,13 +87,13 @@ def streets() -> Streets:
 
 
 def test_init_reads_attrs(streets):
-    assert streets.source == "from"
+    assert streets.source == "source"
     assert streets.acces_vl == SCHEMA.acces_vl
     assert streets.dir_transit == SCHEMA.dir_transit
     assert streets.cyclable == "amenagement_cyclable"
     assert streets.bidi is None
-    assert streets.length == "length"
-    assert streets.data["length"].iloc[0] == pytest.approx(100.0)
+    assert streets.length == "longueur"
+    assert streets.data["longueur"].iloc[0] == pytest.approx(100.0)
 
 
 def test_init_errors():
@@ -114,7 +110,7 @@ def test_init_errors():
 def test_parquet_keeps_attrs(streets, tmp_path):
     # merging loses the attrs of the data, to_parquet writes them again
     streets.data = streets.data.merge(
-        pd.DataFrame({"from": [1], "extra": [1]}), how="left"
+        pd.DataFrame({"source": [1], "extra": [1]}), how="left"
     )
     path = tmp_path / "sub" / "streets.parquet"
     streets.to_parquet(path)
@@ -246,10 +242,10 @@ def test_slope_without_z(streets):
     assert list(streets.slope_factor(lambda s: 1 + s, clip=0.1)) == [1.0] * 6
 
 
-def test_bike_time_unmerged_columns():
-    df = make_data().rename(
-        columns={"amenagement_cyclable": "amenagement_cyclable_droit"}
-    )
+def test_bike_time_single_lane_column():
+    # files before 0.4.0: one bike lane column
+    df = make_data().drop(columns="amenagement_cyclable_gauche")
+    df = df.rename(columns={"amenagement_cyclable_droit": "amenagement_cyclable"})
     df.attrs = make_data().attrs
     bike = Streets(df).bike_time()
     assert bike.iloc[1] == pytest.approx(21.6)
@@ -269,7 +265,7 @@ def test_simplification(streets):
     streets.filter_components(0)
     assert list(streets.data.index) == [0, 1, 2, 3, 4]
 
-    streets.data = pd.concat([streets.data, streets.data.iloc[[0]].assign(to=1)])
+    streets.data = pd.concat([streets.data, streets.data.iloc[[0]].assign(target=1)])
     streets.drop_self_loops()
     assert len(streets.data) == 5
 
@@ -333,7 +329,7 @@ def test_strokes_loop_and_repeated_vertex(streets):
     # a loop at node 9, never linked to itself
     loop = df.iloc[[5]].copy()
     loop.index = [6]
-    loop["from"], loop["to"] = 9, 9
+    loop["source"], loop["target"] = 9, 9
     loop["geometry"] = [
         shapely.LineString([(1100, 0), (1150, 50), (1150, -50), (1100, 0)])
     ]
@@ -359,8 +355,8 @@ def zone_streets(walk: bool) -> Streets:
     is urban.
     """
     df = make_data().iloc[[0] * 5].reset_index(drop=True)
-    df["from"] = pd.array([10, 11, 11, 12, 12], dtype="int64[pyarrow]")
-    df["to"] = pd.array([11, 12, 13, 14, 15], dtype="int64[pyarrow]")
+    df["source"] = pd.array([10, 11, 11, 12, 12], dtype="int64[pyarrow]")
+    df["target"] = pd.array([11, 12, 13, 14, 15], dtype="int64[pyarrow]")
     car = [False, False, False, True, False]
     df[SCHEMA.acces_vl] = pd.array(car, dtype="bool[pyarrow]")
     df[SCHEMA.acces_pieton] = pd.array(

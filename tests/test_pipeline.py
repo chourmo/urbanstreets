@@ -10,7 +10,7 @@ in metres from an origin, with Z.
                 :               #
                 F ============= G ----- J ----- K ~ ~ ~ T
                 |               |       |      (o)
-    M - - A --- B ----- C ----- D ----- E ------------------- V
+    M - - A --- B ----- C ----- D - X - E ------------------- V
           :                             :
           + . . . . . . . . . . . . . . +
 
@@ -18,8 +18,9 @@ in metres from an origin, with Z.
     of nodes
 
 - M-A: unnamed rural Route empierrée dead end, dropped by the filter
-- A-B-C-D-E: avenue; B-C and C-D have the same attributes but another width
-  and a bike lane on C-D: merged into one arc B-D
+- A-B-C-D-E: avenue; B-C and C-D have the same attributes but another width,
+  a bike lane on C-D, a height restriction on B-C and other address numbers:
+  merged into one arc B-D
 - B-F: one way bretelle, closed to walk and bikes; F-G: pedestrian street,
   closed to cars
 - D-G: steep street, one way against the geometry
@@ -31,6 +32,7 @@ in metres from an origin, with Z.
 - F-R: path in a cemetery, restricted walk
 - A-E: bike path, below the avenue
 - E-V: rural road at 80 km/h, open to walk and bikes
+- D-X-E: the end of the avenue is in another commune: not merged at X
 - dropped by the parser: an arc not in service, a DFCI track, a rural unnamed
   path; dropped by the filter: an isolated road, out of the commune layer
 """
@@ -43,7 +45,13 @@ import pandas as pd
 import pytest
 import shapely
 
-from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema, Streets
+from urbanstreets import (
+    BDTopoFilter,
+    BDTopoParser,
+    BDTopoRouteSchema,
+    Streets,
+    split_linear,
+)
 from urbanstreets.utils import from_geoparquet_safe
 
 SCHEMA = BDTopoRouteSchema()
@@ -68,6 +76,7 @@ NODES = {
     "T": (650, 100, 20),
     "R": (100, 200, 10),
     "V": (700, 0, 10),
+    "X": (350, 0, 10),
     "P": (2000, 0, 0),
     "Q": (2100, 0, 0),
 }
@@ -107,13 +116,27 @@ def named(name: str, ban_id: str) -> dict:
 ARCS = [
     ("dead_end", "MA", {"nature": "Route empierrée", "urbain": False}),
     ("avenue_ab", "AB", AVENUE),
-    ("avenue_bc", "BC", AVENUE),
+    # a height restriction and address numbers on B-C, other numbers on C-D
+    (
+        "avenue_bc",
+        "BC",
+        AVENUE
+        | {
+            "restriction_de_hauteur": 3.5,
+            "borne_debut_gauche": "1",
+            "borne_fin_gauche": "9",
+            "borne_debut_droite": "2",
+            "borne_fin_droite": "10",
+        },
+    ),
     (
         "avenue_cd",
         "CD",
         AVENUE
         | {
             "largeur_de_chaussee": 9.0,
+            "borne_debut_gauche": "11B",
+            "borne_fin_gauche": "19",
             "amenagement_cyclable_droit": "Bande cyclable",
             "sens_amenagement_cyclable_droit": "Sens direct",
         },
@@ -121,8 +144,22 @@ ARCS = [
     # no BDTopo speed: the collaborative speed is used
     (
         "avenue_de",
-        "DE",
+        "DX",
         AVENUE | {"vitesse_moyenne_vl": None, "vitesse_collaborative": 45},
+    ),
+    # the avenue in the next commune, with its own BAN street: not merged with
+    # avenue_de
+    (
+        "next_commune",
+        "XE",
+        AVENUE
+        | {
+            "vitesse_moyenne_vl": None,
+            "vitesse_collaborative": 45,
+            "insee": "99003",
+            "identifiant_voie_ban_gauche": "99003_0001",
+            "identifiant_voie_ban_droite": "99003_0001",
+        },
     ),
     (
         "one_way",
@@ -410,8 +447,9 @@ def test_parser_values(parsed):
     assert avenue[SCHEMA.nom_rue] == "Avenue de la Gare"
     assert list(avenue["liens_vers_route_nommee"]) == [1]
     assert arc(parsed, "avenue_de")[SCHEMA.vitesse_vl] == 45
+    assert arc(parsed, "avenue_ab")[SCHEMA.acces_vl] == "Libre"
     # communes from the commune layer, when missing on both sides
-    for col in ["insee_commune_gauche", "insee_commune_droite"]:
+    for col in ["commune_gauche", "commune_droite"]:
         assert arc(parsed, "stairs")[col] == "99001"
         assert pd.isna(arc(parsed, "isolated")[col])
     # same node ids at the ends of continuous arcs
@@ -491,22 +529,92 @@ def test_merge(filtered, unmerged):
     assert kept(filtered) == kept(unmerged) - {"avenue_cd"}
     merged = arc(filtered, "avenue_bc")
     assert len(filtered) == len(unmerged) - 1
-    assert merged["length"] == pytest.approx(200)
-    # the width changes along the merged arc
-    width = merged["largeur_de_chaussee"]
-    assert list(width[SCHEMA.struct_value]) == [7.0, 9.0]
-    assert list(width[SCHEMA.pos_from]) == pytest.approx([0, 0.5])
-    assert list(width[SCHEMA.pos_to]) == pytest.approx([0.5, 1])
-    # the bike lane on the second half, on the right side
-    lane = merged["amenagement_cyclable"]
-    assert lane["gauche"] is None
-    assert list(lane["droite"][SCHEMA.struct_value]) == ["Bande"]
-    assert list(lane["droite"][SCHEMA.pos_from]) == pytest.approx([0.5])
-    assert list(lane["droite"][SCHEMA.pos_to]) == pytest.approx([1])
-    # a value along the whole arc has no positions
-    lanes = arc(filtered, "avenue_ab")["nombre_de_voies"]
-    assert list(lanes[SCHEMA.struct_value]) == [2]
-    assert lanes[SCHEMA.pos_from] is None
+    assert merged[SCHEMA.longueur] == pytest.approx(200)
+
+    # one value for the arc: the longest one, the first one on equal lengths
+    assert merged["largeur_de_chaussee"] == 7.0
+    assert merged["nombre_de_voies"] == 2
+    assert merged["amenagement_cyclable_droit"] == "Bande"
+    assert pd.isna(merged["amenagement_cyclable_gauche"])
+    # the smallest restriction, Na without restriction
+    assert merged[SCHEMA.restriction]["hauteur"] == 3.5
+    assert merged[SCHEMA.restriction]["largeur"] is None
+    assert pd.isna(arc(filtered, "avenue_ab")[SCHEMA.restriction])
+
+    # the details of the values that change along the arc
+    lineaire = merged[SCHEMA.lineaire]
+    assert lineaire["largeur_de_chaussee"] == [
+        {"valeur": 7.0, "entre": [0.0, 0.5]},
+        {"valeur": 9.0, "entre": [0.5, 1.0]},
+    ]
+    assert lineaire["amenagement_cyclable_droit"] == [
+        {"valeur": "Bande", "entre": [0.5, 1.0]}
+    ]
+    hauteur = [r["valeur"]["hauteur"] for r in lineaire[SCHEMA.restriction]]
+    assert hauteur == [3.5]
+    assert lineaire[SCHEMA.restriction][0]["entre"] == [0.0, 0.5]
+    # a value on the whole arc has no details
+    assert lineaire["nombre_de_voies"] is None
+    assert pd.isna(arc(filtered, "avenue_ab")[SCHEMA.lineaire])
+
+    # address numbers of each numbered BDTopo arc, with their positions
+    left = merged["adresse_gauche"]
+    assert left["identifiant_voie_ban"] == "99001_0001"
+    assert left["numeros"] == [
+        {"debut": "1", "fin": "9", "entre": [0.0, 0.5]},
+        {"debut": "11B", "fin": "19", "entre": [0.5, 1.0]},
+    ]
+    assert merged["adresse_droite"]["numeros"] == [
+        {"debut": "2", "fin": "10", "entre": [0.0, 0.5]}
+    ]
+    assert arc(filtered, "avenue_ab")["adresse_gauche"]["numeros"] is None
+    assert pd.isna(arc(filtered, "turning_loop")["adresse_gauche"])
+
+    # not merged across communes
+    assert {"avenue_de", "next_commune"} <= kept(filtered)
+    assert arc(filtered, "next_commune")["commune_gauche"] == "99003"
+    assert arc(filtered, "next_commune")["adresse_gauche"]["identifiant_voie_ban"] == (
+        "99003_0001"
+    )
+
+
+def test_split_linear(filtered):
+    split = split_linear(filtered)
+    # the merged avenue B-D is split in two, every other arc is kept
+    assert len(split) == len(filtered) + 1
+    assert split.attrs == filtered.attrs
+    assert split[SCHEMA.lineaire].isna().all()
+    merged = arc(filtered, "avenue_bc").name
+    parts = split.loc[split["arc"] == merged]
+    assert len(parts) == 2
+    bc, cd = parts.iloc[0], parts.iloc[1]
+    assert bc[SCHEMA.longueur] == pytest.approx(100)
+    assert cd[SCHEMA.longueur] == pytest.approx(100)
+    assert parts.geometry.has_z.all()
+    # simple values of each part
+    assert (bc["largeur_de_chaussee"], cd["largeur_de_chaussee"]) == (7.0, 9.0)
+    assert pd.isna(bc["amenagement_cyclable_droit"])
+    assert cd["amenagement_cyclable_droit"] == "Bande"
+    assert bc[SCHEMA.restriction]["hauteur"] == 3.5
+    assert pd.isna(cd[SCHEMA.restriction])
+    assert bc["nombre_de_voies"] == cd["nombre_de_voies"] == 2
+    # address numbers on their part, with positions along it
+    assert bc["adresse_gauche"]["numeros"] == [
+        {"debut": "1", "fin": "9", "entre": [0.0, 1.0]}
+    ]
+    assert cd["adresse_gauche"]["numeros"] == [
+        {"debut": "11B", "fin": "19", "entre": [0.0, 1.0]}
+    ]
+    assert cd["adresse_droite"]["numeros"] is None
+    assert cd["adresse_droite"]["identifiant_voie_ban"] == "99001_0001"
+    # nodes: the ends of the merged arc, a new node between the parts
+    whole = filtered.loc[merged]
+    assert (bc[S], cd[T]) == (whole[S], whole[T])
+    assert bc[T] == cd[S]
+    assert bc[T] > max(filtered[S].max(), filtered[T].max())
+    # the split network works for Streets
+    graph = Streets(split).graph_for_mode("vl")
+    assert graph is not None
 
 
 def endpoints(geometry: gpd.GeoSeries, index: int) -> np.ndarray:
@@ -519,7 +627,7 @@ def test_geometries(filtered, parsed):
     assert (filtered.geom_type == "LineString").all()
     assert filtered.geometry.is_valid.all()
     assert filtered.geometry.has_z.all()
-    diff = filtered.geometry.length.to_numpy() - filtered["length"].to_numpy()
+    diff = filtered.geometry.length.to_numpy() - filtered[SCHEMA.longueur].to_numpy()
     assert (np.abs(diff) <= TOLERANCE).all()
 
     # the ends of the lines are at their nodes

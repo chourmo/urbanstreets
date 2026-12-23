@@ -110,7 +110,7 @@ class Streets:
         - vitesse_vl, urbain : car speed and urban columns
         - forward, backward, bidi : direction values
         - cyclable : bike lane column
-        - length : length column, added from the geometry if missing
+        - length : length column (longueur), added from the geometry if missing
     """
 
     source = _Column()
@@ -162,9 +162,10 @@ class Streets:
 
     def cache_lengths(self) -> None:
         """Cache lengths in a column, if not already present"""
-        if "length" not in self.data.columns:
-            self.data["length"] = self.geometry.length
-        self.length = "length"
+        column = self.attrs.get("length", "longueur")
+        if column not in self.data.columns:
+            self.data[column] = self.geometry.length
+        self.length = column
 
     @property
     def geometry(self) -> gpd.GeoSeries:
@@ -614,7 +615,7 @@ class Streets:
         crossing = degree >= 3
 
         if zone_size is not None:
-            urban = self.data[self.urbain].notna()
+            urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
             car_closed = self.data[self.acces_vl].eq(False).fillna(False)
             zone = self._zone_nodes(
                 car_closed & self.is_full_acces("walk") & urban, zone_size
@@ -636,7 +637,7 @@ class Streets:
             crossing &= ~(zone.reindex(crossing.index, fill_value=False) & car_free)
 
         ends = src.map(crossing).astype(int) + tgt.map(crossing).astype(int)
-        urban = self.data[self.urbain].notna()
+        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
         return (ends * penalty / 2).where(urban, 0.0).astype(float)
 
     def _zone_nodes(self, mask: pd.Series, size: int) -> pd.Series:

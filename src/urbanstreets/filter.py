@@ -2,21 +2,25 @@ from pathlib import Path
 
 import geometryhelpers as gh
 import geopandas as gpd
-import listandstruct as las
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
+import pyarrow as pa
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
+    align_arrow,
+    any_true,
     column_subset,
     from_geoparquet_safe,
+    linear_rules,
+    longest_value,
     map_dict,
     merge_aggregate,
-    merge_linear_struct,
-    merge_sided,
+    row_lists,
     subset_mergeid,
+    to_arrow,
     to_geoparquet_safe,
 )
 
@@ -682,38 +686,39 @@ class BDTopoFilter(BDTopoData):
     def merge_arcs(self) -> gpd.GeoDataFrame:
 
         df = self.data.reset_index(drop=True)
+        sc = self.schema
+        length = sc.longueur
 
         # time_vehicule_leger to group vitesse_moyenne_vl
-        vitess_col = self.schema.vitesse_vl
-        df["length"] = df.geometry.length
-        df["time_vl"] = df["length"] / df[vitess_col]
+        vitess_col = sc.vitesse_vl
+        df[length] = df.geometry.length
+        df["time_vl"] = df[length] / df[vitess_col]
 
         cols = ["id", "pos", "reversed"]
         # every arc gets an id, an arc out of any chain being its own chain
-        df[cols] = pg.merge_chains(df, self.schema.source, self.schema.target)
+        df[cols] = pg.merge_chains(df, sc.source, sc.target)
 
         # reverse content
         df = self.reverse(df, "reversed")
 
         # sort and update id with masks
         df = df.sort_values(["id", "pos"]).reset_index(drop=True)
-        unique_cols = self.schema.merge_unique_cols()
-        unique_cols_no_na = self.schema.merge_unique_cols_no_na()
+        unique_cols = sc.merge_unique_cols()
+        unique_cols_no_na = sc.merge_unique_cols_no_na()
         df = subset_mergeid(df, unique_cols, unique_cols_no_na, "id", "pos")
 
-        # add linear position
-        _from = self.schema.pos_from
-        _to = self.schema.pos_to
-        df[[_from, _to]] = gh.linear_positions(df, "id", "length", True)
+        # linear positions, from 0 to 1 along the merged arc
+        df["_debut"], df["_fin"] = self.linear_positions(df, "id", length)
 
         # convert to pyarrow table, as pandas groupby on pyarrow is very slow
         # merge_aggregation
-        agg = self.schema.merge_aggregation()
-        agg.extend([("length", "sum"), ("time_vl", "sum")])
+        agg = sc.merge_aggregation()
+        agg.extend([(length, "sum"), ("time_vl", "sum")])
+        agg.extend([(x, "min") for x in sc.restriction_fields])
         merged = merge_aggregate(df, "id", agg, skip_nulls=True)
 
         # update speed
-        merged[vitess_col] = merged["length"].div(merged["time_vl"]).round(0)
+        merged[vitess_col] = merged[length].div(merged["time_vl"]).round(0)
         merged[vitess_col] = merged[vitess_col].astype("int16[pyarrow]")
         del merged["time_vl"]
 
@@ -721,30 +726,95 @@ class BDTopoFilter(BDTopoData):
         geoms = gh.merge(df["geometry"], df["id"])
         merged = merged.set_geometry(geoms, crs=df.crs)
 
-        # merge structs
-        for col in self.schema.merge_to_struct:
-            merged[col] = merge_linear_struct(
+        # linear columns: one value for the arc, the details in the lineaire column
+        rules = {}
+        for col in sc.merge_linear:
+            if df[col].dtype == "bool[pyarrow]" or df[col].dtype == "boolean":
+                value = any_true(df, "id", col)
+            else:
+                value = longest_value(df, "id", col, length)
+            merged[col] = value.reindex(merged.index)
+            rules[col] = linear_rules(
                 df,
                 "id",
-                self.schema.pos_from,
-                self.schema.pos_to,
-                self.schema.struct_value,
-                col,
-                drop_booleans=True,
-                drop_first_last_pos=True,
+                [col],
+                "_debut",
+                "_fin",
+                value_key=sc.rule_value,
+                between_key=sc.rule_between,
             )
 
-        # merged lists
-        for new, cols in self.schema.merge_restrictions.items():
-            merged.loc[:, new] = las.struct_array(merged[cols]).values
-            merged = merged.drop(columns=cols)
+        # restrictions, the smallest value of each one
+        fields = sc.restriction_fields
+        restriction = pa.StructArray.from_arrays(
+            [to_arrow(merged[x]) for x in fields],
+            names=list(fields.values()),
+            mask=to_arrow(merged[list(fields)].isna().all(axis=1)),
+        )
+        merged = merged.drop(columns=list(fields))
+        merged[sc.restriction] = pd.arrays.ArrowExtensionArray(restriction)
+        rules[sc.restriction] = linear_rules(
+            df,
+            "id",
+            list(fields),
+            "_debut",
+            "_fin",
+            names=list(fields.values()),
+            value_key=sc.rule_value,
+            between_key=sc.rule_between,
+        )
 
-        # merge sided columns
-        for new, cols in self.schema.merge_sided_cols.items():
-            merged[new], to_drop = merge_sided(merged, cols)
-            merged = merged.drop(columns=to_drop)
+        lineaire = [align_arrow(x, merged.index) for x in rules.values()]
+        mask = np.logical_and.reduce([x.is_null().to_numpy(False) for x in lineaire])
+        merged[sc.lineaire] = pd.arrays.ArrowExtensionArray(
+            pa.StructArray.from_arrays(lineaire, names=list(rules), mask=pa.array(mask))
+        )
+
+        # addresses of each side: BAN street id and numbers of the numbered arcs
+        for name, cols in sc.adresse.items():
+            ban, debut, fin = cols["identifiant_voie_ban"], cols["debut"], cols["fin"]
+            numbered = df[[debut, fin]].notna().any(axis=1).to_numpy()
+            numbers = row_lists(
+                df.loc[numbered],
+                "id",
+                {"debut": debut, "fin": fin},
+                "_debut",
+                "_fin",
+                between_key=sc.rule_between,
+            )
+            numbers = align_arrow(numbers, merged.index)
+            adresse = pa.StructArray.from_arrays(
+                [to_arrow(merged[ban]), numbers],
+                names=["identifiant_voie_ban", sc.adresse_numbers],
+                mask=pa.array(merged[ban].isna().to_numpy() & numbers.is_null()),
+            )
+            merged = merged.drop(columns=[ban])
+            merged[name] = pd.arrays.ArrowExtensionArray(adresse)
 
         return merged
+
+    @staticmethod
+    def linear_positions(
+        df: pd.DataFrame, id: str, length: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Start and end positions of the rows along their arc, from 0 to 1, rows
+        sorted by id and position. The first row starts at 0 and the last ends at 1
+        exactly; the rows of an arc without length are on the whole arc"""
+        groups = df.groupby(id, sort=False)[length]
+        total = groups.transform("sum").to_numpy(dtype="float64")
+        cum = groups.cumsum().to_numpy(dtype="float64")
+        ids = df[id].to_numpy()
+        first = np.append(True, ids[1:] != ids[:-1])
+        last = np.append(ids[1:] != ids[:-1], True)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            fin = np.where(total > 0, cum / total, 1.0)
+        fin[last] = 1.0
+        # a row starts exactly where the previous one ends
+        debut = np.roll(fin, 1)
+        debut[first] = 0.0
+        # an arc without length: every row on the whole arc
+        debut[total <= 0] = 0.0
+        return debut, fin
 
     def reverse(self, df: pd.DataFrame, reverse_col: str) -> pd.DataFrame:
         """Reverse a dataframe with geometry and direction columns"""
