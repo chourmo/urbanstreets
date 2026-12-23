@@ -386,6 +386,10 @@ def arc(df: pd.DataFrame, key: str) -> pd.Series:
     return rows.iloc[0]
 
 
+def key_cleabs(key: str) -> int:
+    return cleabs([a[0] for a in ARCS].index(key))
+
+
 def kept(df: pd.DataFrame) -> set[str]:
     """Keys of the arcs of ARCS in df, a merged arc giving the key of its smallest
     cleabs"""
@@ -579,6 +583,20 @@ def test_merge(filtered, unmerged):
     assert arc(filtered, "avenue_ab")["adresse_gauche"]["numeros"] is None
     assert pd.isna(arc(filtered, "turning_loop")["adresse_gauche"])
 
+    # BDTopo arcs of the arc, in order along it, always filled
+    assert merged[SCHEMA.troncons] == [
+        {"cleabs": key_cleabs("avenue_bc"), "entre": [0.0, 0.5]},
+        {"cleabs": key_cleabs("avenue_cd"), "entre": [0.5, 1.0]},
+    ]
+    assert filtered[SCHEMA.troncons].notna().all()
+    single = arc(filtered, "avenue_ab")
+    assert single[SCHEMA.troncons] == [
+        {"cleabs": single["cleabs"], "entre": [0.0, 1.0]}
+    ]
+    assert unmerged[SCHEMA.troncons].list.len().eq(1).all()
+    first = unmerged[SCHEMA.troncons].list[0].struct.field("cleabs")
+    assert (first.to_numpy() == unmerged["cleabs"].to_numpy()).all()
+
     # not merged across communes
     assert {"avenue_de", "next_commune"} <= kept(filtered)
     assert arc(filtered, "next_commune")["commune_gauche"] == "99003"
@@ -619,6 +637,13 @@ def test_split_linear(filtered):
     ]
     assert cd["adresse_droite"]["numeros"] is None
     assert cd["adresse_droite"]["identifiant_voie_ban"] == "99001_0001"
+    # each part keeps its BDTopo arcs
+    assert bc[SCHEMA.troncons] == [
+        {"cleabs": key_cleabs("avenue_bc"), "entre": [0.0, 1.0]}
+    ]
+    assert cd[SCHEMA.troncons] == [
+        {"cleabs": key_cleabs("avenue_cd"), "entre": [0.0, 1.0]}
+    ]
     # nodes: the ends of the merged arc, a new node between the parts
     whole = filtered.loc[merged]
     assert (bc[S], cd[T]) == (whole[S], whole[T])
@@ -627,6 +652,18 @@ def test_split_linear(filtered):
     # the split network works for Streets
     graph = Streets(split).graph_for_mode("vl")
     assert graph is not None
+
+
+def test_split_troncons(filtered):
+    split = split_linear(filtered, troncons=True)
+    # one sub-arc for each BDTopo arc
+    assert len(split) == filtered[SCHEMA.troncons].list.len().sum()
+    assert split[SCHEMA.troncons].list.len().eq(1).all()
+    entre = split[SCHEMA.troncons].list[0].struct.field("entre")
+    assert all(list(x) == [0.0, 1.0] for x in entre)
+    assert split[SCHEMA.longueur].sum() == pytest.approx(
+        filtered[SCHEMA.longueur].sum()
+    )
 
 
 def test_provenance(filtered, parsed):

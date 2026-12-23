@@ -39,27 +39,66 @@ def _take(values: pa.Array, idx: np.ndarray) -> pa.Array:
     return values.take(pa.array(idx, mask=idx < 0))
 
 
+def _items_in_parts(
+    lists: pa.ListArray, s_debut: np.ndarray, s_fin: np.ndarray, between: str
+) -> pa.ListArray:
+    """Items of lists of structs with positions (between), one list per sub-arc of
+    an arc, read from the arc: keep the items inside each sub-arc, with positions
+    along it, Na without item. Items start and end at the ends of the BDTopo arcs,
+    as the break points, so an item is never across two sub-arcs"""
+    r, d, f, flat = _flat_rules(lists, between)
+    tol = 1e-9
+    idx = np.flatnonzero((d >= s_debut[r] - tol) & (f <= s_fin[r] + tol))
+    r, d, f = r[idx], d[idx], f[idx]
+    width = s_fin[r] - s_debut[r]
+    w = np.where(width > 0, width, 1.0)
+    entre = np.column_stack(
+        [
+            np.clip((d - s_debut[r]) / w, 0, 1),
+            np.where(width > 0, np.clip((f - s_debut[r]) / w, 0, 1), 1.0),
+        ]
+    )
+    entre = pa.ListArray.from_arrays(
+        pa.array(np.arange(0, 2 * len(idx) + 1, 2), type=pa.int32()),
+        pa.array(entre.ravel()),
+    )
+    names = [flat.type.field(i).name for i in range(flat.type.num_fields)]
+    names = [x for x in names if x != between]
+    take = pa.array(idx, type=pa.int64())
+    items = pa.StructArray.from_arrays(
+        [flat.field(x).take(take) for x in names] + [entre],
+        names=[*names, between],
+    )
+    counts = np.bincount(r, minlength=len(s_debut))
+    offsets = pa.array(np.append(0, np.cumsum(counts)), type=pa.int32())
+    return pa.ListArray.from_arrays(offsets, items, mask=pa.array(counts == 0))
+
+
 def split_linear(
     df: gpd.GeoDataFrame,
     schema: BDTopoRouteSchema | None = None,
     arc: str = "arc",
+    troncons: bool = False,
 ) -> gpd.GeoDataFrame:
     """Split the arcs whose values change along them into sub-arcs with simple
-    values, at every start and end of the rules of the lineaire column.
+    values, at every start and end of the rules of the lineaire column, and at
+    the ends of every BDTopo arc if troncons.
 
     Each sub-arc gets the values of the rules that cover it (Na where a rule
     leaves a gap), the other values of its arc, its part of the geometry and its
     length; the restriction column gets the restrictions of the sub-arc. The
-    address numbers of each side are kept on the sub-arc that contains them, with
-    positions along the sub-arc. New nodes get ids after the largest node id. The
-    lineaire column is Na on every sub-arc. vitesse_moyenne_vl and cleabs stay
-    the values of the merged arc.
+    address numbers of each side and the BDTopo arcs (troncons) are kept on the
+    sub-arc that contains them, with positions along the sub-arc. New nodes get
+    ids after the largest node id. The lineaire column is Na on every sub-arc.
+    vitesse_moyenne_vl and cleabs stay the values of the merged arc.
 
     Arguments:
         - df : GeoDataFrame written by BDTopoFilter, with merged arcs
         - schema : the schema of the data, default BDTopoRouteSchema()
         - arc : name of a new column with the index label of the arc of each
           sub-arc
+        - troncons : also split at the ends of the BDTopo arcs, to get one
+          sub-arc for each BDTopo arc
 
     Returns:
         - a GeoDataFrame with a new RangeIndex, the sub-arcs of an arc in order
@@ -70,6 +109,9 @@ def split_linear(
     between = sc.rule_between
     lineaire = to_arrow(df[sc.lineaire].array)
     split = ~lineaire.is_null().to_numpy(zero_copy_only=False)
+    if troncons:
+        lengths = pc.list_value_length(to_arrow(df[sc.troncons].array))
+        split |= pc.fill_null(lengths, 0).to_numpy() > 1
 
     rows = np.flatnonzero(split)
     lin = lineaire.filter(pa.array(split))
@@ -82,6 +124,11 @@ def split_linear(
         field = lin.field(name)
         rules[name] = _flat_rules(field, between)
         r, d, f, _ = rules[name]
+        points_row += [r, r]
+        points_pos += [d, f]
+    if troncons:
+        t = to_arrow(df[sc.troncons].array).filter(pa.array(split))
+        r, d, f, _ = _flat_rules(t, between)
         points_row += [r, r]
         points_pos += [d, f]
     p_row = np.concatenate(points_row)
@@ -113,35 +160,12 @@ def split_linear(
             pc.if_else(mask, values.cast(current.type), current)
         )
 
-    # address numbers: each sub-arc keeps the numbers of its arc that are inside
-    # it, with positions along the sub-arc. Rules and numbers start and end at the
-    # ends of the BDTopo arcs, so a number is never across two sub-arcs
-    width = s_fin - s_debut
+    # address numbers and BDTopo arcs: on the sub-arc that contains them
     for name in sc.adresse:
         adresse = to_arrow(parts[name].array)
-        # r: the sub-arc of each number, as parts has one row per sub-arc
-        r, d, f, flat = _flat_rules(adresse.field(sc.adresse_numbers), between)
-        tol = 1e-9
-        idx = np.flatnonzero((d >= s_debut[r] - tol) & (f <= s_fin[r] + tol))
-        r, d, f = r[idx], d[idx], f[idx]
-        w = np.where(width[r] > 0, width[r], 1.0)
-        entre = np.column_stack(
-            [
-                np.clip((d - s_debut[r]) / w, 0, 1),
-                np.where(width[r] > 0, np.clip((f - s_debut[r]) / w, 0, 1), 1.0),
-            ]
+        lists = _items_in_parts(
+            adresse.field(sc.adresse_numbers), s_debut, s_fin, between
         )
-        entre = pa.ListArray.from_arrays(
-            pa.array(np.arange(0, 2 * len(idx) + 1, 2), type=pa.int32()),
-            pa.array(entre.ravel()),
-        )
-        items = pa.StructArray.from_arrays(
-            [flat.field(x).take(pa.array(idx)) for x in ("debut", "fin")] + [entre],
-            names=["debut", "fin", between],
-        )
-        counts = np.bincount(r, minlength=len(s_row))
-        offsets = pa.array(np.append(0, np.cumsum(counts)), type=pa.int32())
-        lists = pa.ListArray.from_arrays(offsets, items, mask=pa.array(counts == 0))
         ban = adresse.field("identifiant_voie_ban")
         parts[name] = pd.arrays.ArrowExtensionArray(
             pa.StructArray.from_arrays(
@@ -149,6 +173,10 @@ def split_linear(
                 names=["identifiant_voie_ban", sc.adresse_numbers],
                 mask=pc.and_(ban.is_null(), lists.is_null()),
             )
+        )
+    if sc.troncons in parts.columns:
+        parts[sc.troncons] = pd.arrays.ArrowExtensionArray(
+            _items_in_parts(to_arrow(parts[sc.troncons].array), s_debut, s_fin, between)
         )
 
     # geometry and length of each sub-arc

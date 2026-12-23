@@ -163,6 +163,7 @@ class BDTopoFilter(BDTopoData):
             self.data = self.merge_arcs()
         else:
             self.data = self.bike_lanes(self.data)
+            self.data[self.schema.troncons] = self.single_troncons(self.data)
 
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
@@ -805,6 +806,14 @@ class BDTopoFilter(BDTopoData):
             pa.StructArray.from_arrays(lineaire, names=list(rules), mask=pa.array(mask))
         )
 
+        # BDTopo arcs of each arc, with their positions
+        troncons = row_lists(
+            df, "id", {"cleabs": "cleabs"}, "_debut", "_fin", sc.rule_between
+        )
+        merged[sc.troncons] = pd.arrays.ArrowExtensionArray(
+            align_arrow(troncons, merged.index)
+        )
+
         # addresses of each side: BAN street id and numbers of the numbered arcs
         for name, cols in sc.adresse.items():
             ban, debut, fin = cols["identifiant_voie_ban"], cols["debut"], cols["fin"]
@@ -865,6 +874,22 @@ class BDTopoFilter(BDTopoData):
                 mask=to_arrow(df[first].isna()),
             )
         )
+
+    def single_troncons(self, df: pd.DataFrame) -> pd.arrays.ArrowExtensionArray:
+        """The troncons column of arcs that are not merged: their own cleabs on
+        the whole arc"""
+        data = pd.DataFrame(
+            {
+                "id": np.arange(len(df)),
+                "cleabs": df["cleabs"].to_numpy(),
+                "debut": 0.0,
+                "fin": 1.0,
+            }
+        )
+        res = row_lists(
+            data, "id", {"cleabs": "cleabs"}, "debut", "fin", self.schema.rule_between
+        )
+        return pd.arrays.ArrowExtensionArray(to_arrow(res))
 
     def bike_lanes(self, df: pd.DataFrame) -> pd.DataFrame:
         """Replace the bike lane columns of each side by a struct column {type,
