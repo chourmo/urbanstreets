@@ -4,7 +4,7 @@ Turn the roads of the French [BD TOPO®](https://geoservices.ign.fr/bdtopo) (IGN
 
 The work is done in two steps:
 
-1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`from` and `to` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle. It saves the result, and the zones with restricted or no access, to a cache folder.
+1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`source` and `target` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle. It saves the result, and the zones with restricted or no access, to a cache folder.
 2. `BDTopoFilter` reads that cache and produces the network: it drops small components and unusable arcs, sets access and direction for each mode, and merges continuous arcs with the same attributes.
 
 ## Installation
@@ -31,15 +31,47 @@ streets = BDTopoFilter("cache", schema)
 streets.to_parquet("streets.parquet")
 ```
 
-`streets.data` is a GeoDataFrame with one row per arc. Column names are given by the schema, and stored in the GeoDataFrame `attrs`:
+`streets.data` is a GeoDataFrame with one row per arc. Column names are given by the schema, and stored in the GeoDataFrame `attrs`. Column names are those of BD TOPO when they are readable enough, without accents.
 
-- `from`, `to`: node ids;
-- `acces_vehicule_leger`, `acces_transit`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted; streets reserved to buses are open to transit;
+### Columns
+
+- `source`, `target`: node ids;
+- `acces_vl`, `acces_tc`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted; streets reserved to buses are open to transit;
 - walk is closed on motorways, bretelles, ferries, bike paths and streets faster than 90 km/h, closed on paths inside no-access zones (quarries, military areas, ports…), and restricted with restricted car access (private roads…) and on paths inside restricted zones (cemeteries, hospitals, parks…); bikes have the access of walk, closed on stairs, and open on every street with a bike lane;
 - `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways;
-- `vitesse_moyenne_vl`, `length`, `nom_voie`, `nature`, `nature_detaillee`…;
-- car speed: BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted and bus only streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars or buses has at least 10 km/h;
-- values that change along a merged arc (number of lanes, width, bike lanes…) are lists with linear positions (`debut`, `fin`, from 0 to 1).
+- `vitesse_moyenne_vl`: car speed in km/h. BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted and bus only streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars or buses has at least 10 km/h. On a merged arc, the mean speed weighted by the travel time;
+- `longueur` (metres, 2D), `nom_voie`, `nature`, `nature_detaillee`, `importance` (the smallest of a merged arc), `cleabs` (the smallest of a merged arc);
+- `commune_gauche`, `commune_droite`: INSEE code of the commune on each side;
+- values that may change along a merged arc, one column each, easy to filter: `position_par_rapport_au_sol`, `nombre_de_voies`, `largeur_de_chaussee`, `periode_de_fermeture`, `amenagement_cyclable_gauche`, `amenagement_cyclable_droit` (the value on the longest length of the arc) and the booleans `itineraire_vert`, `urbain`, `matieres_dangereuses_interdites`, `delestage`, `type_autoroutier`, `chaussee_separee`, `voie_centrale_banalisee`, `peage`, `gue`, `controle` (`True` if true on a part of the arc);
+- `restriction`: the restrictions of size and weight, NA without restriction, else `{hauteur, poids_total, poids_par_essieu, largeur, longueur}`, each one the smallest along the arc, NA if absent;
+- `lineaire`: the details of the values that change along the arc, NA if none changes. One field for each column above and for `restriction`, NA if its value does not change, else a list of rules `{valeur, entre: [debut, fin]}`: the value between two positions along the geometry, from 0 to 1 (fractions of the 2D length), sorted, without overlap; a part without rule has no value;
+- `adresse_gauche`, `adresse_droite`: the addresses of each side, NA without them, else `{identifiant_voie_ban, numeros}`: the BAN street id, and the numbers of each numbered BD TOPO arc, `{debut, fin, entre: [debut, fin]}`: the numbers (strings, as `"12"` or `"1B"`) at the start and at the end of the BD TOPO arc, along the geometry, and its positions along the arc.
+
+Arcs are merged across nodes of degree 2 only, when their access, directions, nature, street name, detailed nature, commune and BAN street id are the same (NA values do not prevent a merge).
+
+For example, an arc of 200 m whose width is 7 m on its first half and 9 m on the second one:
+
+```python
+arc["largeur_de_chaussee"]  # 7.0, the first one of two equal lengths
+arc["lineaire"]["largeur_de_chaussee"]
+# [{"valeur": 7.0, "entre": [0.0, 0.5]}, {"valeur": 9.0, "entre": [0.5, 1.0]}]
+```
+
+GDAL (QGIS) reads `restriction.hauteur`, `adresse_gauche.identifiant_voie_ban`… as simple fields, and the lists of `lineaire` and `numeros` as JSON strings.
+
+### Sub-arcs with simple values
+
+`split_linear` splits the arcs whose values change along them into sub-arcs with simple values, at every start and end of the rules of `lineaire`:
+
+```python
+from urbanstreets import split_linear
+from urbanstreets.utils import from_geoparquet_safe
+
+df = from_geoparquet_safe("streets.parquet")
+simple = split_linear(df)
+```
+
+Each sub-arc gets the values of the rules that cover it, its part of the geometry (with Z) and its length; the address numbers are kept on the sub-arc that contains them, with positions along it; new nodes get ids after the largest node id; an `arc` column gives the index of the arc of each sub-arc, and `lineaire` is NA. `vitesse_moyenne_vl` and `cleabs` stay the values of the merged arc. The result works with `Streets`. On R93 (Provence-Alpes-Côte d'Azur), 740,024 arcs give 807,448 sub-arcs, in about a second.
 
 ### Options
 

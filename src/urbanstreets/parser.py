@@ -34,6 +34,8 @@ class BDTopoParser(BDTopoData):
         - commune of the arcs without one on either side, from the commune layer
         - empty strings and schema empty values to Na
         - boolean columns based on schema values
+        - rename some BDTopo columns (schema.parser_rename): acces_vehicule_leger to
+          acces_vl, insee_commune_gauche and droite to commune_gauche and droite
         - add topology with source and target columns, based on a tolerance distance
     """
 
@@ -83,6 +85,7 @@ class BDTopoParser(BDTopoData):
         self.set_booleans()
         self.map_to_na()
         self.recast()
+        self.data = self.data.rename(columns=self.schema.parser_rename)
 
         # Topology
         self.set_topology(tolerance)

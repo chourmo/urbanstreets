@@ -51,10 +51,10 @@ def test_reverse_swaps_sides_and_leaves_schema():
     f.schema = schema
     df = gpd.GeoDataFrame(
         {
-            "from": [1, 3],
-            "to": [2, 4],
-            "insee_commune_gauche": ["13001", "13001"],
-            "insee_commune_droite": ["13055", "13055"],
+            "source": [1, 3],
+            "target": [2, 4],
+            "commune_gauche": ["13001", "13001"],
+            "commune_droite": ["13055", "13055"],
             # left side 1 -> 9, right side 2 -> 10 along the geometry
             "borne_debut_gauche": ["1", "1"],
             "borne_fin_gauche": ["9", "9"],
@@ -68,10 +68,10 @@ def test_reverse_swaps_sides_and_leaves_schema():
         geometry=[shapely.LineString([(0, 0), (1, 0)])] * 2,
     ).astype(
         {
-            "from": "int64[pyarrow]",
-            "to": "int64[pyarrow]",
-            "insee_commune_gauche": "string[pyarrow]",
-            "insee_commune_droite": "string[pyarrow]",
+            "source": "int64[pyarrow]",
+            "target": "int64[pyarrow]",
+            "commune_gauche": "string[pyarrow]",
+            "commune_droite": "string[pyarrow]",
             "borne_debut_gauche": "string[pyarrow]",
             "borne_fin_gauche": "string[pyarrow]",
             "borne_debut_droite": "string[pyarrow]",
@@ -87,9 +87,9 @@ def test_reverse_swaps_sides_and_leaves_schema():
 
     assert schema.reverse_gauche_droite == mapper
     # first row reversed
-    assert (res.loc[0, "from"], res.loc[0, "to"]) == (2, 1)
-    assert res.loc[0, "insee_commune_gauche"] == "13055"
-    assert res.loc[0, "insee_commune_droite"] == "13001"
+    assert (res.loc[0, "source"], res.loc[0, "target"]) == (2, 1)
+    assert res.loc[0, "commune_gauche"] == "13055"
+    assert res.loc[0, "commune_droite"] == "13001"
     # reversed: the old right side becomes the left side, read from its end
     bounds = [
         "borne_debut_gauche",
@@ -104,8 +104,8 @@ def test_reverse_swaps_sides_and_leaves_schema():
         res.loc[[0], [schema.dir_vl, schema.dir_velo, schema.dir_transit]].iloc[0]
     ) == [False, True, None]
     # second row unchanged
-    assert (res.loc[1, "from"], res.loc[1, "to"]) == (3, 4)
-    assert res.loc[1, "insee_commune_gauche"] == "13001"
+    assert (res.loc[1, "source"], res.loc[1, "target"]) == (3, 4)
+    assert res.loc[1, "commune_gauche"] == "13001"
 
 
 # -------------------------------------------------------------------------------------
@@ -154,11 +154,13 @@ def test_mask_to_na_keeps_existing_nulls():
     assert pa.array(res.array).to_pylist() == [[1], None, None, [4]]
 
 
-def test_merge_takes_bounds_from_first_and_last_arcs():
-    # BDTopo: début is the first point and fin the last one, on both sides
-    agg = dict(BDTopoRouteSchema().merge_aggregation())
-    assert agg["borne_debut_gauche"] == agg["borne_debut_droite"] == "first"
-    assert agg["borne_fin_gauche"] == agg["borne_fin_droite"] == "last"
+def test_merge_keeps_the_bounds_of_every_arc():
+    # bounds are not aggregated: each numbered arc keeps them in adresse_*
+    schema = BDTopoRouteSchema()
+    agg = dict(schema.merge_aggregation())
+    for side in schema.adresse.values():
+        assert side["debut"] not in agg and side["fin"] not in agg
+        assert side["identifiant_voie_ban"] in schema.merge_unique_cols_no_na()
 
 
 def test_mask_to_na_masks():

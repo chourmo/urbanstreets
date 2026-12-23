@@ -40,13 +40,14 @@ class BDTopoRouteSchema:
     reserve_bus: str = "reserve_aux_bus"
 
     # route attributes in dataframe
-    source: str = "from"
-    target: str = "to"
+    source: str = "source"
+    target: str = "target"
+    longueur: str = "longueur"
 
     ## modal acces columns
-    acces_vl: str = "acces_vehicule_leger"
+    acces_vl: str = "acces_vl"
     acces_velo: str = "acces_velo"
-    acces_transit: str = "acces_transit"
+    acces_transit: str = "acces_tc"
     acces_pieton: str = "acces_pieton"
 
     ## modal direction columns
@@ -75,12 +76,11 @@ class BDTopoRouteSchema:
             "amenagement_cyclable_droit",
         ]
     )
-    # linear position names
-    pos_from = "debut"
-    pos_to = "fin"
-
-    # struct columns
-    struct_value = "valeur"
+    # linear values: a column with the details of the values that change along an
+    # arc, as lists of rules {valeur, entre: [debut, fin]}, positions from 0 to 1
+    lineaire: str = "lineaire"
+    rule_value: str = "valeur"
+    rule_between: str = "entre"
 
     largeur_chaussee_mini: int = 2  # per lane
 
@@ -327,11 +327,11 @@ class BDTopoRouteSchema:
             "largeur_de_chaussee": 0,
             "type_autoroutier": False,
             "itineraire_vert": False,
-            "chaussée_séparée": False,
+            "chaussee_separee": False,
             "urbain": False,
-            "voie_centrale_banalisée": False,
-            "péage": False,
-            "gué": False,
+            "voie_centrale_banalisee": False,
+            "peage": False,
+            "gue": False,
             "controle": False,
         }
     )
@@ -342,17 +342,17 @@ class BDTopoRouteSchema:
             "type_autoroutier": {
                 "nature": "Type autoroutier",
             },
-            "chaussée_séparée": {
+            "chaussee_separee": {
                 "nature": ["Type autoroutier", "Route à 2 chaussées"],
             },
-            "voie_centrale_banalisée": {
+            "voie_centrale_banalisee": {
                 "nature_de_la_restriction": "Chaussée à voie centrale banalisée",
             },
-            "péage": {
+            "peage": {
                 "acces_vehicule_leger": "A péage",
                 "acces_pieton": "A péage",
             },
-            "gué": {
+            "gue": {
                 "position_par_rapport_au_sol": "Gué ou radier",
             },
             "controle": {
@@ -380,19 +380,17 @@ class BDTopoRouteSchema:
         ]
     )
 
-    # columns to rename
-    rename: dict[str, str] = field(
+    # BDTopo columns renamed by the parser, at the end of its cleaning
+    parser_rename: dict[str, str] = field(
         default_factory=lambda: {
-            "restriction_de_hauteur": "hauteur",
-            "restriction_de_poids_total": "poids",
-            "restriction_de_poids_par_essieu": "poids_essieu",
-            "restriction_de_largeur": "largeur",
-            "restriction_de_longueur": "longueur",
-            "matieres_dangereuses_interdites": "matieres_dangereuses",
-            "liens_vers_route_nommee": "routes_nommées",
-            "liens_vers_itineraire_autre": "itinéraires",
+            "acces_vehicule_leger": "acces_vl",
+            "insee_commune_gauche": "commune_gauche",
+            "insee_commune_droite": "commune_droite",
         }
     )
+
+    # columns renamed by the filter, before merging
+    rename: dict[str, str] = field(default_factory=dict)
 
     # columns:values to rename
     rename_values: dict[str, dict[str, str]] = field(
@@ -424,8 +422,8 @@ class BDTopoRouteSchema:
         default_factory=lambda: {
             "amenagement_cyclable_droit": "amenagement_cyclable_gauche",
             "amenagement_cyclable_gauche": "amenagement_cyclable_droit",
-            "insee_commune_droite": "insee_commune_gauche",
-            "insee_commune_gauche": "insee_commune_droite",
+            "commune_droite": "commune_gauche",
+            "commune_gauche": "commune_droite",
             # reversing swaps both the sides and the ends of the arc
             "borne_fin_droite": "borne_debut_gauche",
             "borne_debut_droite": "borne_fin_gauche",
@@ -436,45 +434,10 @@ class BDTopoRouteSchema:
         }
     )
 
-    merge_restrictions: dict[str, list[str]] = field(
-        default_factory=lambda: {
-            "restriction": [
-                "hauteur",
-                "poids",
-                "poids_essieu",
-                "longueur",
-                "largeur",
-            ]
-        }
-    )
-
-    merge_sided_cols: dict[str, str | dict[str, str]] = field(
-        default_factory=lambda: {
-            "ban": {
-                "gauche": {
-                    "identifiant_voie_ban_gauche": "identifiant",
-                    "borne_debut_gauche": "borne_debut",
-                    "borne_fin_gauche": "borne_fin",
-                },
-                "droite": {
-                    "identifiant_voie_ban_droite": "identifiant",
-                    "borne_debut_droite": "borne_debut",
-                    "borne_fin_droite": "borne_fin",
-                },
-            },
-            "commune": {
-                "gauche": "insee_commune_gauche",
-                "droite": "insee_commune_droite",
-            },
-            "amenagement_cyclable": {
-                "gauche": "amenagement_cyclable_gauche",
-                "droite": "amenagement_cyclable_droit",
-            },
-        }
-    )
-
-    # columns to aggregate in list of struct
-    merge_to_struct: list[str] = field(
+    # linear columns: their value may change along a merged arc. Each one gets the
+    # value of the longest length of the arc (True if present for booleans), and the
+    # details in the lineaire column where it changes
+    merge_linear: list[str] = field(
         default_factory=lambda: [
             "position_par_rapport_au_sol",
             "nombre_de_voies",
@@ -482,23 +445,51 @@ class BDTopoRouteSchema:
             "itineraire_vert",
             "urbain",
             "periode_de_fermeture",
-            "matieres_dangereuses",
+            "matieres_dangereuses_interdites",
             "delestage",
             "type_autoroutier",
-            "chaussée_séparée",
-            "voie_centrale_banalisée",
-            "péage",
-            "gué",
+            "chaussee_separee",
+            "voie_centrale_banalisee",
+            "peage",
+            "gue",
             "controle",
-            "hauteur",
-            "poids",
-            "poids_essieu",
-            "longueur",
-            "largeur",
             "amenagement_cyclable_gauche",
             "amenagement_cyclable_droit",
         ]
     )
+
+    # restrictions de gabarit, a routing constraint: one struct column, Na without
+    # restriction, with the smallest value of each restriction along the arc, and
+    # the details in the lineaire column where they change. BDTopo column: field
+    restriction: str = "restriction"
+    restriction_fields: dict[str, str] = field(
+        default_factory=lambda: {
+            "restriction_de_hauteur": "hauteur",
+            "restriction_de_poids_total": "poids_total",
+            "restriction_de_poids_par_essieu": "poids_par_essieu",
+            "restriction_de_largeur": "largeur",
+            "restriction_de_longueur": "longueur",
+        }
+    )
+
+    # addresses of each side: one struct column per side, with the BAN street id
+    # (constant on a merged arc) and the numbers of each numbered BDTopo arc, with
+    # their positions along the merged arc
+    adresse: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {
+            "adresse_gauche": {
+                "identifiant_voie_ban": "identifiant_voie_ban_gauche",
+                "debut": "borne_debut_gauche",
+                "fin": "borne_fin_gauche",
+            },
+            "adresse_droite": {
+                "identifiant_voie_ban": "identifiant_voie_ban_droite",
+                "debut": "borne_debut_droite",
+                "fin": "borne_fin_droite",
+            },
+        }
+    )
+    adresse_numbers: str = "numeros"
 
     # ----------------------------------------------------------------------------------
     # merging attribute function
@@ -520,8 +511,18 @@ class BDTopoRouteSchema:
         return res
 
     def merge_unique_cols_no_na(self) -> list[str]:
-        """Dissociate mergeid by unique columns, dont take into account na values"""
-        return [self.nom_rue, self.nature_detaillee]
+        """Dissociate mergeid by unique columns, dont take into account na values.
+
+        Arcs are not merged across a change of commune or of BAN street, so that
+        both stay exact on every arc, with consistent address bounds"""
+        return [
+            self.nom_rue,
+            self.nature_detaillee,
+            "commune_gauche",
+            "commune_droite",
+            "identifiant_voie_ban_gauche",
+            "identifiant_voie_ban_droite",
+        ]
 
     def reverse_booleans(self) -> list[str]:
         return [self.dir_vl, self.dir_velo, self.dir_transit]
@@ -535,21 +536,16 @@ class BDTopoRouteSchema:
             ),
             (self.target, "last"),
             ("importance", "min"),
-            # BDTopo bounds: début is the first point of the geometry and fin the
-            # last one, on both sides (digitizing direction)
-            ("borne_debut_gauche", "first"),
-            ("borne_fin_gauche", "last"),
-            ("borne_debut_droite", "first"),
-            ("borne_fin_droite", "last"),
             ("cleabs", "min"),
-            ("insee_commune_gauche", "first"),
-            ("insee_commune_droite", "first"),
+            ("commune_gauche", "first"),
+            ("commune_droite", "first"),
             ("identifiant_voie_ban_gauche", "first"),
             ("identifiant_voie_ban_droite", "first"),
         ]
 
         cols = self.merge_unique_cols() + self.merge_unique_cols_no_na()
-        agg.extend([(x, "first") for x in cols])
+        done = {x for x, _ in agg}
+        agg.extend([(x, "first") for x in cols if x not in done])
 
         return agg
 
@@ -571,6 +567,8 @@ class BDTopoRouteSchema:
             "dir_pieton": self.dir_pieton,
             "vitesse_vl": self.vitesse_vl,
             "urbain": self.urbain,
+            "length": self.longueur,
+            "lineaire": self.lineaire,
             "forward": self.forward,
             "backward": self.backward,
             "bidi": self.bidi,
