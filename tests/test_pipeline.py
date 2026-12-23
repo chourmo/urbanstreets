@@ -611,8 +611,9 @@ def test_split_linear(filtered):
     assert len(split) == len(filtered) + 1
     provenance = split.attrs.pop("provenance")
     assert split.attrs == {k: v for k, v in filtered.attrs.items() if k != "provenance"}
-    assert provenance["etapes"] == ["split_linear"]
-    assert "etapes" not in filtered.attrs["provenance"]
+    steps = [s["name"] for s in provenance["steps"]]
+    assert steps == ["parser", "filter", "split_linear"]
+    assert len(filtered.attrs["provenance"]["steps"]) == 2
     assert split[SCHEMA.lineaire].isna().all()
     merged = arc(filtered, "avenue_bc").name
     parts = split.loc[split["arc"] == merged]
@@ -687,22 +688,45 @@ def test_file_layout(streets_file, filtered):
     assert len(Streets.from_parquet(streets_file, bbox=box).data) == len(area)
 
 
-def test_provenance(filtered, parsed):
+def test_provenance(filtered, parsed, streets_file):
+    import provenancehelpers as ph
+
     prov = filtered.attrs["provenance"]
-    assert prov["format"] == "0.4"
-    assert set(prov["versions"]) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
-    assert prov["versions"]["urbanstreets"] is not None
+    assert ph.validate(prov) == []
+    assert prov["producer"]["name"] == "urbanstreets"
+    assert prov["producer"]["format_version"] == "0.5"
+    software = prov["software"]
+    assert set(software) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
     # the file name only, never its folder; the test name is not an IGN name
-    assert prov["source"]["fichier"] == "bdtopo.gpkg"
-    assert "edition" not in prov["source"]
-    assert prov["source"]["derniere_modification"] is not None
-    assert prov["parser"]["rural"] is False
-    assert prov["parser"]["schema"] == {}
-    assert prov["filtre"] == {"components": 0, "length": 1000, "merge_arcs": True}
-    assert prov["schema"] == {}
-    assert prov == parsed.attrs["provenance"] | {
-        k: prov[k] for k in ["creation", "versions", "filtre", "schema"]
+    (source,) = prov["sources"]
+    assert source["file"] == "bdtopo.gpkg"
+    assert "edition" not in source
+    assert source["modified"] is not None
+    parser, filter_ = prov["steps"]
+    assert parser["name"] == "parser"
+    assert parser["parameters"]["rural"] is False
+    assert parser["parameters"]["schema"] == {}
+    assert filter_["name"] == "filter"
+    assert filter_["parameters"] == {
+        "components": 0,
+        "length": 1000,
+        "merge_arcs": True,
+        "schema": {},
     }
+    assert parsed.attrs["provenance"]["sources"] == prov["sources"]
+    assert parsed.attrs["provenance"]["steps"] == [parser]
+    # in the file: the provenance key of the Parquet metadata, read by
+    # provenancehelpers, not in the attrs written by geopandas
+    assert ph.read_provenance(streets_file) == prov
+    import json
+
+    import pyarrow.parquet as pq
+
+    attrs = json.loads(pq.read_schema(streets_file).metadata[b"PANDAS_ATTRS"])
+    assert "provenance" not in attrs
+    columns = ph.read_columns(streets_file)
+    assert columns["longueur"] == {"description": "Longueur 2D de l'arc", "unit": "m"}
+    assert set(columns) == set(filtered.columns) | {"bbox"}
 
 
 def endpoints(geometry: gpd.GeoSeries, index: int) -> np.ndarray:

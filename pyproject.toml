@@ -2,8 +2,9 @@
 authors = [{name = "chourmo", email = "vincenttinet@icloud.com"}]
 description = "Transform and analyse streets data from BDTopo in a parquet format"
 # same bounds as [tool.pixi.package.run-dependencies], checked by the CI.
-# listandstruct, geometryhelpers, stringhelpers and pandasgraph are also required,
-# with the bounds of run-dependencies, but they are only published on the
+# listandstruct, geometryhelpers, stringhelpers, pandasgraph and provenancehelpers
+# are also required, with the bounds of run-dependencies, but they are only
+# published on the
 # https://prefix.dev/urbandev conda channel: listing them here would make the
 # editable PyPI install of this package fail, as they are not on PyPI. Install
 # urbanstreets as a conda package (pixi) to get them.
@@ -35,6 +36,7 @@ listandstruct = { version = ">=0.6.1,<0.7", channel = "https://prefix.dev/urband
 geometryhelpers = { version = ">=0.4.10,<0.5", channel = "https://prefix.dev/urbandev" }
 stringhelpers = { version = ">=0.2.7,<0.3", channel = "https://prefix.dev/urbandev" }
 pandasgraph = { version = ">=1.0.2,<2", channel = "https://prefix.dev/urbandev" }
+provenancehelpers = { version = ">=0.2.0,<0.3", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.2.0,<10"
 ruff = ">=0.17.8,<0.18"
 
@@ -49,6 +51,7 @@ listandstruct = { version = "0.6.1.*", channel = "https://prefix.dev/urbandev" }
 geometryhelpers = { version = "0.4.10.*", channel = "https://prefix.dev/urbandev" }
 stringhelpers = { version = "0.2.7.*", channel = "https://prefix.dev/urbandev" }
 pandasgraph = { version = "1.0.2.*", channel = "https://prefix.dev/urbandev" }
+provenancehelpers = { version = "0.2.0.*", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.2.0,<10"
 
 [tool.pixi.feature.oldest.pypi-dependencies]
@@ -81,6 +84,7 @@ listandstruct = ">=0.6.1,<0.7"
 geometryhelpers = ">=0.4.10,<0.5"
 stringhelpers = ">=0.2.7,<0.3"
 pandasgraph = ">=1.0.2,<2"
+provenancehelpers = ">=0.2.0,<0.3"
 
 [tool.pixi.tasks]
 test = "pytest"

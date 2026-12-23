@@ -1,29 +1,29 @@
-"""Provenance of the networks: format version, versions, source, parameters.
+"""Provenance of the networks, as a block of provenancehelpers.
 
-The provenance is a dict stored in the "provenance" key of the GeoDataFrame attrs,
-written in the parquet files with them.
+While the data is in memory, the block is in the "provenance" key of the
+GeoDataFrame attrs; ``utils.to_geoparquet_safe`` writes it in the "provenance"
+key of the Parquet metadata, and ``utils.from_geoparquet_safe`` reads it back.
 """
 
 import dataclasses
 import re
 import sqlite3
-from datetime import UTC, datetime
-from importlib import metadata
+import warnings
+from datetime import datetime
 from pathlib import Path
+
+import provenancehelpers as ph
 
 from urbanstreets.schema import BDTopoRouteSchema
 
-# version of the output file format, changed with the columns or their values
-FORMAT_VERSION = "0.4"
+# version of the output file format, changed with the columns, their values or
+# their metadata
+FORMAT_VERSION = "0.5"
 
-# packages whose version changes the network
-PACKAGES = (
-    "urbanstreets",
-    "pandasgraph",
-    "geometryhelpers",
-    "stringhelpers",
-    "listandstruct",
-)
+PRODUCER = "urbanstreets"
+
+# other packages whose version changes the network
+SOFTWARE = ("pandasgraph", "geometryhelpers", "stringhelpers", "listandstruct")
 
 # BDTopo file names, as BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg
 BDTOPO_NAME = re.compile(
@@ -32,38 +32,33 @@ BDTOPO_NAME = re.compile(
 )
 
 
-def now() -> str:
-    """The current UTC time, ISO 8601, to the second"""
-    return datetime.now(UTC).isoformat(timespec="seconds")
+def parse_bdtopo_name(name: str | Path) -> dict[str, str] | None:
+    """The product, format, projection, zone and edition of a BDTopo file name
+    that follows the IGN naming, None for another name.
+
+    For example ``BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`` gives
+    ``{"produit": "3-5", "format": "GPKG", "projection": "LAMB93", "zone": "R93",
+    "edition": "2026-03-15"}``; use it on the ``file`` of the provenance source."""
+    match = BDTOPO_NAME.match(Path(name).stem)
+    return match.groupdict() if match else None
 
 
-def versions() -> dict[str, str | None]:
-    """Installed versions of the packages that change the network"""
-    res = {}
-    for name in PACKAGES:
-        try:
-            res[name] = metadata.version(name)
-        except metadata.PackageNotFoundError:
-            res[name] = None
-    return res
-
-
-def source(path: str | Path, layer: str) -> dict[str, str | None]:
+def source(path: str | Path, layer: str) -> dict:
     """Source of a network: the name of the BDTopo geopackage (never its folder),
-    the product version, format, projection, zone and edition date read from the
-    name when it follows the IGN naming, and the last change of the layer in the
-    geopackage (gpkg_contents), None if unknown"""
+    its edition date when the name follows the IGN naming, and the last change of
+    the layer in the geopackage (gpkg_contents) when known"""
     path = Path(path)
-    res: dict[str, str | None] = {"fichier": path.name}
-    match = BDTOPO_NAME.match(path.stem)
-    if match:
-        res.update(match.groupdict())
-    res["derniere_modification"] = _last_change(path, layer)
-    return res
+    parts = parse_bdtopo_name(path)
+    return ph.source(
+        path,
+        edition=parts["edition"] if parts else None,
+        modified=_last_change(path, layer),
+    )
 
 
 def _last_change(path: Path, layer: str) -> str | None:
-    """last_change of a layer in the gpkg_contents table, None if not found"""
+    """last_change of a layer in the gpkg_contents table, None if not found or
+    not an ISO 8601 time"""
     try:
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
@@ -74,7 +69,13 @@ def _last_change(path: Path, layer: str) -> str | None:
             con.close()
     except sqlite3.Error:
         return None
-    return row[0] if row else None
+    if not row or not isinstance(row[0], str):
+        return None
+    try:
+        datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return row[0]
 
 
 def schema_changes(schema: BDTopoRouteSchema) -> dict:
@@ -87,11 +88,52 @@ def schema_changes(schema: BDTopoRouteSchema) -> dict:
     }
 
 
-def add_step(attrs: dict, step: str) -> dict:
-    """A copy of attrs with a step added to the steps of its provenance"""
+def parser_provenance(
+    path: str | Path, schema: BDTopoRouteSchema, parameters: dict
+) -> dict:
+    """The provenance of the cache of BDTopoParser: the geopackage, and a step
+    "parser" with the parameters and the schema changes"""
+    return ph.make_provenance(
+        PRODUCER,
+        format_version=FORMAT_VERSION,
+        software=SOFTWARE,
+        sources=[source(path, schema.route_layer)],
+        steps=[ph.step("parser", {**parameters, "schema": schema_changes(schema)})],
+    )
+
+
+def filter_provenance(
+    parsed: dict | None, schema: BDTopoRouteSchema, parameters: dict
+) -> dict:
+    """The provenance of a network: the sources and steps of the parser cache,
+    then a step "filter" with the parameters and the schema changes.
+
+    A cache without a valid block (written before urbanstreets 0.5) gives a
+    warning and a provenance without source."""
+    if not isinstance(parsed, dict) or ph.validate(parsed):
+        warnings.warn(
+            "The parser cache has no valid provenance (written before urbanstreets "
+            "0.5): the network will not name its source. Parse the BD TOPO again "
+            "to get it.",
+            stacklevel=3,
+        )
+        parsed = {"sources": [], "steps": []}
+    return ph.make_provenance(
+        PRODUCER,
+        format_version=FORMAT_VERSION,
+        software=SOFTWARE,
+        sources=parsed["sources"],
+        steps=[
+            *parsed["steps"],
+            ph.step("filter", {**parameters, "schema": schema_changes(schema)}),
+        ],
+    )
+
+
+def add_step(attrs: dict, name: str, parameters: dict | None = None) -> dict:
+    """A copy of attrs with a step added to its provenance, if it has a valid one"""
     res = dict(attrs)
-    if "provenance" in res:
-        prov = dict(res["provenance"])
-        prov["etapes"] = [*prov.get("etapes", []), step]
-        res["provenance"] = prov
+    prov = res.get("provenance")
+    if isinstance(prov, dict) and not ph.validate(prov):
+        res["provenance"] = ph.add_step(prov, name, parameters)
     return res
