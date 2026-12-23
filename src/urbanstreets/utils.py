@@ -1,5 +1,6 @@
 ##utilities for urbanstreets
 
+import json
 from collections.abc import Generator
 
 import geopandas as gpd
@@ -7,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 
 def to_arrow(values) -> pa.Array:
@@ -305,21 +307,80 @@ def is_changed_na(df, to_shift=1):
     return ~mask
 
 
-def to_geoparquet_safe(df: gpd.GeoDataFrame, path, compression: str = "zstd") -> None:
-    """Save to GeoParquet, with the dataframe attrs, without the index, geometry last"""
+# rows in each row group of the network files: with the Hilbert sort, a read of a
+# small area only decodes a few row groups
+ROW_GROUP_SIZE = 50_000
+
+
+def to_geoparquet_safe(
+    df: gpd.GeoDataFrame,
+    path,
+    compression: str = "zstd",
+    hilbert: bool = False,
+    covering_bbox: bool = False,
+    row_group_size: int | None = None,
+) -> None:
+    """Save to GeoParquet, with the dataframe attrs, without the index, geometry last.
+
+    Arguments:
+        - df : GeoDataFrame to save, not modified
+        - path : path of the file
+        - compression : parquet compression
+        - hilbert : write the rows sorted by the Hilbert distance of their
+          geometry, close rows in the same row groups
+        - covering_bbox : write a bbox column and its GeoParquet 1.1 covering
+          metadata, used by gpd.read_parquet(bbox=...) and GDAL to skip rows
+        - row_group_size : rows in each row group, default of pyarrow if None
+    """
     geom = df.geometry.name
     df = df[[c for c in df.columns if c != geom] + [geom]]
+    if hilbert and len(df) > 1:
+        order = df.geometry.hilbert_distance().to_numpy().argsort(kind="stable")
+        df = df.iloc[order]
+    kwargs = {} if row_group_size is None else {"row_group_size": row_group_size}
     # geopandas >= 1.2 stores df.attrs in the parquet metadata
-    df.to_parquet(path, index=False, compression=compression)
+    df.to_parquet(
+        path,
+        index=False,
+        compression=compression,
+        write_covering_bbox=covering_bbox,
+        **kwargs,
+    )
 
 
-def from_geoparquet_safe(path, crs: str | None = None) -> gpd.GeoDataFrame:
+def from_geoparquet_safe(
+    path,
+    crs: str | None = None,
+    columns: list[str] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+) -> gpd.GeoDataFrame:
     """Read a GeoParquet file with pyarrow dtypes and its attrs.
 
-    The crs is read from the file, unless crs is given.
+    Arguments:
+        - path : path of the file
+        - crs : crs of the result, the crs of the file if None
+        - columns : columns to read, all if None; the geometry is always read,
+          the index of the file is not (files of urbanstreets have none)
+        - bbox : (xmin, ymin, xmax, ymax) in the crs of the file, read only the
+          rows that intersect it; the file needs a covering bbox (files of
+          BDTopoFilter and Streets since 0.4.0), else geopandas raises a
+          ValueError
     """
+    kwargs = {"types_mapper": pd.ArrowDtype}
+    options = {}
+    if columns is not None:
+        geom = json.loads(pq.read_schema(path).metadata[b"geo"])["primary_column"]
+        columns = list(columns) + ([geom] if geom not in columns else [])
+        # the pandas metadata describes every column, and pandas cannot rebuild
+        # the dtype of an unread struct column from it; with types_mapper, the
+        # metadata is only needed for the index, not read (attrs are read by
+        # geopandas)
+        kwargs["ignore_metadata"] = True
+        options["use_pandas_metadata"] = False
     # without types_mapper, pyarrow cannot rebuild nested struct and list dtypes
-    df = gpd.read_parquet(path, to_pandas_kwargs={"types_mapper": pd.ArrowDtype})
+    df = gpd.read_parquet(
+        path, columns=columns, bbox=bbox, to_pandas_kwargs=kwargs, **options
+    )
     if crs is not None:
         df = df.set_crs(crs, allow_override=True)
     return df

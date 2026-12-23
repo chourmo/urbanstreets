@@ -46,6 +46,14 @@ from a BD TOPO geopackage are marked **output**.
   (NA values do not prevent a merge): about +5,800 arcs on R93.
 - **output** With pandasgraph 1.0.2, chains of two arcs between a node of degree 3
   or more and a dead end are merged (on R93, 753,113 arcs become 740,024).
+- **output** Files of `BDTopoFilter.to_parquet` and `Streets.to_parquet`: rows
+  sorted by the Hilbert distance of their geometry, row groups of 50,000 arcs
+  (`row_group_size`), GeoParquet 1.1 covering bbox. On R93, a 10 km square is read
+  in about 0.04 s instead of 0.8 s (whole file read and filtered), the file is
+  about 8 % larger (120.5 MB). The parser cache is not changed.
+- `from_geoparquet_safe` reads some columns (`columns`, the geometry always read),
+  which failed with `gpd.read_parquet` on files with struct columns, and the rows
+  of an area (`bbox`); `Streets.from_parquet` takes a `bbox`.
 - `split_linear` splits the arcs into sub-arcs with simple values, and with
   `troncons=True` into one sub-arc for each BD TOPO arc.
 - Provenance of the network in the `provenance` key of the `attrs`, written in the

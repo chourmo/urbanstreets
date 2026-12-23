@@ -11,6 +11,7 @@ from urbanstreets.base import BDTopoData
 from urbanstreets.provenance import FORMAT_VERSION, now, schema_changes, versions
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
+    ROW_GROUP_SIZE,
     align_arrow,
     any_true,
     column_subset,
@@ -180,10 +181,24 @@ class BDTopoFilter(BDTopoData):
 
         return from_geoparquet_safe(_path, crs=self.crs)
 
-    def to_parquet(self, path: str | Path, compression: str = "zstd") -> None:
-        """Save the data to a parquet file, creating its folder if needed"""
+    def to_parquet(
+        self,
+        path: str | Path,
+        compression: str = "zstd",
+        row_group_size: int = ROW_GROUP_SIZE,
+    ) -> None:
+        """Save the data to a parquet file, creating its folder if needed: rows
+        sorted by the Hilbert distance of their geometry, with a covering bbox,
+        in row groups of row_group_size rows, for fast reads of an area"""
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        to_geoparquet_safe(self.data, path, compression=compression)
+        to_geoparquet_safe(
+            self.data,
+            path,
+            compression=compression,
+            hilbert=True,
+            covering_bbox=True,
+            row_group_size=row_group_size,
+        )
 
     # ----------------------------------------------------------------------------------
     # data functions

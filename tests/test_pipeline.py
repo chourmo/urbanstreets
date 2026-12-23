@@ -666,6 +666,27 @@ def test_split_troncons(filtered):
     )
 
 
+def test_file_layout(streets_file, filtered):
+    import json
+
+    import pyarrow.parquet as pq
+
+    geo = json.loads(pq.read_schema(streets_file).metadata[b"geo"])
+    assert "covering" in geo["columns"]["geometry"]
+    assert "bbox" not in filtered.columns
+    # a subset of the columns of a file with struct columns
+    sub = from_geoparquet_safe(streets_file, columns=[S, T, SCHEMA.longueur])
+    assert list(sub.columns) == [S, T, SCHEMA.longueur, "geometry"]
+    assert sub.attrs == filtered.attrs
+    # the arcs of an area, for Streets too
+    xmin, ymin, xmax, ymax = filtered.total_bounds
+    box = (xmin, ymin, (xmin + xmax) / 2, ymax)
+    area = from_geoparquet_safe(streets_file, bbox=box)
+    assert 0 < len(area) < len(filtered)
+    assert len(area) == len(filtered.cx[box[0] : box[2], box[1] : box[3]])
+    assert len(Streets.from_parquet(streets_file, bbox=box).data) == len(area)
+
+
 def test_provenance(filtered, parsed):
     prov = filtered.attrs["provenance"]
     assert prov["format"] == "0.4"
