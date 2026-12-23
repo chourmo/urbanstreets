@@ -275,6 +275,31 @@ def test_bike_time_single_lane_column():
     assert bike.iloc[1] == pytest.approx(21.6)
 
 
+def test_bike_lanes_old_struct_column():
+    # files before 0.3: one struct column of the sides, lists of values, no sens
+    side = pa.struct(
+        [
+            ("debut", pa.list_(pa.float32())),
+            ("fin", pa.list_(pa.float32())),
+            ("valeur", pa.list_(pa.string())),
+        ]
+    )
+    lanes = {"debut": [0.0], "fin": [1.0], "valeur": ["Piste"]}
+    df = make_data().drop(
+        columns=["amenagement_cyclable_gauche", "amenagement_cyclable_droit"]
+    )
+    df["amenagement_cyclable"] = pd.array(
+        [None, {"gauche": lanes, "droite": None}] + [None] * 4,
+        dtype=pd.ArrowDtype(pa.struct([("gauche", side), ("droite", side)])),
+    )
+    df.attrs = make_data().attrs
+    s = Streets(df)
+    # any lane, usable both ways
+    assert list(s.bike_lanes()) == [False, True, False, False, False, False]
+    assert list(s.bike_lanes(reverse=True)) == list(s.bike_lanes())
+    assert s.bike_time().iloc[1] == pytest.approx(21.6)
+
+
 # -------------------------------------------------------------------------------------
 # simplification and metrics
 

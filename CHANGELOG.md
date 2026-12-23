@@ -4,6 +4,12 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- Fix: `Streets.bike_lanes`, `bike_time` and the bike graph failed on files with
+  the bike lanes of the sides in one struct column without `sens` (files before
+  0.3); any lane is usable both ways, as in 0.3.7.
+
 ## 0.4.0 (2026-12-23)
 
 - **output** New format of the output file, for 0.4.0:

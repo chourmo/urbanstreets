@@ -605,8 +605,8 @@ class Streets:
 
         Bike lanes are a struct column {type, sens} for each side (sens: forward
         along the geometry, backward against it, Na both ways). Files written
-        before urbanstreets 0.4.0 have string columns, without direction: any lane
-        is usable both ways."""
+        before urbanstreets 0.4.0 have string columns, or a struct column of the
+        sides without sens, without direction: any lane is usable both ways."""
         res = pd.Series(False, index=self.data.index)
         way = self.backward if reverse else self.forward
         for col in [
@@ -619,8 +619,10 @@ class Streets:
             lane = self.data[col]
             usable = lane.notna()
             dtype = lane.dtype
-            if isinstance(dtype, pd.ArrowDtype) and pa.types.is_struct(
-                dtype.pyarrow_dtype
+            if (
+                isinstance(dtype, pd.ArrowDtype)
+                and pa.types.is_struct(dtype.pyarrow_dtype)
+                and dtype.pyarrow_dtype.get_field_index("sens") >= 0
             ):
                 sens = lane.struct.field("sens")
                 usable &= sens.isna() | sens.eq(way)
