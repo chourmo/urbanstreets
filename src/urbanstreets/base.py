@@ -16,6 +16,9 @@ class BDTopoData:
         attrs = self.schema.attrs()
         # add crs to attrs
         attrs["crs"] = self.data.crs.to_string() if self.data.crs else None
+        provenance = getattr(self, "provenance", None)
+        if provenance is not None:
+            attrs["provenance"] = provenance
         self.data.attrs.update(attrs)
 
     def schema_mask(self, to_mask: dict | str) -> pd.Series:

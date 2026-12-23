@@ -44,6 +44,10 @@ from a BD TOPO geopackage are marked **output**.
 - **output** With pandasgraph 1.0.2, chains of two arcs between a node of degree 3
   or more and a dead end are merged (on R93, 753,113 arcs become 740,024).
 - `split_linear` splits the arcs into sub-arcs with simple values.
+- Provenance of the network in the `provenance` key of the `attrs`, written in the
+  parquet file: format version, creation time, versions, source geopackage (name,
+  IGN edition, last change of the layer), parameters of the parser and the filter,
+  schema changes, steps such as `split_linear`.
 - Requires pandasgraph >= 1.0.2 and geometryhelpers >= 0.4.10 (`line_substrings`).
 
 ## 0.3.7 (2026-12-22)

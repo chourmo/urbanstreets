@@ -8,6 +8,13 @@ import stringhelpers as sh
 from pandas.api.types import is_string_dtype
 
 from urbanstreets.base import BDTopoData
+from urbanstreets.provenance import (
+    FORMAT_VERSION,
+    now,
+    schema_changes,
+    source,
+    versions,
+)
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import column_subset, to_geoparquet_safe
 
@@ -71,6 +78,18 @@ class BDTopoParser(BDTopoData):
 
         self.path = path
         self.schema = schema
+        self.provenance = {
+            "format": FORMAT_VERSION,
+            "source": source(path, schema.route_layer),
+            "parser": {
+                "tolerance": tolerance,
+                "rural": rural,
+                "metadata": metadata,
+                "creation": now(),
+                "versions": versions(),
+                "schema": schema_changes(schema),
+            },
+        }
 
         # Load routes from bdtopo
         self.data = self._roads_from_gpkg(rural, metadata)
