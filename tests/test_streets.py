@@ -219,6 +219,37 @@ def test_crossing_penalty(streets):
     assert list(streets.crossing_penalty()) == [1.0, 2.0, 1.0, 2.0, 0, 0]
 
 
+def test_pedestrian_zones(streets):
+    # no urban street closed to cars
+    assert streets.pedestrian_zones().isna().all()
+    assert streets.bike_time().iloc[4] == pytest.approx(24.0)
+
+    # all arcs urban: arc 3 (restricted car access) and arc 4 (no car) are
+    # pedestrian, in two zones; arcs 0 to 2 are open to cars, arc 5 closed to walk
+    streets.data[streets.urbain] = True
+    zones = streets.pedestrian_zones()
+    assert zones.isna().tolist() == [True, True, True, False, False, True]
+    assert sorted(zones.dropna()) == [0, 1]
+    assert streets.pedestrian_zones(min_size=2).isna().all()
+
+    # bikes at walking pace: 100 m at 5 km/h is 72 s, arc 4 has no crossing
+    bike = streets.bike_time()
+    assert bike.iloc[4] == pytest.approx(72.0)
+    assert streets.time_for_mode("vae").iloc[4] == pytest.approx(72.0)
+    assert streets.bike_time(pedestrian_speed=None).iloc[4] == pytest.approx(24.0)
+    # arc 3 between two crossings: 2 s of penalty
+    length = streets.data[streets.length].iloc[3]
+    assert bike.iloc[3] == pytest.approx(length * 3.6 / 5 + 2)
+    # other arcs unchanged
+    no_limit = streets.bike_time(pedestrian_speed=None)
+    assert bike.iloc[[0, 1, 2, 5]].tolist() == no_limit.iloc[[0, 1, 2, 5]].tolist()
+
+    # a bike lane: not pedestrian, bike speed with the bonus
+    streets.data.loc[4, "amenagement_cyclable_droit"] = "Piste"
+    assert pd.isna(streets.pedestrian_zones().iloc[4])
+    assert streets.bike_time().iloc[4] == pytest.approx(21.6)
+
+
 def test_curvature(streets):
     # arc 3 goes up 50 m and down 50 m: 141.4 m for 100 m of air distance
     curvature = streets.curvature()

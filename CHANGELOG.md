@@ -4,6 +4,16 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.5.1 (2026-12-24)
+
+- Bikes ride at walking pace in pedestrian zones: `Streets.bike_time` (and the
+  `"velo"` and `"vae"` times) limits the speed to `pedestrian_speed`, 5 km/h by
+  default, `None` for no limit. `Streets.pedestrian_zones(min_size=1)` gives the
+  zone of each pedestrian street, NA elsewhere: urban streets open to walk and
+  bikes without restriction, closed to cars or with a restricted car access,
+  without bike lane; zones are their connected components, numbered by
+  decreasing size.
+
 ## 0.5.0 (2026-12-23)
 
 - **output** File format 0.5: the provenance is the block of provenancehelpers
