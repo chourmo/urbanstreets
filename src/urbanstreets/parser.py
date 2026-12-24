@@ -242,8 +242,12 @@ class BDTopoParser(BDTopoData):
                 self.data[col] = self.parse_dates(self.data[col])
 
     def parse_dates(self, df: pd.Series, format="%Y-%m-%d") -> pd.Series:
-        dates = df.str.slice(0, 10)
-        return pd.to_datetime(dates, format=format, errors="coerce")
+        """Dates without time, as pyarrow timestamps in microseconds, the type read
+        from the cache. The geopackage gives text for the date and time fields
+        (datetime_as_string), and dates for the date fields"""
+        if is_string_dtype(df):
+            df = pd.to_datetime(df.str.slice(0, 10), format=format, errors="coerce")
+        return df.astype("timestamp[us][pyarrow]")
 
     def convert_string_list(self) -> None:
         """Convert a large string with separator to a list of ints by removing prefix"""
