@@ -4,6 +4,14 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `Streets.curvature` and `Streets.slope_factor` use `geometryhelpers.curvature`
+  and `geometryhelpers.segment_slopes`: same values, checked on the network of a
+  region. Requires geometryhelpers 0.4.11 or later.
+- `urbanstreets.utils.mask_to_na`, unused since the format 0.4, moves to
+  listandstruct (`listandstruct.mask_to_na`, 0.6.2).
+
 ## 0.5.2 (2026-12-24)
 
 - `BDTopoFilter` on a parser cache written before urbanstreets 0.4 raises a
