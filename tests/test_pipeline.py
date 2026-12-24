@@ -44,6 +44,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pandasgraph as pg
 import pytest
 import shapely
 
@@ -332,7 +333,32 @@ def roads() -> gpd.GeoDataFrame:
     df[BOOLEANS] = df[BOOLEANS].astype("boolean")
     strings = df.columns.difference(INTEGERS + FLOATS + BOOLEANS)
     df[strings] = df[strings].astype(object)
-    return gpd.GeoDataFrame(df, geometry=[line(a[1]) for a in ARCS], crs=CRS)
+    gdf = gpd.GeoDataFrame(df, geometry=[line(a[1]) for a in ARCS], crs=CRS)
+    return add_metadata(gdf)
+
+
+def add_metadata(df: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """The metadata columns of BDTopo, read by BDTopoParser(metadata=True), with
+    the types of the geopackage: date and time, or date only. avenue_ab has no
+    modification date and an appearance date."""
+    n = len(df)
+    first = np.array([a[0] for a in ARCS]) == "avenue_ab"
+    df["fictif"] = False
+    df["date_creation"] = pd.to_datetime(["2006-07-04 10:21:57.819"] * n)
+    df["date_modification"] = pd.to_datetime(
+        np.where(first, None, "2025-12-23 21:43:08.476")
+    )
+    df["date_d_apparition"] = pd.to_datetime(np.where(first, "2010-01-01", None)).date
+    df["date_de_confirmation"] = None
+    df["date_de_mise_en_service"] = None
+    df["sources"] = None
+    df["methode_d_acquisition_planimetrique"] = "Photogrammétrie"
+    df["precision_planimetrique"] = 2.5
+    df["methode_d_acquisition_altimetrique"] = "Z corrigé"
+    df["precision_altimetrique"] = 1.5
+    df["source_voie_ban_gauche"] = "commune"
+    df["source_voie_ban_droite"] = None
+    return df
 
 
 def zones(rows: list[dict]) -> gpd.GeoDataFrame:
@@ -412,6 +438,15 @@ def cache(tmp_path_factory) -> Path:
     gpkg = folder / "bdtopo.gpkg"
     write_gpkg(gpkg)
     BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
+def metadata_cache(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("metadata")
+    gpkg = folder / "bdtopo.gpkg"
+    write_gpkg(gpkg)
+    BDTopoParser(str(gpkg), SCHEMA, metadata=True).to_parquet(folder / "cache")
     return folder / "cache"
 
 
@@ -833,3 +868,65 @@ def test_cache_before_0_4(cache, parsed, tmp_path):
 def test_no_cache(tmp_path):
     with pytest.raises(FileNotFoundError, match="BDTopoParser"):
         BDTopoFilter(tmp_path, SCHEMA)
+
+
+# ------------------------------------------------------------------------------------
+# metadata columns
+
+
+def test_parser_metadata(metadata_cache):
+    df = from_geoparquet_safe(metadata_cache / SCHEMA.parser_file)
+    assert set(SCHEMA.metadata_columns) <= set(df.columns)
+
+    # dates without time, NA if missing
+    row = arc(df, "avenue_ab")
+    assert pd.isna(row["date_modification"])
+    assert pd.Timestamp(row["date_d_apparition"]) == pd.Timestamp("2010-01-01")
+    other = arc(df, "avenue_bc")
+    assert pd.Timestamp(other["date_creation"]) == pd.Timestamp("2006-07-04")
+    assert pd.Timestamp(other["date_modification"]) == pd.Timestamp("2025-12-23")
+    assert pd.isna(other["date_d_apparition"])
+    assert other["methode_d_acquisition_planimetrique"] == "Photogrammétrie"
+    assert other["precision_altimetrique"] == 1.5
+
+
+def test_filter_keeps_metadata_unmerged(metadata_cache):
+    df = BDTopoFilter(metadata_cache, SCHEMA, merge_arcs=False).data
+    assert set(SCHEMA.metadata_columns) <= set(df.columns)
+
+
+# ------------------------------------------------------------------------------------
+# paths and graphs
+
+
+def test_filter_path_types(cache, unmerged):
+    df = BDTopoFilter(str(cache), SCHEMA, merge_arcs=False).data
+    assert len(df) == len(unmerged)
+    with pytest.raises(TypeError):
+        BDTopoFilter(1, SCHEMA)
+
+
+def test_undirected_graph_and_degrees(streets):
+    graph = streets.undirected_graph()
+    assert isinstance(graph, pg.PandasGraph)
+
+    degrees = streets.undirected_degrees()
+    assert degrees.index.equals(streets.data.index)
+    # the degree of a node: its number of arc ends
+    data = streets.data
+    ends = pd.concat([data[S], data[T]]).value_counts()
+    assert degrees[f"{S}_degrees"].tolist() == data[S].map(ends).tolist()
+    assert degrees[f"{T}_degrees"].tolist() == data[T].map(ends).tolist()
+
+
+def test_times_cache_the_lengths(streets_file):
+    for time in ["car_time", "transit_time", "walk_time", "bike_time"]:
+        s = Streets.from_parquet(streets_file)
+        s.length = None
+        assert getattr(s, time)().notna().any()
+        assert s.length == "longueur"
+
+    s = Streets.from_parquet(streets_file)
+    s.length = None
+    assert isinstance(s.undirected_graph(), pg.PandasGraph)
+    assert s.length == "longueur"
