@@ -1,14 +1,11 @@
-"""Tests of schema immutability, fix_lanes, mask_to_na and bike lane names, without
-data files."""
+"""Tests of schema immutability, fix_lanes and bike lane names, without data
+files."""
 
 import geopandas as gpd
-import numpy as np
 import pandas as pd
-import pyarrow as pa
 import shapely
 
 from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema
-from urbanstreets.utils import mask_to_na
 
 
 def values(s: pd.Series) -> list:
@@ -148,19 +145,7 @@ def test_fix_lanes():
 
 
 # -------------------------------------------------------------------------------------
-# mask_to_na
-
-
-def test_mask_to_na_keeps_existing_nulls():
-    s = pd.Series(
-        pa.array([[1], None, [2, 3], [4]]),
-        dtype=pd.ArrowDtype(pa.list_(pa.int64())),
-        index=[10, 11, 12, 13],
-    )
-    res = mask_to_na(s, pa.array([False, False, True, False]))
-
-    assert res.index.equals(s.index)
-    assert pa.array(res.array).to_pylist() == [[1], None, None, [4]]
+# merge
 
 
 def test_merge_keeps_the_bounds_of_every_arc():
@@ -170,40 +155,6 @@ def test_merge_keeps_the_bounds_of_every_arc():
     for side in schema.adresse.values():
         assert side["debut"] not in agg and side["fin"] not in agg
         assert side["identifiant_voie_ban"] in schema.merge_unique_cols_no_na()
-
-
-def test_mask_to_na_masks():
-    s = pd.Series(
-        pa.array([[1], [2], [3]]),
-        dtype=pd.ArrowDtype(pa.list_(pa.int64())),
-        index=[10, 11, 12],
-    )
-    # numpy array, list, pandas Series, Na meaning False
-    for mask in [
-        np.array([True, False, False]),
-        [True, False, None],
-        pd.Series([True, False, None], dtype="boolean[pyarrow]"),
-    ]:
-        res = mask_to_na(s, mask)
-        assert res.index.equals(s.index)
-        assert pa.array(res.array).to_pylist() == [None, [2], [3]]
-
-
-def test_mask_to_na_not_lists():
-    s = pd.Series([1.5, None, 3.5], dtype="double[pyarrow]", index=[10, 11, 12])
-    res = mask_to_na(s, np.array([False, False, True]))
-    assert res.dtype == s.dtype
-    assert res.index.equals(s.index)
-    assert values(res) == [1.5, None, None]
-
-    # numpy backed Series
-    s = pd.Series([1.5, 2.5, 3.5], index=[10, 11, 12])
-    res = mask_to_na(s, pa.array([True, None, False]))
-    assert values(res) == [None, 2.5, 3.5]
-
-
-# -------------------------------------------------------------------------------------
-# bike lane names
 
 
 def test_bike_lane_names_on_both_sides():

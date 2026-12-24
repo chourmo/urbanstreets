@@ -242,62 +242,6 @@ def subset_mergeid(
     return res
 
 
-def mask_to_na(df, mask):
-    """Replace values in a Series by Na where mask is True, Na in mask meaning False.
-
-    Arguments:
-        - df : pandas Series, or pyarrow Array or ChunkedArray
-        - mask : boolean pandas Series, pyarrow Array or ChunkedArray, numpy array
-          or list, of the length of df
-
-    Returns:
-        - a pandas Series, with the index of df if df is a Series
-    """
-
-    if not is_pyarrow_backed(df):
-        res = df.copy()
-        res.loc[pd.Series(mask, index=df.index).fillna(False).astype(bool)] = pd.NA
-        return res
-
-    if isinstance(df, pd.Series):
-        array = pa.array(df)
-    elif isinstance(df, pa.ChunkedArray):
-        array = df.combine_chunks()
-    else:
-        array = df
-
-    if isinstance(mask, pa.ChunkedArray):
-        mask_array = mask.combine_chunks()
-    elif isinstance(mask, pa.Array):
-        mask_array = mask
-    else:
-        mask_array = pa.array(mask, type=pa.bool_())
-    mask_array = pc.fill_null(mask_array, False)
-
-    if isinstance(array, pa.ListArray | pa.LargeListArray):
-        # much faster for lists: only the validity bitmap is rebuilt, the values
-        # are not copied. Keep the nulls already in the array
-        mask_array = pc.or_(mask_array, array.is_null())
-        res = type(array).from_arrays(array.offsets, array.values, mask=mask_array)
-    else:
-        res = pc.if_else(mask_array, pa.scalar(None, type=array.type), array)
-
-    res = res.to_pandas(types_mapper=pd.ArrowDtype)
-    if isinstance(df, pd.Series):
-        res.index = df.index
-    return res
-
-
-def is_pyarrow_backed(df: pd.Series) -> bool:
-    """Check if a Series is backed by pyarrow (nullable types)"""
-    if isinstance(df, pa.Array | pa.ChunkedArray):
-        return True
-    elif isinstance(df, pd.Series):
-        return isinstance(df.dtype, pd.ArrowDtype)
-    else:
-        raise TypeError("Input must be a pandas Series or pyarrow Array")
-
-
 def is_changed_na(df, to_shift=1):
     """Compare with row above, True if is different, considering Na as a value"""
 

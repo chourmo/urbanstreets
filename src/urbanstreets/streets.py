@@ -682,16 +682,9 @@ class Streets:
 
     def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:
         """Horizontal curvature index of each street: 2D length / distance between
-        its ends - 1, 0 for a straight street, clipped to clip (loops get clip)"""
-        geometry = self.geometry.reset_index(drop=True)
-        xy = geometry.get_coordinates()
-        line, c = xy.index.to_numpy(), xy[["x", "y"]].to_numpy()
-        first = np.flatnonzero(np.r_[True, line[1:] != line[:-1]])
-        last = np.r_[first[1:], len(line)] - 1
-        air = np.hypot(*(c[last] - c[first]).T)
-        length = geometry.length.to_numpy()
-        index = np.divide(length, air, out=np.full(len(air), np.inf), where=air > 0)
-        return pd.Series(np.clip(index - 1, 0, clip), index=self.data.index)
+        its ends - 1, 0 for a straight street, clipped to clip (loops get clip),
+        see geometryhelpers.curvature"""
+        return gh.curvature(self.geometry, clip=clip)
 
     def crossing_penalty(
         self, penalty: float = 2.0, mode: str = "walk", zone_size: int | None = 10
@@ -756,14 +749,11 @@ class Streets:
         Z coordinates are flat.
         """
         geometry = self.geometry.reset_index(drop=True)
-        xyz = geometry.get_coordinates(include_z=True)
-        line, c = xyz.index.to_numpy(), xyz[["x", "y", "z"]].to_numpy()
-
-        same = line[1:] == line[:-1]
-        line = line[1:][same]
-        dx = np.hypot(np.diff(c[:, 0]), np.diff(c[:, 1]))[same]
-        dz = np.nan_to_num(np.diff(c[:, 2])[same])
-        slope = np.divide(dz, dx, out=np.zeros_like(dz), where=dx > 0)
+        segments = gh.segment_slopes(geometry)
+        line = segments.index.to_numpy()
+        dx = segments["length"].to_numpy()
+        # no Z or null length: flat
+        slope = np.nan_to_num(segments["slope"].to_numpy())
         if reverse:
             slope = -slope
         slope = np.clip(slope, -clip, clip)
