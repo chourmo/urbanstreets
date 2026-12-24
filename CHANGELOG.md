@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.5.2 (2026-12-24)
 
 - `BDTopoFilter` on a parser cache written before urbanstreets 0.4 raises a
   `ValueError` that names the missing columns and asks to parse the BD TOPO
