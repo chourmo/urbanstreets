@@ -26,8 +26,9 @@ print(open("report.log", encoding="utf-8").read())
 Each line of the report gives a step and its counts, as in:
 
 ```text
-urbanstreets.filter drop_unnamed_deadends: 1 arcs dropped in 1 unnamed rural dead ends of at most 1000 m, 17 left
-urbanstreets.filter merge_arcs: 17 arcs merged into 16
+urbanstreets.filter drop_unnamed_deadends: 1 arcs dropped in 1 unnamed rural dead ends of at most 1000 m, 21 left
+urbanstreets.filter bike_paths: 2 arcs dropped (2 bike paths, 0.3 km, and 0 connectors), on 1 of 2 paths between road nodes, and 0 of 0 paths past entries (skip 1); refused on the first pass: 1 without a road path shorter than 1.25 times on the roads near the bike paths, 0 farther than 30 m, 0 on another level over more than 20 m, 0 closed to walk, 0 with a lane on less than 0.5 of the road path; 1 lanes set (0 sides with a lane kept), 0 one way streets opened both ways to bikes; 1 of 3 bike paths (0.6 km) left
+urbanstreets.filter merge_arcs: 20 arcs merged into 19
 ```
 
 The steps are described in [Steps of the parser and the filter](../steps.md),
@@ -67,7 +68,10 @@ unnamed rural dead ends of at most `length` metres (1000 by default), and
 merges the arcs that continue each other with the same access, directions,
 nature, name, detailed nature, commune and BAN street id (`merge_arcs=True`).
 The values that change along a merged arc are kept, see
-[Reading the file](reading.md).
+[Reading the file](reading.md). Before merging, the bike paths that run along a
+road become bike lanes of the road (`bike_paths=True`); a dict changes the
+thresholds, such as `bike_paths={"factor": 1.5}`, see
+[the steps of the filter](../steps.md#bike-paths-along-a-road).
 
 ```python
 rural = us.BDTopoParser(

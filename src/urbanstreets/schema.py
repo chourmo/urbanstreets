@@ -65,6 +65,13 @@ class BDTopoRouteSchema:
     vitesse_vl: str = "vitesse_moyenne_vl"
     urbain: str = "urbain"
     nature_detaillee: str = "nature_detaillee"
+    position_sol: str = "position_par_rapport_au_sol"
+
+    # dedicated bike paths: values of nature_detaillee (renamed) of the arcs that
+    # cars cannot use; along a road, they become bike lanes of the road
+    bike_paths: list[str] = field(
+        default_factory=lambda: ["Piste", "Mixte", "Voie verte"]
+    )
 
     amgt_velo: list[str] = field(
         default_factory=lambda: [

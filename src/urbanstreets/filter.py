@@ -11,6 +11,7 @@ import pandasgraph as pg
 import pyarrow as pa
 
 from urbanstreets.base import BDTopoData
+from urbanstreets.bikepaths import BikePathOptions, transfer_bike_paths
 from urbanstreets.columns import COLUMNS
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
@@ -66,6 +67,10 @@ class BDTopoFilter(BDTopoData):
         this length, in meters, are dropped; None for no filter.
     merge_arcs : bool, default True
         Merge continuous arcs with the same attributes.
+    bike_paths : bool or dict, default True
+        Transfer the dedicated bike paths that run along a road to the road, as
+        bike lanes, see transfer_bike_paths; a dict sets the thresholds, as
+        the fields of BikePathOptions, such as ``{"factor": 1.5}``.
 
     Attributes
     ----------
@@ -105,6 +110,7 @@ class BDTopoFilter(BDTopoData):
         components: int | None = 0,
         length: int | None = 1000,
         merge_arcs: bool = True,
+        bike_paths: bool | dict = True,
     ):
         start = time.perf_counter()
         self.parser = None
@@ -137,7 +143,12 @@ class BDTopoFilter(BDTopoData):
         self.provenance = filter_provenance(
             self.data.attrs.get("provenance"),
             schema,
-            {"components": components, "length": length, "merge_arcs": merge_arcs},
+            {
+                "components": components,
+                "length": length,
+                "merge_arcs": merge_arcs,
+                "bike_paths": bike_paths,
+            },
         )
 
         # graph based filtering
@@ -190,6 +201,11 @@ class BDTopoFilter(BDTopoData):
         self.rename_values()
         self.data = self.data.rename(columns=self.schema.rename)
         self.data = self.data.drop(columns=self.schema.drop_columns)
+
+        # dedicated bike paths along a road become bike lanes of the road
+        if bike_paths:
+            options = bike_paths if isinstance(bike_paths, dict) else {}
+            self.transfer_bike_paths(BikePathOptions(**options))
 
         # merge continuous arcs
         if merge_arcs:
@@ -786,6 +802,73 @@ class BDTopoFilter(BDTopoData):
             "access, %s",
             ", ".join(f"{k} {v}" for k, v in counts.items()),
         )
+
+    def transfer_bike_paths(self, options: BikePathOptions) -> None:
+        """Dedicated bike paths along a road become bike lanes of the road, see
+        urbanstreets.bikepaths.transfer_bike_paths"""
+        before = len(self.data)
+        self.data, c = transfer_bike_paths(self.data, self.schema, options)
+        self.logger.info(
+            "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
+            "on %d of %d paths between road nodes, and %d of %d paths past "
+            "entries (skip %d); refused on the first pass: %d without a road path "
+            "shorter than %g times on the roads near the bike paths, %d farther "
+            "than %g m, %d on another level over more than %g m, %d closed to "
+            "walk, %d with a lane on less than %g of the road path; %d lanes set "
+            "(%d sides with a lane kept), %d one way streets opened both ways to "
+            "bikes; %d of %d bike paths (%.1f km) left",
+            c["arcs_dropped"],
+            c["arcs_dropped"] - c["connectors_dropped"],
+            c["km_dropped"],
+            c["connectors_dropped"],
+            c["accepted"],
+            c["paths"],
+            c["skip_accepted"],
+            c["skip_paths"],
+            options.skip,
+            c["no_road"],
+            options.factor,
+            c["too_far"],
+            options.max_distance,
+            c["other_level"],
+            options.level_length,
+            c["walk"],
+            c["few_lanes"],
+            options.path_cover,
+            c["lanes"],
+            c["lanes_kept"],
+            c["two_way"],
+            c["bike_paths"] - c["arcs_dropped"] + c["connectors_dropped"],
+            c["bike_paths"],
+            c["bike_paths_km"] - c["km_dropped"],
+        )
+        self.logger.info(
+            "bike_paths: %d arcs added by splitting %d roads, %d nodes of paths "
+            "reconnected to a road; %d short bike paths left dropped (shorter than "
+            "%g m: %d dead ends, %d links between roads with a bike route at most "
+            "%g m longer), %d arcs left",
+            c["arcs_added"],
+            c["split"],
+            c["reconnected"],
+            c["short_links"] + c["short_dead_ends"],
+            options.short_length,
+            c["short_dead_ends"],
+            c["short_links"],
+            options.short_detour,
+            len(self.data),
+        )
+        if c["dropped_cleabs"]:
+            self.logger.debug(
+                "bike_paths: dropped cleabs %s",
+                ", ".join(str(x) for x in c["dropped_cleabs"]),
+            )
+        if c["short_cleabs"]:
+            self.logger.debug(
+                "bike_paths: short bike paths dropped, cleabs %s",
+                ", ".join(str(x) for x in c["short_cleabs"]),
+            )
+        short = c["short_links"] + c["short_dead_ends"]
+        assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"] - short
 
     # ----------------------------------------------------------------------------------
     # graph based functions

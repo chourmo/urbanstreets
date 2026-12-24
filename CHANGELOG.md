@@ -4,6 +4,33 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** Bike paths along a road become bike lanes of the road
+  (`BDTopoFilter(..., bike_paths=True)`, new step `bike_paths` before
+  `merge_arcs`): between the same pairs of road nodes, the shortest path on the
+  dedicated bike paths (Piste, Mixte, Voie verte) and on the roads open to cars
+  within 30 m over their whole length are compared; when the road path is at
+  most 1.25 times longer, within 30 m (Hausdorff distance), on the same level
+  (up to 20 m of roads on another level, for short bridges coded on one network
+  only) and gets a lane on at least half of its length, the bike paths are
+  dropped and the roads they run along get a lane on their side, both ways: one
+  way streets become two way for bikes, as bike paths along them often give
+  bikes a contraflow (BD TOPO does not give the direction of separate bike
+  paths; on R93, 219 km of one way streets). A second pass compares the paths
+  that run past one entry, for the bike paths refused alone. Short connectors
+  (under 10 m) are joined to their road node; paths that met a dropped bike path
+  are extended to the road, splitting it if needed. Then the bike paths left
+  under 20 m are dropped when they are a dead end, or a link between two roads
+  with a bike route at most 30 m longer in each direction. On R93, 627 km of
+  bike paths become lanes, the network has 732,849 arcs instead of 740,024.
+  Thresholds are set with a dict (`bike_paths={"factor": 1.5}`, fields of
+  `urbanstreets.bikepaths.BikePathOptions`); `bike_paths=False` keeps the former
+  network. The cleabs of the dropped bike paths are logged at the DEBUG level.
+  The step takes about 10 s on R93.
+- New schema fields `position_sol` and `bike_paths` (detailed natures of the
+  dedicated bike paths).
+
 ## 0.6.1 (2026-12-24)
 
 - Documentation site, built with Sphinx and published on GitHub Pages

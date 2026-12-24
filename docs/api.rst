@@ -17,6 +17,12 @@ A network is built in two steps, from a BD TOPO geopackage: see
 
 .. autoclass:: BDTopoRouteSchema
 
+Bike paths along a road become bike lanes of the road, see :doc:`steps`:
+
+.. autoclass:: urbanstreets.bikepaths.BikePathOptions
+
+.. autofunction:: urbanstreets.bikepaths.transfer_bike_paths
+
 Filtering report
 ----------------
 

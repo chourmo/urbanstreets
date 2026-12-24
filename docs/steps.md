@@ -43,7 +43,22 @@ Zones smaller than 1 ha are ignored.
 | `set_bike_acces` | Bike access: the walk access, closed on stairs, open on every street with a bike lane | 10,440 stairs closed, 5,153 opened; 884,816 open |
 | directions | `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: True one way along the geometry, False against it, NA both ways; bikes go both ways with a contraflow lane | |
 | `unique_dir_for_no_acces` | Both ways where the mode has no access | car 749, bike 7,332, bus 156 |
-| `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune and BAN street id are the same, with the details of the other values in `lineaire` | 984,422 arcs merged into 740,148 |
-| `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 124 arcs |
+| `bike_paths` | Dedicated bike paths along a road become bike lanes of the road, see below (`bike_paths=True`) | 4,702 bike paths (627 km) and 330 connectors dropped on 2,988 of 5,051 paths between consecutive entries and 1,100 of 2,305 paths past one entry; 8,665 lanes set; 92 roads split to reconnect 407 nodes; 14 short bike paths left dropped |
+| `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune and BAN street id are the same, with the details of the other values in `lineaire` | 979,478 arcs merged into 733,119 |
+| `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 270 arcs |
 
-The network of R93 has 740,024 arcs. The parser took about 4 s and the filter about 8 s, measured once on a laptop.
+The network of R93 has 732,849 arcs (740,024 with `bike_paths=False`). The parser took about 4 s and the filter about 18 s (8 s with `bike_paths=False`), measured once on a laptop.
+
+## Bike paths along a road
+
+The bike paths of BD TOPO (detailed nature Piste, Mixte or Voie verte, closed to cars) are often drawn beside a road, with their own crossings and side paths: the bike network and the road network have different topologies. Paths are compared instead of arcs, between the same pairs of road nodes on both networks:
+
+1. Entries are the nodes of the bike paths on a road open to cars, or joined to one by a bike path shorter than 10 m (a connector), or a free bike path end closer than 10 m to it.
+2. Between two consecutive entries (no other entry on the bike path between them), the shortest path on the bike paths and the shortest path on the roads open to cars and bikes are computed, both undirected. The road path is searched only on the roads within 30 m of a bike path over their whole length: a farther road would fail the next step, a shorter road path drawn away from the bike path would hide a close one, and this small graph is much faster.
+3. The road path is similar if it is at most 1.25 times longer than the bike path, within 30 m of it (Hausdorff distance), on the same level (the roads of the path on another position relative to the ground than the nearest bike path are 20 m long at most in all, as a short bridge is often coded on one network only), open to walk if the bike path is, and if at least half of its length gets a bike lane (see 4).
+   A second pass compares, the same way, the paths that run past one entry and have a bike path not transferred yet: a bike path refused alone is often transferred with its neighbour, for example when the entry between them is the end of a dead end street.
+4. The bike paths of the similar paths are dropped, with the connectors left without bike path. Each road of the path that the bike path runs along (at most 30° apart, over at least half of the road) gets a bike lane on the side of the bike path, both ways, of the type of the bike path; a lane already on this side is kept. Bikes can then ride the road both ways, one way streets included: bike paths along a one way street are often built to give bikes a contraflow, and BD TOPO does not give the direction of the bike paths drawn apart from the road, which are taken as two way. On R93, about 3,600 merged arcs (219 km) of one way streets become two way for bikes, 1,012 of them on separate carriageways.
+5. Paths and kept bike paths that met a dropped bike path between its ends are extended to the nearest road of the path: to its end if closer than 10 m, else to a new node that splits the road.
+6. The bike paths left shorter than 20 m are dropped if they are a dead end, or if they join two roads open to cars and bikes and bikes can ride between their ends on the other arcs, in each direction the bike path is open to, at most 30 m longer (corner cuts). Links that give bikes a contraflow on one way streets are kept.
+
+The thresholds are the fields of `urbanstreets.bikepaths.BikePathOptions`, set with a dict: `BDTopoFilter(parser, schema, bike_paths={"factor": 1.5})`. The cleabs of the dropped bike paths are logged at the DEBUG level.
