@@ -574,13 +574,16 @@ class Streets:
         reverse: bool = False,
         electric: bool = False,
         zone_size: int | None = 10,
+        pedestrian_speed: float | None = 5,
     ) -> pd.Series:
         """Travel time of a bike, along the geometry or against it if reverse.
 
         The speed is default_speed on the flat and straight streets, changed by the
         slope and the curvature as in the speed models of Flügel et al. (TØI,
         Oslo), for the bicycle or the electric bike: slopes are clipped to 10 %,
-        the curvature index (length / air distance - 1) to 1.5. Urban streets get a
+        the curvature index (length / air distance - 1) to 1.5. In pedestrian
+        zones (see pedestrian_zones), bikes ride at walking pace: the speed is at
+        most pedestrian_speed, in km/h (None for no limit). Urban streets get a
         crossing penalty, except in pedestrian or bike zones of at least zone_size
         streets, see crossing_penalty, and the time is reduced by
         bike_lane_bonus (a ratio) on streets with a bike lane in the direction of
@@ -593,6 +596,16 @@ class Streets:
         )
         factor = factor * np.exp(-OSLO_CURVATURE[electric] * self.curvature())
         time = self.travel_time(self.data[self.length], default_speed) * factor
+
+        # walking pace in pedestrian zones
+        if pedestrian_speed is not None:
+            slow = self.pedestrian_zones().notna().to_numpy()
+            values = time.to_numpy(dtype=float, na_value=np.nan)
+            length = self.data[self.length].to_numpy(dtype=float, na_value=np.nan)
+            walking = self.travel_time(length, pedestrian_speed)
+            values = np.where(slow, np.fmax(values, walking), values)
+            time = pd.Series(values, index=time.index, name=time.name)
+
         mode = "vae" if electric else "velo"
         time = time + self.crossing_penalty(urban_penalty, mode, zone_size)
 
@@ -629,6 +642,42 @@ class Streets:
                 sens = lane.struct.field("sens")
                 usable &= sens.isna() | sens.eq(way)
             res |= usable.fillna(False).astype(bool)
+        return res
+
+    def pedestrian_zones(self, min_size: int = 1) -> pd.Series:
+        """Pedestrian zone of each street, NA outside a zone.
+
+        A pedestrian street is urban, open to walk and bikes without restriction,
+        closed to cars or with a restricted car access (Na), and has no bike lane:
+        bikes ride there at walking pace, see bike_time. Zones are the connected
+        components of the pedestrian streets with at least min_size streets,
+        numbered from 0 by decreasing number of streets.
+
+        The zones of the crossing penalty are another definition, see
+        crossing_penalty.
+        """
+        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
+        car = self.data[self.acces_vl]
+        no_car = (car.eq(False).fillna(False) | car.isna()).astype(bool)
+        lanes = self.bike_lanes() | self.bike_lanes(reverse=True)
+        mask = (
+            urban
+            & no_car
+            & self.is_public_acces("walk")
+            & self.is_public_acces("velo")
+            & ~lanes
+        )
+
+        res = pd.Series(pd.NA, index=self.data.index, dtype="Int64", name="zone")
+        df = self.data.loc[mask.to_numpy()]
+        if df.empty:
+            return res
+        comp = pg.components(df, self.source, self.target)
+        counts = comp.value_counts()
+        counts = counts[counts >= min_size]
+        number = pd.Series(np.arange(len(counts)), index=counts.index)
+        comp = comp[comp.isin(counts.index)]
+        res.loc[comp.index] = comp.map(number).to_numpy()
         return res
 
     def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:

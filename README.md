@@ -159,6 +159,7 @@ graph = streets.graph_for_mode("vl")
 
 - `restricted=True` keeps the streets with a restricted access (NA) too;
 - travel times: car speed for cars, car speed or 20 km/h for transit; 5 km/h for walk and 15 km/h for bikes on the flat;
+- bikes ride at walking pace, at most 5 km/h, in pedestrian zones (`pedestrian_zones`): urban streets open to walk and bikes without restriction, closed to cars or with a restricted car access, without bike lane;
 - walk speed changes with the slope as in the hiking function of Tobler (slopes clipped to 25 %); bike speed changes with the slope and the curvature (length / air distance - 1) as in the speed models of Flügel et al. (TØI, Oslo), for bicycles and electric bikes (slopes clipped to 10 %, curvature to 1.5); slopes come from the Z coordinates, so walk and bike times differ along and against the geometry;
 - walk and bikes get a crossing penalty on urban streets: 1 second for each end at a node of degree 3 or more, so 2 seconds between two crossings; none inside zones free of cars, connected components of at least 10 urban streets closed to cars and open to walk (or to bikes, for bikes), at nodes without a street open to cars; bikes save 10 % on bike lanes usable in their direction of travel (`bike_lanes`);
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
