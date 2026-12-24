@@ -4,6 +4,14 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.5.2 (2026-12-24)
+
+- `BDTopoFilter` on a parser cache written before urbanstreets 0.4 raises a
+  `ValueError` that names the missing columns and asks to parse the BD TOPO
+  again, instead of a `KeyError: 'source'`; on a folder without cache, a
+  `FileNotFoundError` that asks to write it with `BDTopoParser.to_parquet`.
+  Caches of urbanstreets 0.4 still work, with the warning on their provenance.
+
 ## 0.5.1 (2026-12-24)
 
 - Bikes ride at walking pace in pedestrian zones: `Streets.bike_time` (and the
