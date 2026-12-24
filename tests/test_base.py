@@ -3,11 +3,12 @@
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import shapely
 
 from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema
-from urbanstreets.utils import map_dict
+from urbanstreets.utils import column_subset, map_dict, subset_mergeid, to_arrow
 
 
 def values(s: pd.Series) -> list:
@@ -53,6 +54,8 @@ def test_schema_mask_errors():
         f.schema_mask({"missing_column": "x"})
     with pytest.raises(TypeError):
         f.schema_mask({"nature": 1})
+    with pytest.raises(TypeError):
+        f.schema_mask(1)
 
 
 # -------------------------------------------------------------------------------------
@@ -79,6 +82,62 @@ def test_map_dict_default():
         map_dict(s, {"a": "A"}, default=1)
 
 
+@pytest.mark.parametrize(
+    "mapper, dtype",
+    [
+        ({"a": True}, "boolean[pyarrow]"),
+        ({"a": 1}, "int64[pyarrow]"),
+        ({"a": 1.5}, "float64[pyarrow]"),
+    ],
+)
+def test_map_dict_types(mapper, dtype):
+    s = pd.Series(["a", "b"], dtype="string[pyarrow]")
+    res = map_dict(s, mapper)
+    assert res.dtype == dtype
+    assert values(res) == [mapper["a"], None]
+
+
+def test_map_dict_errors():
+    s = pd.Series(["a", "b"], dtype="string[pyarrow]")
+    with pytest.raises(ValueError):
+        map_dict(s, {"a": None})
+    with pytest.raises(TypeError):
+        map_dict(s, {"a": [1]})
+    # the default must have the type of the mapper values
+    for mapper, default in [
+        ({"a": 1}, True),
+        ({"a": True}, 1),
+        ({"a": True}, 1.5),
+        ({"a": 1}, "x"),
+    ]:
+        with pytest.raises(ValueError):
+            map_dict(s, mapper, default=default)
+
+
+# -------------------------------------------------------------------------------------
+# other utilities
+
+
+def test_column_subset():
+    cols = ["a", "b"]
+    assert list(column_subset(cols, ["b", "c"])) == ["b"]
+    assert list(column_subset(cols, {"a": 1, "c": 2})) == [("a", 1)]
+    with pytest.raises(TypeError):
+        column_subset(cols, "a")
+
+
+def test_subset_mergeid_needs_sorted_rows():
+    df = pd.DataFrame({"id": [1, 1], "pos": [2, 1], "x": ["a", "b"]})
+    with pytest.raises(ValueError):
+        subset_mergeid(df, ["x"], [], "id", "pos")
+
+
+def test_to_arrow_combines_chunks():
+    res = to_arrow(pa.chunked_array([[1], [2, 3]]))
+    assert isinstance(res, pa.Array)
+    assert res.to_pylist() == [1, 2, 3]
+
+
 # -------------------------------------------------------------------------------------
 # to_parquet creates folders
 
@@ -103,13 +162,18 @@ def test_parser_to_parquet_creates_folder(tmp_path, monkeypatch):
     for name in ["parser_file", "restricted_file", "no_acces_file"]:
         assert (folder / getattr(parser.schema, name)).exists()
 
+    # a str path, not a path
+    parser.to_parquet(str(tmp_path / "str"))
+    assert (tmp_path / "str" / parser.schema.parser_file).exists()
+    with pytest.raises(TypeError):
+        parser.to_parquet(1)
+
 
 # -------------------------------------------------------------------------------------
 # GeoParquet round trip
 
 
 def test_geoparquet_round_trip(tmp_path):
-    import pyarrow as pa
 
     from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
 
@@ -150,7 +214,6 @@ def test_geoparquet_round_trip(tmp_path):
 def test_geoparquet_layout_and_partial_reads(tmp_path):
     import json
 
-    import pyarrow as pa
     import pyarrow.parquet as pq
 
     from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe

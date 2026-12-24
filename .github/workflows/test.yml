@@ -59,11 +59,21 @@ jobs:
   test:
     # the latest versions (default environment) and the oldest supported ones
     # (Python 3.13 and the lower bounds of the dependencies)
+    # on Linux, and the latest versions on macOS (arm64) and Windows too
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         environment: [default, oldest]
-    runs-on: ubuntu-latest
+        include:
+          - os: macos-latest
+            environment: default
+          - os: windows-latest
+            environment: default
+    runs-on: ${{ matrix.os }}
+    # macOS runners are often unavailable: the macOS job does not block, run the
+    # tests on a Mac before merging when it stays pending or fails
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
 
     steps:
       - uses: actions/checkout@v5

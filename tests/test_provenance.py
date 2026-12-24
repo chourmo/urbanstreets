@@ -1,6 +1,7 @@
 """Tests of the provenance of the networks."""
 
 import dataclasses
+import sqlite3
 
 import provenancehelpers as ph
 import pytest
@@ -29,6 +30,29 @@ def test_source_reads_ign_names(tmp_path):
     assert source(tmp_path / "routes.gpkg", "troncon_de_route") == {
         "file": "routes.gpkg"
     }
+
+
+@pytest.mark.parametrize(
+    "last_change, modified",
+    [
+        ("2026-03-10T08:15:00.000Z", "2026-03-10T08:15:00.000Z"),
+        ("not a date", None),
+        (None, None),
+    ],
+)
+def test_source_last_change(tmp_path, last_change, modified):
+    path = tmp_path / "BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE gpkg_contents (table_name TEXT, last_change TEXT)")
+    con.execute(
+        "INSERT INTO gpkg_contents VALUES (?, ?)", ("troncon_de_route", last_change)
+    )
+    con.commit()
+    con.close()
+    res = source(path, "troncon_de_route")
+    assert res.get("modified") == modified
+    # another layer: no last change
+    assert "modified" not in source(path, "commune")
 
 
 def test_schema_changes():
