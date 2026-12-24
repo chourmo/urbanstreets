@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.6.0 (2026-12-24)
 
 - `BDTopoFilter` also takes a `BDTopoParser`, in memory, instead of its cache
   folder: the cache is optional (`BDTopoFilter(parser, schema)`). The network is
