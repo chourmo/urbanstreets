@@ -4,6 +4,23 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `BDTopoFilter` also takes a `BDTopoParser`, in memory, instead of its cache
+  folder: the cache is optional (`BDTopoFilter(parser, schema)`). The network is
+  the same, checked on the network of a region; the parser is not modified.
+  `BDTopoParser.to_parquet` and a cache folder still work, to look at the parsed
+  data or to filter again without the geopackage.
+- Logs: each step of `BDTopoParser` and `BDTopoFilter` logs the arcs it reads or
+  drops and the values it really changes (not the type changes), at the INFO
+  level, to the `urbanstreets.parser` and `urbanstreets.filter` loggers: arcs of
+  the layer left out by the reading queries, dropped loops, components and dead
+  ends, merged arcs, filled communes and names, values set to NA, access and
+  direction fixes, with the time of the parser and the filter. The package only
+  adds a `NullHandler`: nothing is shown by default.
+  `urbanstreets.report(path)` writes them to a text file within a `with` block.
+  The network is the same, checked on the network of a region.
+
 ## 0.5.3 (2026-12-24)
 
 - `Streets.curvature` and `Streets.slope_factor` use `geometryhelpers.curvature`

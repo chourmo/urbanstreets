@@ -1,3 +1,6 @@
+import copy
+import logging
+import time
 from pathlib import Path
 
 import geometryhelpers as gh
@@ -9,12 +12,14 @@ import pyarrow as pa
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.columns import COLUMNS
+from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
     align_arrow,
     any_true,
+    changed,
     column_subset,
     from_geoparquet_safe,
     linear_rules,
@@ -40,7 +45,8 @@ RAW_SPEED_ROAD = {1: (80, 50), 2: (80, 50), 3: (75, 50), 4: (70, 45), 5: (55, 40
 
 class BDTopoFilter(BDTopoData):
     """
-    Filter and simplify the streets parsed by BDTopoParser, read from its parquet cache.
+    Filter and simplify the streets parsed by BDTopoParser, from the parser itself or
+    from the parquet cache written by its to_parquet method.
 
     Filters, on the graph of streets :
         - drop unnamed loops that cars cannot use or that are not attached to another
@@ -65,20 +71,27 @@ class BDTopoFilter(BDTopoData):
         - rename columns and values
         - merge continuous arcs with the same attributes, with linear positions
           for the values that change along a merged arc
+
+    Each step logs the arcs it drops and the values it changes to the
+    urbanstreets.filter logger, at the INFO level (see urbanstreets.report).
     """
+
+    logger = logging.getLogger(__name__)
 
     def __init__(
         self,
-        path: str,
+        path: str | Path | BDTopoParser,
         schema: BDTopoRouteSchema,
         components: int | None = 0,
         length: int | None = 1000,
         merge_arcs: bool = True,
     ):
-        """Init from the cache folder of a BDTopoParser and a schema object
+        """Init from a BDTopoParser, or its cache folder, and a schema object
 
         Arguments :
-            - path : folder where BDTopoParser.to_parquet saved its files
+            - path : a BDTopoParser, or the folder where BDTopoParser.to_parquet
+              saved its files; the cache is only needed to filter without reading
+              the geopackage again. The parser is not modified.
             - schema : a BDTopoRouteSchema object
             - components : minimum number of nodes in a connected component to keep,
               0 to keep only the largest component, None for no filter
@@ -87,19 +100,32 @@ class BDTopoFilter(BDTopoData):
             - merge_arcs : merge continuous arcs with the same attributes
         """
 
-        if isinstance(path, str):
+        start = time.perf_counter()
+        self.parser = None
+        self.cache_path = None
+        if isinstance(path, BDTopoParser):
+            self.parser = path
+        elif isinstance(path, str):
             self.cache_path = Path(path)
         elif isinstance(path, Path):
             self.cache_path = path
         else:
-            raise TypeError("path must be a str or Path")
+            raise TypeError("path must be a BDTopoParser, a str or a Path")
 
-        # open file from from parser
+        # data of the parser, or of its cache
         self.schema = schema
         self.crs = None
-        self.data = self._geoparquet_from_cache("parser_file")
+        if self.parser is not None:
+            self.data = self._data_from_parser()
+        else:
+            self.data = self._geoparquet_from_cache("parser_file")
+            self._check_cache_columns()
         self.crs = self.data.crs
-        self._check_cache_columns()
+        self.logger.info(
+            "BDTopoFilter: %d arcs from %s",
+            len(self.data),
+            "the parser" if self.parser is not None else self.cache_path.name,
+        )
 
         # provenance: the source and parser of the cache, and this filter
         self.provenance = filter_provenance(
@@ -123,6 +149,9 @@ class BDTopoFilter(BDTopoData):
         # match other restrictions
         col = "matieres_dangereuses_interdites"
         self.data.loc[~self.data[col], col] = pd.NA
+        self.logger.info(
+            "matieres_dangereuses_interdites: %d arcs", int(self.data[col].sum())
+        )
 
         # Access columns
         self.set_vl_acces()
@@ -131,8 +160,12 @@ class BDTopoFilter(BDTopoData):
         self.set_transit_acces()
 
         # restriction geometries for walk and bike access
-        restricted = self._geoparquet_from_cache("restricted_file")["geometry"]
-        no_access = self._geoparquet_from_cache("no_acces_file")["geometry"]
+        if self.parser is not None:
+            restricted = self.parser.restricted_geoms()
+            no_access = self.parser.no_access_geoms()
+        else:
+            restricted = self._geoparquet_from_cache("restricted_file")["geometry"]
+            no_access = self._geoparquet_from_cache("no_acces_file")["geometry"]
 
         self.set_walk_acces(restricted, no_access)
         self.set_bike_acces()
@@ -154,7 +187,11 @@ class BDTopoFilter(BDTopoData):
 
         # merge continuous arcs
         if merge_arcs:
+            before = len(self.data)
             self.data = self.merge_arcs()
+            self.logger.info(
+                "merge_arcs: %d arcs merged into %d", before, len(self.data)
+            )
         else:
             self.data = self.bike_lanes(self.data)
             self.data[self.schema.troncons] = self.single_troncons(self.data)
@@ -165,6 +202,21 @@ class BDTopoFilter(BDTopoData):
 
         # add attributes to dataframe
         self.update_dataframe_attrs()
+        self.logger.info(
+            "BDTopoFilter: %d arcs in %.1f s",
+            len(self.data),
+            time.perf_counter() - start,
+        )
+
+    def _data_from_parser(self) -> gpd.GeoDataFrame:
+        """The data of the parser, as read from its cache: geometry last, attrs
+        copied. A copy: with the copy-on-write of pandas 3, the filter does not
+        change the parser data, and copies only the columns it changes."""
+        data = self.parser.data
+        geom = data.geometry.name
+        res = data[[c for c in data.columns if c != geom] + [geom]]
+        res.attrs = copy.deepcopy(data.attrs)
+        return res
 
     def _geoparquet_from_cache(self, file: str) -> gpd.GeoDataFrame:
         """Read a parquet file and return a GeoDataFrame"""
@@ -173,8 +225,9 @@ class BDTopoFilter(BDTopoData):
         _path = self.cache_path / _file
         if not _path.exists():
             raise FileNotFoundError(
-                f"No parser cache file {_file} in {self.cache_path}: write the cache "
-                "with BDTopoParser(...).to_parquet(folder) first"
+                f"No parser cache file {_file} in {self.cache_path}: give the "
+                "BDTopoParser itself, or write the cache with "
+                "BDTopoParser(...).to_parquet(folder) first"
             )
 
         return from_geoparquet_safe(_path, crs=self.crs)
@@ -225,10 +278,16 @@ class BDTopoFilter(BDTopoData):
         nature_restriction vélo"""
         mask_vl = self.data[self.schema.acces_vl] == self.schema.noacces
         rest_col = "nature_de_la_restriction"
+        before = self.data[rest_col].copy()
         for col in self.schema.amgt_velo:
             self.data.loc[(mask_vl) & (self.data[col].notna()), rest_col] = self.data[
                 col
             ]
+        self.logger.info(
+            "fix_nature_velo: %d restrictions from the bike lane of arcs without "
+            "car access",
+            changed(before, self.data[rest_col]),
+        )
 
     def fix_nature_accesvl(self) -> None:
         """Non VL accessible Chemin and Route_Empierrée and nature_detaille velo are
@@ -238,7 +297,12 @@ class BDTopoFilter(BDTopoData):
         mask_velo = self.schema_mask("nature_rest_velo")
         mask_route = self.data["nature"].isin(["Route empierrée", "Chemin"])
         mask_imp = self.data[self.schema.acces_vl] == self.schema.noacces
+        before = self.data["nature"].copy()
         self.data.loc[(mask_velo | mask_route) & mask_imp, "nature"] = "Sentier"
+        self.logger.info(
+            "fix_nature_accesvl: %d arcs without car access become Sentier",
+            changed(before, self.data["nature"]),
+        )
 
     def split_nature_detaillee(self) -> None:
         """Simplify nature and convert some values to nature_detaillee"""
@@ -248,6 +312,10 @@ class BDTopoFilter(BDTopoData):
             self.data.loc[self.data[col].isin(values), self.schema.nature_detaillee] = (
                 self.data[col]
             )
+        self.logger.info(
+            "split_nature_detaillee: %d arcs with a detailed nature",
+            int(self.data[self.schema.nature_detaillee].notna().sum()),
+        )
 
     def normalize_velo(self) -> None:
         """Normalize velo columns"""
@@ -272,6 +340,7 @@ class BDTopoFilter(BDTopoData):
         ]
 
         mask_nat_det = self.schema_mask("nature_rest_velo")
+        counts = {}
 
         # set sens_amenagement to None if amenagement is None
         for amgt, dir in pairs:
@@ -286,25 +355,28 @@ class BDTopoFilter(BDTopoData):
             ["Sens direct", "Sens inverse"]
         )
         two_way = ~one_way.fillna(False).astype(bool)
-        res.loc[
+        mask = (
             two_way
             & res["sens_amenagement_cyclable_gauche"].isin(
                 ["Sens direct", "Double sens"]
             )
-            & (res["sens_amenagement_cyclable_droit"] == "Sens direct"),
-            "sens_amenagement_cyclable_gauche",
-        ] = "Sens inverse"
+            & (res["sens_amenagement_cyclable_droit"] == "Sens direct")
+        )
+        counts["left lanes set against the geometry"] = int(mask.fillna(False).sum())
+        res.loc[mask, "sens_amenagement_cyclable_gauche"] = "Sens inverse"
 
-        res.loc[
+        mask = (
             two_way
             & (res["sens_amenagement_cyclable_gauche"] == "Sens inverse")
             & res["sens_amenagement_cyclable_droit"].isin(
                 ["Sens inverse", "Double sens"]
-            ),
-            "sens_amenagement_cyclable_droit",
-        ] = "Sens direct"
+            )
+        )
+        counts["right lanes set along the geometry"] = int(mask.fillna(False).sum())
+        res.loc[mask, "sens_amenagement_cyclable_droit"] = "Sens direct"
 
         # set amenagement and sens to nature detaille cyclable
+        counts["lanes from the detailed nature"] = int(mask_nat_det.sum())
         res.loc[mask_nat_det, "amenagement_cyclable_droit"] = res[
             self.schema.nature_detaillee
         ]
@@ -322,8 +394,12 @@ class BDTopoFilter(BDTopoData):
         mask = ~res["sens_amenagement_cyclable_droit"]
         mask &= res["sens_amenagement_cyclable_gauche"]
         mask = mask.fillna(False).astype(bool) & two_way
+        counts["sides swapped"] = int(mask.sum())
         res.loc[mask, "sens_amenagement_cyclable_droit"] = True
         res.loc[mask, "sens_amenagement_cyclable_gauche"] = False
+        self.logger.info(
+            "normalize_velo: %s", ", ".join(f"{v} {k}" for k, v in counts.items())
+        )
 
         # sens columns stay booleans relative to the geometry (True along it, False
         # against it, Na both ways), as in BDTopo
@@ -431,8 +507,26 @@ class BDTopoFilter(BDTopoData):
         self.restricted_vl = self._restrict_components(res).isna()
 
         zero_speed = self.data[self.schema.vitesse_vl].eq(0).fillna(False)
-        res.loc[res.eq(True).fillna(False) & zero_speed] = pd.NA
+        zero_speed &= res.eq(True).fillna(False)
+        res.loc[zero_speed] = pd.NA
+        restricted = res.isna().sum()
         self.data[col] = self._restrict_components(res)
+        self.logger.info(
+            "set_vl_acces: %d open streets restricted for a car speed of 0, %d "
+            "outside the largest component of the open streets; %s",
+            int(zero_speed.sum()),
+            int(self.data[col].isna().sum() - restricted),
+            self._access_counts(col),
+        )
+
+    def _access_counts(self, col: str) -> str:
+        """The open, closed and restricted arcs of an access column, for logs"""
+        values = self.data[col]
+        return (
+            f"{col}: {int(values.eq(True).sum())} open, "
+            f"{int(values.eq(False).sum())} closed, "
+            f"{int(values.isna().sum())} restricted"
+        )
 
     def _restrict_components(self, access: pd.Series) -> pd.Series:
         """Restrict the access of the open streets outside the largest connected
@@ -454,7 +548,13 @@ class BDTopoFilter(BDTopoData):
 
         self.data[col] = self.data[self.schema.acces_vl]
         mask = self.data[reserv_col].notna()
+        opened = int((mask & self.data[col].ne(True).fillna(True)).sum())
         self.data.loc[mask, col] = True
+        self.logger.info(
+            "set_transit_acces: %d streets reserved to buses opened; %s",
+            opened,
+            self._access_counts(col),
+        )
 
     def fix_speed(self, min_speed=10):
         """Fix vitesse_moyenne_vl column to be consistent with acces_vehicule_leger:
@@ -468,6 +568,7 @@ class BDTopoFilter(BDTopoData):
         # and streets reserved to buses keep a speed for transit
         mask = self.data[self.schema.acces_vl].ne(False).fillna(True)
         mask |= self.data[self.schema.reserve_bus].notna()
+        to_na = int((~mask & self.data[col].notna()).sum())
         self.data.loc[~mask, col] = pd.NA
 
         # BDTopo gives a speed of 0 to restricted and bus only streets
@@ -475,7 +576,16 @@ class BDTopoFilter(BDTopoData):
         self.data.loc[zero, col] = self.raw_speed(self.data.loc[zero])
 
         # if accessible, set minimum speed
-        self.data.loc[mask & (self.data[col] < min_speed), col] = min_speed
+        slow = mask & (self.data[col] < min_speed).fillna(False)
+        self.data.loc[slow, col] = min_speed
+        self.logger.info(
+            "fix_speed: %d speeds set to NA without car or bus access, %d speeds of "
+            "0 set to the raw speed of the BDTopo rules, %d speeds raised to %s km/h",
+            to_na,
+            int(zero.sum()),
+            int(slow.sum()),
+            min_speed,
+        )
 
     @staticmethod
     def raw_speed(df: pd.DataFrame) -> np.ndarray:
@@ -521,6 +631,7 @@ class BDTopoFilter(BDTopoData):
         # if non accessible, set to NA. Restricted access (NA) counts as
         # accessible, as in fix_speed
         mask = self.data[self.schema.acces_vl].eq(False).fillna(False)
+        to_na = int((mask & self.data[col].notna()).sum())
         self.data.loc[mask, col] = pd.NA
 
         # if accessible, set minimum to 1
@@ -530,11 +641,17 @@ class BDTopoFilter(BDTopoData):
         # fix largeur_chaussee
         width_col = "largeur_de_chaussee"
         min_width = self.schema.largeur_chaussee_mini
-        self.data.loc[
-            (self.data[col].notna())
-            & (self.data[width_col] < self.data[col] * min_width),
-            width_col,
-        ] = self.data[col] * min_width
+        narrow = self.data[col].notna()
+        narrow &= (self.data[width_col] < self.data[col] * min_width).fillna(False)
+        self.data.loc[narrow, width_col] = self.data[col] * min_width
+        self.logger.info(
+            "fix_lanes: %d lane numbers set to NA without car access, %d set to 1, "
+            "%d widths raised to %s m a lane",
+            to_na,
+            int(((~mask) & width_mask).sum()),
+            int(narrow.sum()),
+            min_width,
+        )
 
     def set_walk_acces(
         self,
@@ -564,6 +681,8 @@ class BDTopoFilter(BDTopoData):
         mask |= self.data[self.schema.nature_detaillee] == "Piste cyclable"
         mask |= self.schema_mask("no_access_pieton")
         mask |= speed > self.schema.walk_max_speed
+        mask = mask.fillna(False)
+        counts = {"closed by nature or speed": int(mask.sum())}
         res.loc[mask, col] = False
 
         # copy access restrictions from vl_access, without the streets restricted
@@ -571,19 +690,27 @@ class BDTopoFilter(BDTopoData):
         mask = getattr(self, "restricted_vl", None)
         if mask is None:
             mask = self.data[self.schema.acces_vl].isna()
+        counts["restricted as cars"] = int(mask.sum())
         res.loc[mask, col] = pd.NA
 
         # spatial selection on restricted and no_access
         mask_sentier = self.data["nature"] == "Sentier"
         if restricted is not None:
             mask = self.within_zones(res, restricted) & mask_sentier
+            counts["sentiers restricted in a zone"] = int(mask.sum())
             res.loc[mask, col] = pd.NA
 
         if no_access is not None:
             mask = self.within_zones(res, no_access) & mask_sentier
+            counts["sentiers closed in a zone"] = int(mask.sum())
             res.loc[mask, col] = False
 
         self.data[col] = res[col]
+        self.logger.info(
+            "set_walk_acces: %s; %s",
+            ", ".join(f"{v} {k}" for k, v in counts.items()),
+            self._access_counts(col),
+        )
 
     @staticmethod
     def within_zones(df: gpd.GeoDataFrame, zones: gpd.GeoSeries) -> pd.Series:
@@ -605,11 +732,21 @@ class BDTopoFilter(BDTopoData):
         self.data[col] = self.data[self.schema.acces_pieton]
 
         # no bike access (stairs)
-        self.data.loc[self.schema_mask("no_access_velo").fillna(False), col] = False
+        stairs = self.schema_mask("no_access_velo").fillna(False)
+        stairs &= self.data[col].ne(False).fillna(True)
+        self.data.loc[stairs, col] = False
 
         # set acces True to bike lanes
         mask = self.data[self.schema.amgt_velo].notna().any(axis=1)
+        opened = int((mask & self.data[col].ne(True).fillna(True)).sum())
         self.data.loc[mask, col] = True
+        self.logger.info(
+            "set_bike_acces: walk access, %d stairs closed, %d streets with a bike "
+            "lane opened; %s",
+            int(stairs.sum()),
+            opened,
+            self._access_counts(col),
+        )
 
     def unique_dir_for_no_acces(self):
         """If no access, then direction is set to bidirectional"""
@@ -621,9 +758,16 @@ class BDTopoFilter(BDTopoData):
             (self.schema.acces_pieton, self.schema.dir_pieton),
         ]
 
+        counts = {}
         for acces, dir in pairs:
-            mask = self.data[acces].eq(False)
+            mask = self.data[acces].eq(False).fillna(False)
+            counts[dir] = int((mask & self.data[dir].notna()).sum())
             self.data.loc[mask, dir] = pd.NA
+        self.logger.info(
+            "unique_dir_for_no_acces: one way directions set to both ways without "
+            "access, %s",
+            ", ".join(f"{k} {v}" for k, v in counts.items()),
+        )
 
     # ----------------------------------------------------------------------------------
     # graph based functions
@@ -632,6 +776,7 @@ class BDTopoFilter(BDTopoData):
         """Filter components by minimum number of nodes, 0 to keep only the largest
         component"""
         if comp_size is not None:
+            before = len(self.data)
             graph = self.graph()
             self.data = pg.filter_components(
                 self.data,
@@ -640,6 +785,13 @@ class BDTopoFilter(BDTopoData):
                 graph=graph,
                 # 0 keeps the largest component only
                 min_size=comp_size or None,
+            )
+            self._log_dropped(
+                "filter_components",
+                before,
+                " outside the largest component"
+                if not comp_size
+                else f" in components of less than {comp_size} nodes",
             )
 
     def drop_unnamed_loops(self, no_car: pd.Series | None = None):
@@ -666,7 +818,9 @@ class BDTopoFilter(BDTopoData):
 
         mask = loop & self.is_unnamed().to_numpy(dtype=bool, na_value=False)
         mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached
+        before = len(self.data)
         self.data = self.data.loc[~mask]
+        self._log_dropped("drop_unnamed_loops", before, " (unnamed loops)")
 
     def drop_unnamed_deadends(self, threshold: float | None):
         """Drop dead-end branches of unnamed rural arcs (Chemin, Sentier, Route
@@ -707,6 +861,7 @@ class BDTopoFilter(BDTopoData):
         second = np.where(degree >= 2, arcs[np.minimum(start + 1, len(arcs) - 1)], -1)
 
         to_drop = []
+        branches = 0
         for tip in np.flatnonzero(degree == 1):
             arc, node = first[tip], tip
             branch, total = [], 0.0
@@ -724,10 +879,16 @@ class BDTopoFilter(BDTopoData):
                     break
             if branch and total <= threshold:
                 to_drop.extend(branch)
+                branches += 1
 
         keep = np.ones(n_arcs, dtype=bool)
         keep[to_drop] = False
         self.data = self.data.loc[keep]
+        self._log_dropped(
+            "drop_unnamed_deadends",
+            n_arcs,
+            f" in {branches} unnamed rural dead ends of at most {threshold} m",
+        )
 
     # ----------------------------------------------------------------------------------
     # merge linear arcs (no crossing, similar attributes, same direction)

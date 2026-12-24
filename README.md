@@ -4,8 +4,8 @@ Turn the roads of the French [BD TOPO®](https://geoservices.ign.fr/bdtopo) (IGN
 
 The work is done in two steps:
 
-1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`source` and `target` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle. It saves the result, and the zones with restricted or no access, to a cache folder.
-2. `BDTopoFilter` reads that cache and produces the network: it drops small components and unusable arcs, sets access and direction for each mode, and merges continuous arcs with the same attributes.
+1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`source` and `target` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle.
+2. `BDTopoFilter` takes the parser and produces the network: it drops small components and unusable arcs, sets access and direction for each mode, and merges continuous arcs with the same attributes.
 
 ## Installation
 
@@ -22,14 +22,42 @@ from urbanstreets import BDTopoFilter, BDTopoParser, BDTopoRouteSchema
 
 schema = BDTopoRouteSchema()
 
-# 1. parse a BD TOPO geopackage into a cache folder (created if needed)
+# 1. parse a BD TOPO geopackage
 parser = BDTopoParser("BDT_3-5_GPKG_LAMB93_R93.gpkg", schema)
-parser.to_parquet("cache")
 
-# 2. filter the cached data into a street network
-streets = BDTopoFilter("cache", schema)
+# 2. filter the parsed data into a street network
+streets = BDTopoFilter(parser, schema)
 streets.to_parquet("streets.parquet")
 ```
+
+The parser can also save its result, and the zones with restricted or no access, to a cache folder (created if needed), and the filter read it: to look at the parsed data, or to filter again without the geopackage (about 150 MB of cache for the 10 GB geopackage of R93). The network is the same.
+
+```python
+parser.to_parquet("cache")
+streets = BDTopoFilter("cache", schema)
+```
+
+### Filtering report
+
+Each step of the parser and the filter logs the arcs it reads or drops and the values it changes, with the standard `logging` module, to the `urbanstreets` logger (`urbanstreets.parser`, `urbanstreets.filter`), at the INFO level; nothing is shown by default. `report` writes them to a text file:
+
+```python
+import urbanstreets as us
+
+with us.report("report.log"):
+    parser = BDTopoParser("BDT_3-5_GPKG_LAMB93_R93.gpkg", schema)
+    streets = BDTopoFilter(parser, schema)
+```
+
+`report(path, level=logging.INFO, mode="w")`: `level=logging.DEBUG` adds the details by column, `mode="a"` appends to the file. On R93, the report gives for example:
+
+```text
+urbanstreets.parser read: 1098102 arcs of the 1587511 of the layer troncon_de_route (in service, without DFCI tracks, without the non urban paths without address name)
+urbanstreets.filter drop_unnamed_deadends: 101578 arcs dropped in 83367 unnamed rural dead ends of at most 1000 m, 984422 left
+urbanstreets.filter merge_arcs: 984422 arcs merged into 740148
+```
+
+In a notebook, `logging.basicConfig(level=logging.INFO)` shows them instead.
 
 `streets.data` is a GeoDataFrame with one row per arc. Column names are given by the schema, and stored in the GeoDataFrame `attrs`. Column names are those of BD TOPO when they are readable enough, without accents.
 
@@ -134,7 +162,7 @@ Each sub-arc gets the values of the rules that cover it, its part of the geometr
 - `rural`: keep the non urban chemins, sentiers and escaliers without an address name;
 - `metadata`: add dates, sources and acquisition columns.
 
-`BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True)`:
+`BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True)`, with `path` a `BDTopoParser` or its cache folder:
 
 - `components`: minimum number of nodes of a connected component to keep, `0` to keep only the largest one, `None` for no filter;
 - `length`: unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than this length are dropped, `None` for no filter;
