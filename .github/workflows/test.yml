@@ -71,6 +71,9 @@ jobs:
           - os: windows-latest
             environment: default
     runs-on: ${{ matrix.os }}
+    # macOS runners are often unavailable: the macOS job does not block, run the
+    # tests on a Mac before merging when it stays pending or fails
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
 
     steps:
       - uses: actions/checkout@v5
