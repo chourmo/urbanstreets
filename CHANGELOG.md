@@ -20,6 +20,12 @@ from a BD TOPO geopackage are marked **output**.
   adds a `NullHandler`: nothing is shown by default.
   `urbanstreets.report(path)` writes them to a text file within a `with` block.
   The network is the same, checked on the network of a region.
+- `BDTopoParser(metadata=True)` works on a BD TOPO geopackage: the fields with a
+  date only (`date_d_apparition`, `date_de_confirmation`,
+  `date_de_mise_en_service`) are read as dates, not text, and raised an
+  `AttributeError`. All the date columns are pyarrow timestamps in microseconds,
+  in memory and in the cache (some were in milliseconds in the cache). The
+  test geopackage now has date fields, as BD TOPO.
 
 ## 0.5.3 (2026-12-24)
 

@@ -45,6 +45,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
+import pyarrow as pa
 import pytest
 import shapely
 
@@ -348,9 +349,13 @@ def add_metadata(df: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     df["date_modification"] = pd.to_datetime(
         np.where(first, None, "2025-12-23 21:43:08.476")
     )
-    df["date_d_apparition"] = pd.to_datetime(np.where(first, "2010-01-01", None)).date
-    df["date_de_confirmation"] = None
-    df["date_de_mise_en_service"] = None
+    # date only: a DATE field of the geopackage, written from date32 by pyarrow
+    date = pd.ArrowDtype(pa.date32())
+    df["date_d_apparition"] = pd.Series(
+        pd.to_datetime(np.where(first, "2010-01-01", None)).date, dtype=date
+    )
+    df["date_de_confirmation"] = pd.Series([None] * n, dtype=date)
+    df["date_de_mise_en_service"] = pd.Series([None] * n, dtype=date)
     df["sources"] = None
     df["methode_d_acquisition_planimetrique"] = "Photogrammétrie"
     df["precision_planimetrique"] = 2.5
@@ -402,7 +407,8 @@ def write_gpkg(path: Path) -> None:
         ),
     }
     for layer, gdf in layers.items():
-        gdf.to_file(path, layer=layer, driver="GPKG", engine="pyogrio")
+        # pyarrow writes the date32 columns as DATE fields, as in BD TOPO
+        gdf.to_file(path, layer=layer, driver="GPKG", engine="pyogrio", use_arrow=True)
 
 
 def arc(df: pd.DataFrame, key: str) -> pd.Series:
