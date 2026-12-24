@@ -44,36 +44,56 @@ RAW_SPEED_ROAD = {1: (80, 50), 2: (80, 50), 3: (75, 50), 4: (70, 45), 5: (55, 40
 
 
 class BDTopoFilter(BDTopoData):
-    """
-    Filter and simplify the streets parsed by BDTopoParser, from the parser itself or
-    from the parquet cache written by its to_parquet method.
+    """Filter the parsed roads into a street network, the second step.
 
-    Filters, on the graph of streets :
-        - drop unnamed loops that cars cannot use or that are not attached to another
-          arc
-        - keep only large enough connected components
-        - drop short unnamed rural dead ends (Chemin, Sentier, Route empierrée)
+    Small components and unusable arcs are dropped, access and direction are set
+    for each mode, and continuous arcs with the same attributes are merged, with
+    linear positions for the values that change along a merged arc.
 
-    Transformations :
-        - convert non accessible for vl route_empierrée and chemin to sentier
-        - move some nature and restriction values to a nature_detaillee column
-        - modify acces_vehicule_leger, acces_pieton to nullable boolean :
-            - True if access, False if no access, Na restricted access
-        - restrict car access where BDTopo gives a car speed of 0 (barrier, private
-          road...), and give the raw speed of the BDTopo rules to restricted streets
-        - add acces_velo and acces_transit with same semantics as other acces
-        - restrict walk access on sentiers within restricted and no-access zones
-        - close walk access on bretelles and ferries, and bike access on stairs
-          without a bike lane
-        - add boolean direction columns for cars, bus, bikes and walk :
-            - True or False for one way along or against the geometry, Na if
-              bidirectional
-        - rename columns and values
-        - merge continuous arcs with the same attributes, with linear positions
-          for the values that change along a merged arc
+    Parameters
+    ----------
+    path : BDTopoParser, str or pathlib.Path
+        The parser, or the folder where BDTopoParser.to_parquet saved its cache:
+        the cache is only needed to filter without reading the geopackage again.
+        The parser is not modified.
+    schema : BDTopoRouteSchema
+        Names and values of the columns.
+    components : int or None, default 0
+        Minimum number of nodes of a connected component to keep, 0 to keep the
+        largest one only, None for no filter.
+    length : int or None, default 1000
+        Unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than
+        this length, in meters, are dropped; None for no filter.
+    merge_arcs : bool, default True
+        Merge continuous arcs with the same attributes.
 
-    Each step logs the arcs it drops and the values it changes to the
-    urbanstreets.filter logger, at the INFO level (see urbanstreets.report).
+    Attributes
+    ----------
+    data : geopandas.GeoDataFrame
+        The network, one row per arc, with the column names and direction
+        values in its attrs.
+    provenance : dict
+        Source, and the parameters of the parser and of the filter.
+
+    Raises
+    ------
+    TypeError
+        If path is not a BDTopoParser, a str or a Path.
+    FileNotFoundError
+        If the folder has no parser cache.
+    ValueError
+        If the cache was written before urbanstreets 0.4.
+
+    See Also
+    --------
+    BDTopoParser : the first step.
+    Streets : uses the network.
+
+    Notes
+    -----
+    The steps are described in :doc:`/steps`. Each step logs the arcs it drops
+    and the values it changes to the ``urbanstreets.filter`` logger, at the INFO
+    level, see report.
     """
 
     logger = logging.getLogger(__name__)
@@ -86,20 +106,6 @@ class BDTopoFilter(BDTopoData):
         length: int | None = 1000,
         merge_arcs: bool = True,
     ):
-        """Init from a BDTopoParser, or its cache folder, and a schema object
-
-        Arguments :
-            - path : a BDTopoParser, or the folder where BDTopoParser.to_parquet
-              saved its files; the cache is only needed to filter without reading
-              the geopackage again. The parser is not modified.
-            - schema : a BDTopoRouteSchema object
-            - components : minimum number of nodes in a connected component to keep,
-              0 to keep only the largest component, None for no filter
-            - length : unnamed rural dead ends shorter than length are dropped,
-              None for no filter
-            - merge_arcs : merge continuous arcs with the same attributes
-        """
-
         start = time.perf_counter()
         self.parser = None
         self.cache_path = None
@@ -256,9 +262,21 @@ class BDTopoFilter(BDTopoData):
         compression: str = "zstd",
         row_group_size: int = ROW_GROUP_SIZE,
     ) -> None:
-        """Save the data to a parquet file, creating its folder if needed: rows
-        sorted by the Hilbert distance of their geometry, with a covering bbox,
-        in row groups of row_group_size rows, for fast reads of an area"""
+        """Save the network to a GeoParquet file.
+
+        Rows are sorted by the Hilbert distance of their geometry, with a
+        covering bbox, for fast reads of an area; the columns are documented in
+        the file. The folder is created if needed.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            The file.
+        compression : str, default "zstd"
+            Parquet compression.
+        row_group_size : int, default 50000
+            Rows in each row group.
+        """
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         to_geoparquet_safe(
             self.data,

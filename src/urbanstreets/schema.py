@@ -12,7 +12,14 @@ BIKE_LANES = {
 
 @dataclass(frozen=True)
 class BDTopoRouteSchema:
-    """Schema for BDTopo route data"""
+    """Names and values of the BD TOPO roads and of the network.
+
+    The default schema reads BD TOPO 3.x. Its fields give the layers, the BD
+    TOPO columns read, their renamings and value mappings, the names of the
+    network columns and the direction values. Change a field by creating a
+    schema with it, such as ``BDTopoRouteSchema(route_layer="troncon")``; the
+    changed fields are written in the provenance of the network.
+    """
 
     # layers
     route_layer: str = "troncon_de_route"

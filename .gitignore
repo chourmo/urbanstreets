@@ -8,3 +8,7 @@ __pycache__/
 .ruff_cache/
 __marimo__/
 .DS_Store
+
+# documentation build
+docs/_build/
+docs/_generated/

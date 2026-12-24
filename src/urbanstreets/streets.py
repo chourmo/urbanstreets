@@ -103,20 +103,41 @@ class Streets:
     """Street network written by BDTopoFilter, one row per arc.
 
     The column names and the direction values are read from the attrs of the
-    GeoDataFrame, written by BDTopoFilter. Modes are "vl" (cars), "velo"
-    (bikes), "tc" (transit) and "walk".
+    GeoDataFrame, written by BDTopoFilter. Modes are ``"vl"`` (cars),
+    ``"velo"`` (bikes), ``"vae"`` (electric bikes, on the streets of bikes),
+    ``"tc"`` (transit) and ``"walk"``.
 
-    Attributes :
-        - data : the GeoDataFrame of arcs
-        - source, target : node id columns
-        - acces_vl, acces_velo, acces_transit, acces_pieton : access columns,
-          True if open, False if closed, Na if restricted
-        - dir_vl, dir_velo, dir_transit, dir_pieton : direction columns, forward
-          (along the geometry), backward or bidi (both ways)
-        - vitesse_vl, urbain : car speed and urban columns
-        - forward, backward, bidi : direction values
-        - cyclable : bike lane column
-        - length : length column (longueur), added from the geometry if missing
+    Parameters
+    ----------
+    df : geopandas.GeoDataFrame
+        Arcs written by BDTopoFilter, with their attrs. It is copied.
+
+    Attributes
+    ----------
+    data : geopandas.GeoDataFrame
+        The arcs.
+    source, target : str
+        Node id columns.
+    acces_vl, acces_velo, acces_transit, acces_pieton : str
+        Access columns: True if open, False if closed, NA if restricted.
+    dir_vl, dir_velo, dir_transit, dir_pieton : str
+        Direction columns: forward (along the geometry), backward (against it)
+        or bidi (both ways).
+    vitesse_vl, urbain : str
+        Car speed and urban columns.
+    forward, backward, bidi
+        Direction values.
+    length : str
+        Length column (``longueur``), added from the geometry if missing.
+
+    See Also
+    --------
+    BDTopoFilter : builds the network.
+
+    Examples
+    --------
+    >>> streets = Streets.from_parquet("streets.parquet")  # doctest: +SKIP
+    >>> graph = streets.graph_for_mode("velo")  # doctest: +SKIP
     """
 
     source = _Column()
@@ -133,7 +154,6 @@ class Streets:
     urbain = _Column()
 
     def __init__(self, df: gpd.GeoDataFrame):
-        """Init from a GeoDataFrame written by BDTopoFilter, with its attrs"""
         self.data = df.copy()
         self.parse_attrs(df.attrs)
 
@@ -142,7 +162,18 @@ class Streets:
         self.cache_lengths()
 
     def parse_attrs(self, attrs: dict) -> None:
-        """Set the column names and direction values from attrs"""
+        """Set the column names and the direction values from attrs.
+
+        Parameters
+        ----------
+        attrs : dict
+            Attrs of a GeoDataFrame written by BDTopoFilter.
+
+        Raises
+        ------
+        ValueError
+            If attrs miss a column name or a direction value.
+        """
         missing = [k for k in COLUMN_ATTRS + VALUE_ATTRS if k not in (attrs or {})]
         if missing:
             raise ValueError(
@@ -161,8 +192,20 @@ class Streets:
         path: str | Path,
         bbox: tuple[float, float, float, float] | None = None,
     ) -> "Streets":
-        """Read a parquet file written by BDTopoFilter, only the arcs that
-        intersect bbox (xmin, ymin, xmax, ymax) if given"""
+        """Read a file written by BDTopoFilter or Streets.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            The GeoParquet file.
+        bbox : tuple of float, optional
+            ``(xmin, ymin, xmax, ymax)`` in the CRS of the file: only the arcs
+            that intersect it are read, with the row groups that cover it.
+
+        Returns
+        -------
+        Streets
+        """
         return cls(from_geoparquet_safe(path, bbox=bbox))
 
     def to_parquet(
@@ -171,8 +214,21 @@ class Streets:
         compression: str = "zstd",
         row_group_size: int = ROW_GROUP_SIZE,
     ) -> None:
-        """Save to a parquet file with the attrs, creating its folder if needed,
-        sorted and with a covering bbox as BDTopoFilter.to_parquet"""
+        """Save to a GeoParquet file with the attrs, as BDTopoFilter.to_parquet.
+
+        Rows are sorted by the Hilbert distance of their geometry, with a
+        covering bbox, for fast reads of an area. The folder is created if
+        needed.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            The file.
+        compression : str, default "zstd"
+            Parquet compression.
+        row_group_size : int, default 50000
+            Rows in each row group.
+        """
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.data.attrs = dict(self.attrs)
         to_geoparquet_safe(
@@ -186,7 +242,7 @@ class Streets:
         )
 
     def cache_lengths(self) -> None:
-        """Cache lengths in a column, if not already present"""
+        """Add the length column from the geometry, if missing."""
         column = self.attrs.get("length", "longueur")
         if column not in self.data.columns:
             self.data[column] = self.geometry.length
@@ -194,18 +250,17 @@ class Streets:
 
     @property
     def geometry(self) -> gpd.GeoSeries:
-        """Geometry Series from self data"""
+        """The geometry column."""
         return self.data[self.geometry_name]
 
     @property
     def geometry_name(self) -> str:
-        """Name of the geometry column"""
+        """Name of the geometry column."""
         return self.data.geometry.name
 
     @property
     def cyclable(self) -> str:
-        """Name of the bike lane column, read from attrs at init: data.attrs is
-        lost by some operations such as merge"""
+        """Name of the bike lane column, read from the attrs."""
         return self.amenagement_cyclable
 
     # ----------------------------------------------------------------------------------
@@ -213,18 +268,54 @@ class Streets:
 
     @staticmethod
     def validate_mode(mode: str) -> bool:
-        """Check if the mode is valid"""
+        """Check that a mode is supported.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+
+        Returns
+        -------
+        bool
+            True.
+
+        Raises
+        ------
+        ValueError
+            If the mode is not supported.
+        """
         if mode not in MODES:
             raise ValueError(f"mode {mode} not supported, use one of {list(MODES)}")
         return True
 
     def modal_direction(self, mode: str) -> str:
-        """Return the name of the direction column of the mode"""
+        """Name of the direction column of a mode.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+
+        Returns
+        -------
+        str
+        """
         self.validate_mode(mode)
         return getattr(self, MODES[mode][1])
 
     def modal_access(self, mode: str) -> str:
-        """Return the name of the access column of the mode"""
+        """Name of the access column of a mode.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+
+        Returns
+        -------
+        str
+        """
         self.validate_mode(mode)
         return getattr(self, MODES[mode][0])
 
@@ -247,18 +338,56 @@ class Streets:
     def is_forward(
         self, mode: str, mask: pd.Series | pd.Index | None = None
     ) -> pd.Series:
-        """Boolean Series, True if the mode can go along the geometry"""
+        """True for the streets the mode can use along the geometry.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        mask : pandas.Series or pandas.Index, optional
+            Rows to return, all if None.
+
+        Returns
+        -------
+        pandas.Series
+            Booleans, one way along the geometry or both ways.
+        """
         return self._direction_mask(mode, self.forward, mask)
 
     def is_backward(
         self, mode: str, mask: pd.Series | pd.Index | None = None
     ) -> pd.Series:
-        """Boolean Series, True if the mode can go against the geometry"""
+        """True for the streets the mode can use against the geometry.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        mask : pandas.Series or pandas.Index, optional
+            Rows to return, all if None.
+
+        Returns
+        -------
+        pandas.Series
+            Booleans, one way against the geometry or both ways.
+        """
         return self._direction_mask(mode, self.backward, mask)
 
     def is_full_acces(self, mode: str, mask: pd.Series | None = None) -> pd.Series:
-        """Boolean Series, True if the street is open to the mode, even restricted
-        (Na access)"""
+        """True for the streets open to the mode, even with a restricted access.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        mask : pandas.Series, optional
+            Rows to return, all if None.
+
+        Returns
+        -------
+        pandas.Series
+            Booleans: access True or NA.
+        """
         acces = self.data[self.modal_access(mode)]
         acces_mask = (acces.eq(True) | acces.isna()).fillna(False).astype(bool)
         if mask is None:
@@ -266,8 +395,20 @@ class Streets:
         return acces_mask[mask]
 
     def is_public_acces(self, mode: str, mask: pd.Series | None = None) -> pd.Series:
-        """Boolean Series, True if the street is open to the mode, without
-        restriction"""
+        """True for the streets open to the mode without restriction.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        mask : pandas.Series, optional
+            Rows to return, all if None.
+
+        Returns
+        -------
+        pandas.Series
+            Booleans: access True.
+        """
         acces = self.data[self.modal_access(mode)]
         acces_mask = acces.eq(True).fillna(False).astype(bool)
         if mask is None:
@@ -280,17 +421,23 @@ class Streets:
         restricted: bool = False,
         travel_time: bool = False,
     ) -> gpd.GeoDataFrame:
-        """GeoDataFrame of the streets open to the mode.
+        """The streets open to a mode.
 
-        Arguments :
-            - mode : one of "vl", "velo", "tc", "walk"
-            - restricted : keep the streets with a restricted access (Na) too
-            - travel_time : add travel_time and reverse_travel_time columns, in
-              seconds, along and against the geometry
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        restricted : bool, default False
+            Keep the streets with a restricted access (NA) too.
+        travel_time : bool, default False
+            Add ``travel_time`` and ``reverse_travel_time`` columns, in seconds,
+            along and against the geometry.
 
-        Returns :
-            - a GeoDataFrame with source, target, direction and geometry columns,
-              and attrs with the names of these columns and the direction values
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            Source, target, direction and geometry columns, with attrs naming
+            these columns and giving the direction values.
         """
         dir_col = self.modal_direction(mode)
 
@@ -324,15 +471,20 @@ class Streets:
     # graph based functions
 
     def graph_for_mode(self, mode: str, restricted: bool = False) -> pg.GeoPandasGraph:
-        """Directed graph of the streets open to the mode, weighted by travel time
-        in seconds, along and against the geometry.
+        """Directed graph of the streets open to a mode, weighted by travel time.
 
-        Arguments :
-            - mode : one of "vl", "velo", "tc", "walk"
-            - restricted : keep the streets with a restricted access (Na) too
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        restricted : bool, default False
+            Keep the streets with a restricted access (NA) too.
 
-        Returns :
-            - a pandasgraph GeoPandasGraph: points can be snapped to its nodes
+        Returns
+        -------
+        pandasgraph.GeoPandasGraph
+            Arcs weighted by the travel time in seconds, along and against the
+            geometry; points can be snapped to its nodes.
         """
         df = self.df_for_mode(mode, restricted=restricted, travel_time=True)
         return pg.GeoPandasGraph.from_lines(
@@ -346,7 +498,17 @@ class Streets:
         )
 
     def undirected_graph(self, mask: pd.Series | None = None) -> pg.PandasGraph:
-        """Undirected PandasGraph weighted by length, on an optional subset"""
+        """Undirected graph weighted by length.
+
+        Parameters
+        ----------
+        mask : pandas.Series, optional
+            Streets to use, all if None.
+
+        Returns
+        -------
+        pandasgraph.PandasGraph
+        """
         if self.length is None:
             self.cache_lengths()
         _df = self.data if mask is None else self.data.loc[mask]
@@ -356,8 +518,18 @@ class Streets:
         )
 
     def undirected_degrees(self, suffix: str = "_degrees") -> pd.DataFrame:
-        """DataFrame with the index of the data, and the degrees of the source and
-        target nodes in two columns"""
+        """Degrees of the source and target nodes of each street.
+
+        Parameters
+        ----------
+        suffix : str, default "_degrees"
+            Suffix of the two columns, after the source and target names.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Two columns, with the index of the data.
+        """
         return pg.undirected_degrees(self.data, self.source, self.target, suffix=suffix)
 
     # ----------------------------------------------------------------------------------
@@ -372,13 +544,12 @@ class Streets:
         return df
 
     def drop_self_loops(self) -> None:
-        """Drop loops where source = target"""
+        """Drop the loops, streets whose source is their target."""
         df = self.data
         self.data = df.loc[df[self.source] != df[self.target]]
 
     def drop_deadend_loops(self) -> None:
-        """Drop parallel arcs (same or reversed source and target) with an end node
-        of degree 2"""
+        """Drop parallel streets (same or reversed ends) with an end of degree 2."""
 
         df = self._ordered_topology("_min", "_max")
         dup_mask = df[["_min", "_max"]].duplicated(keep=False)
@@ -391,14 +562,26 @@ class Streets:
         self.data = self.data.loc[~(dup_mask & deg_mask)]
 
     def components(self) -> pd.Series:
-        """Connected component id of each arc"""
+        """Connected component of each street.
+
+        Returns
+        -------
+        pandas.Series
+            Component id, with the index of the data.
+        """
         return pg.components(
             self.data, self.source, self.target, graph=self.undirected_graph()
         )
 
     def filter_components(self, threshold: int = 0) -> None:
-        """Keep the connected components with at least threshold nodes, the largest
-        one only if threshold is 0"""
+        """Keep the large connected components.
+
+        Parameters
+        ----------
+        threshold : int, default 0
+            Minimum number of nodes of a component, 0 to keep the largest one
+            only.
+        """
         self.data = pg.filter_components(
             self.data,
             self.source,
@@ -437,21 +620,35 @@ class Streets:
     def strokes(
         self, angle_threshold: float = 0.0, mask: pd.Series | None = None
     ) -> pd.Series:
-        """Stroke id of each arc, as in COINS (Tripathy et al., 2021): arcs that
-        continue each other at the nodes share the same id. Arcs are not merged.
-        Strokes are geographic: they use all the arcs, whatever their modes.
+        """Stroke of each street, as in COINS (Tripathy et al., 2021).
 
-        At each node, the angle between two arcs is measured between their end
-        segments, 180 for a straight continuation. Each arc end chooses the other
-        arc of the node with the largest angle; two arcs are linked if they choose
-        each other and their angle is larger than angle_threshold, in degrees.
+        Streets that continue each other at the nodes share the same stroke id;
+        they are not merged. Strokes are geographic: they use all the streets,
+        whatever their modes.
 
-        Arguments :
-            - angle_threshold : angle under which two arcs are never linked
-            - mask : arcs to use, such as an area, all arcs if None
+        At each node, the angle between two streets is measured between their
+        end segments, 180 for a straight continuation. Each street end chooses
+        the other street of the node with the largest angle; two streets are
+        linked if they choose each other and their angle is larger than
+        ``angle_threshold``.
 
-        Returns a Series of stroke ids, numbered from 0 in the order of the arcs,
-        with the index of the arcs used.
+        Parameters
+        ----------
+        angle_threshold : float, default 0.0
+            Angle in degrees under which two streets are never linked.
+        mask : pandas.Series, optional
+            Streets to use, such as an area, all if None.
+
+        Returns
+        -------
+        pandas.Series
+            Stroke ids, numbered from 0 in the order of the streets, with the
+            index of the streets used.
+
+        Raises
+        ------
+        ValueError
+            If a line is empty or has a single distinct vertex.
         """
         df = self.data if mask is None else self.data.loc[mask]
         n = len(df)
@@ -505,12 +702,27 @@ class Streets:
     def time_for_mode(
         self, mode: str, default_speed: float | None = None, reverse: bool = False
     ) -> pd.Series:
-        """Travel time in seconds of each street for the mode, along the geometry,
-        or against it if reverse.
+        """Travel time in seconds of each street for a mode.
 
-        default_speed, in km/h, replaces the default speed of the walk, bike and
-        transit times; it is ignored for cars, that use the car speed column. Car
-        and transit times are the same in both directions.
+        Car and transit times are the same in both directions.
+
+        Parameters
+        ----------
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        default_speed : float, optional
+            Speed in km/h replacing the default speed of the walk, bike and
+            transit times; ignored for cars, that use the car speed column.
+        reverse : bool, default False
+            Time against the geometry.
+
+        Returns
+        -------
+        pandas.Series
+
+        See Also
+        --------
+        car_time, transit_time, walk_time, bike_time
         """
         self.validate_mode(mode)
 
@@ -529,17 +741,44 @@ class Streets:
 
     @staticmethod
     def travel_time(length, speed_kmh):
-        """Travel time in seconds from a length in meters and a speed in km/h"""
+        """Travel time in seconds.
+
+        Parameters
+        ----------
+        length : float or array-like
+            Length in meters.
+        speed_kmh : float or array-like
+            Speed in km/h.
+
+        Returns
+        -------
+        float or array-like
+        """
         return length * 3.6 / speed_kmh
 
     def car_time(self) -> pd.Series:
-        """Travel time of a car, from the car speed and the length"""
+        """Travel time of a car in seconds, from the car speed and the length.
+
+        Returns
+        -------
+        pandas.Series
+        """
         if self.length is None:
             self.cache_lengths()
         return self.travel_time(self.data[self.length], self.data[self.vitesse_vl])
 
     def transit_time(self, default_speed: float = 20) -> pd.Series:
-        """Travel time of a bus, from the car speed or default_speed if missing"""
+        """Travel time of a bus in seconds, from the car speed.
+
+        Parameters
+        ----------
+        default_speed : float, default 20
+            Speed in km/h of the streets without car speed.
+
+        Returns
+        -------
+        pandas.Series
+        """
         if self.length is None:
             self.cache_lengths()
         speed = self.data[self.vitesse_vl].fillna(default_speed)
@@ -552,13 +791,28 @@ class Streets:
         reverse: bool = False,
         zone_size: int | None = 10,
     ) -> pd.Series:
-        """Travel time of a pedestrian, along the geometry or against it if reverse.
+        """Travel time of a pedestrian in seconds.
 
-        The speed is default_speed on the flat, changed by the slope as in the
-        hiking function of Tobler, 6 * exp(-3.5 * abs(slope + 0.05)) km/h, relative
-        to its flat speed; slopes are clipped to 25 %. Urban streets get a crossing
-        penalty, except in pedestrian zones of at least zone_size streets, see
-        crossing_penalty.
+        The speed is ``default_speed`` on the flat, changed by the slope as in
+        the hiking function of Tobler, 6 * exp(-3.5 * abs(slope + 0.05)) km/h,
+        relative to its flat speed; slopes are clipped to 25 %. Urban streets
+        get a crossing penalty, except in pedestrian zones.
+
+        Parameters
+        ----------
+        default_speed : float, default 5
+            Speed in km/h on the flat.
+        urban_penalty : float, default 2.0
+            Crossing penalty in seconds, see crossing_penalty.
+        reverse : bool, default False
+            Time against the geometry.
+        zone_size : int or None, default 10
+            Minimum number of streets of a pedestrian zone without crossing
+            penalty, None for no zone.
+
+        Returns
+        -------
+        pandas.Series
         """
         if self.length is None:
             self.cache_lengths()
@@ -576,18 +830,38 @@ class Streets:
         zone_size: int | None = 10,
         pedestrian_speed: float | None = 5,
     ) -> pd.Series:
-        """Travel time of a bike, along the geometry or against it if reverse.
+        """Travel time of a bike in seconds.
 
-        The speed is default_speed on the flat and straight streets, changed by the
-        slope and the curvature as in the speed models of Flügel et al. (TØI,
-        Oslo), for the bicycle or the electric bike: slopes are clipped to 10 %,
-        the curvature index (length / air distance - 1) to 1.5. In pedestrian
-        zones (see pedestrian_zones), bikes ride at walking pace: the speed is at
-        most pedestrian_speed, in km/h (None for no limit). Urban streets get a
-        crossing penalty, except in pedestrian or bike zones of at least zone_size
-        streets, see crossing_penalty, and the time is reduced by
-        bike_lane_bonus (a ratio) on streets with a bike lane in the direction of
-        travel, see bike_lanes.
+        The speed is ``default_speed`` on the flat and straight streets, changed
+        by the slope and the curvature as in the speed models of Flügel et al.
+        (TØI, Oslo), for the bicycle or the electric bike: slopes are clipped to
+        10 %, the curvature index (length / air distance - 1) to 1.5. In
+        pedestrian zones, bikes ride at walking pace. Urban streets get a
+        crossing penalty, except in pedestrian or bike zones, and the time is
+        reduced on the streets with a bike lane in the direction of travel.
+
+        Parameters
+        ----------
+        default_speed : float, default 15
+            Speed in km/h on the flat and straight streets.
+        bike_lane_bonus : float, default 0.1
+            Ratio of time saved on a bike lane, see bike_lanes.
+        urban_penalty : float, default 2.0
+            Crossing penalty in seconds, see crossing_penalty.
+        reverse : bool, default False
+            Time against the geometry.
+        electric : bool, default False
+            Speed model of the electric bike.
+        zone_size : int or None, default 10
+            Minimum number of streets of a pedestrian or bike zone without
+            crossing penalty, None for no zone.
+        pedestrian_speed : float or None, default 5
+            Maximum speed in km/h in the pedestrian zones (see
+            pedestrian_zones), None for no limit.
+
+        Returns
+        -------
+        pandas.Series
         """
         if self.length is None:
             self.cache_lengths()
@@ -615,13 +889,23 @@ class Streets:
         return time
 
     def bike_lanes(self, reverse: bool = False) -> pd.Series:
-        """True for the streets with a bike lane usable along the geometry, or
-        against it if reverse.
+        """True for the streets with a bike lane usable in a direction.
 
-        Bike lanes are a struct column {type, sens} for each side (sens: forward
-        along the geometry, backward against it, Na both ways). Files written
-        before urbanstreets 0.4.0 have string columns, or a struct column of the
-        sides without sens, without direction: any lane is usable both ways."""
+        Bike lanes are a struct column ``{type, sens}`` for each side (sens:
+        forward along the geometry, backward against it, NA both ways). Files
+        written before urbanstreets 0.4.0 have no direction: any lane is usable
+        both ways.
+
+        Parameters
+        ----------
+        reverse : bool, default False
+            Lanes usable against the geometry, else along it.
+
+        Returns
+        -------
+        pandas.Series
+            Booleans.
+        """
         res = pd.Series(False, index=self.data.index)
         way = self.backward if reverse else self.forward
         for col in [
@@ -645,16 +929,24 @@ class Streets:
         return res
 
     def pedestrian_zones(self, min_size: int = 1) -> pd.Series:
-        """Pedestrian zone of each street, NA outside a zone.
+        """Pedestrian zone of each street.
 
-        A pedestrian street is urban, open to walk and bikes without restriction,
-        closed to cars or with a restricted car access (Na), and has no bike lane:
-        bikes ride there at walking pace, see bike_time. Zones are the connected
-        components of the pedestrian streets with at least min_size streets,
-        numbered from 0 by decreasing number of streets.
+        A pedestrian street is urban, open to walk and bikes without
+        restriction, closed to cars or with a restricted car access (NA), and
+        has no bike lane: bikes ride there at walking pace, see bike_time.
+        Zones are the connected components of the pedestrian streets. The zones
+        of the crossing penalty are another definition, see crossing_penalty.
 
-        The zones of the crossing penalty are another definition, see
-        crossing_penalty.
+        Parameters
+        ----------
+        min_size : int, default 1
+            Minimum number of streets of a zone.
+
+        Returns
+        -------
+        pandas.Series
+            Zone numbered from 0 by decreasing number of streets, NA outside a
+            zone.
         """
         urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
         car = self.data[self.acces_vl]
@@ -681,22 +973,47 @@ class Streets:
         return res
 
     def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:
-        """Horizontal curvature index of each street: 2D length / distance between
-        its ends - 1, 0 for a straight street, clipped to clip (loops get clip),
-        see geometryhelpers.curvature"""
+        """Horizontal curvature index of each street.
+
+        2D length / distance between its ends - 1: 0 for a straight street. See
+        geometryhelpers.curvature.
+
+        Parameters
+        ----------
+        clip : float, default 1.5
+            Maximum value; loops get it.
+
+        Returns
+        -------
+        pandas.Series
+        """
         return gh.curvature(self.geometry, clip=clip)
 
     def crossing_penalty(
         self, penalty: float = 2.0, mode: str = "walk", zone_size: int | None = 10
     ) -> pd.Series:
-        """Crossing penalty in seconds of each urban street: half the penalty for
-        each end at a crossing, a node of degree 3 or more on the whole network.
-        A street between two crossings gets the penalty, a dead end half of it.
+        """Crossing penalty in seconds of each urban street.
 
-        Crossings inside a zone free of cars get no penalty: a node of a connected
-        component of at least zone_size urban streets dedicated to pedestrians
-        (closed to cars, open to walk), or to bikes for the "velo" and "vae" modes
-        too, where every street is closed to cars. None for no zone.
+        Half the penalty for each end at a crossing, a node of degree 3 or more
+        on the whole network: a street between two crossings gets the penalty,
+        a dead end half of it. Crossings inside a zone free of cars get no
+        penalty: a node of a connected component of urban streets dedicated to
+        pedestrians (closed to cars, open to walk), or to bikes for the
+        ``"velo"`` and ``"vae"`` modes too, where every street is closed to cars.
+
+        Parameters
+        ----------
+        penalty : float, default 2.0
+            Penalty in seconds of a street between two crossings.
+        mode : str, default "walk"
+            The mode, ``"velo"`` and ``"vae"`` add the bike zones.
+        zone_size : int or None, default 10
+            Minimum number of streets of a zone, None for no zone.
+
+        Returns
+        -------
+        pandas.Series
+            Penalty in seconds, 0 for the streets that are not urban.
         """
         src, tgt = self.data[self.source], self.data[self.target]
         degree = pd.concat([src, tgt]).value_counts()
@@ -740,13 +1057,24 @@ class Streets:
         return pd.Series(np.tile(big, 2), index=nodes.to_numpy()).groupby(level=0).any()
 
     def slope_factor(self, ratio, clip: float, reverse: bool = False) -> pd.Series:
-        """Ratio of the travel time with the slope to the travel time on the flat,
-        for each street, along the geometry or against it if reverse.
+        """Ratio of the travel time with the slope to the time on the flat.
 
-        ratio gives the speed relative to the flat speed from the slopes, as a
-        numpy array of ratios (0.05 for 5 %), clipped to +/- clip. The slope of
-        each segment is its height difference over its 2D length; streets without
-        Z coordinates are flat.
+        The slope of each segment is its height difference over its 2D length;
+        streets without Z coordinates are flat.
+
+        Parameters
+        ----------
+        ratio : callable
+            Speed relative to the flat speed, from a numpy array of slopes (0.05
+            for 5 %).
+        clip : float
+            Slopes are clipped to +/- clip.
+        reverse : bool, default False
+            Slopes against the geometry.
+
+        Returns
+        -------
+        pandas.Series
         """
         geometry = self.geometry.reset_index(drop=True)
         segments = gh.segment_slopes(geometry)
@@ -768,22 +1096,39 @@ class Streets:
     # geometry metrics
 
     def add_azimuth(self, column: str = "azimuth") -> None:
-        """Add a column with the average azimuth in degrees, from source to target,
-        in [0, 360]"""
+        """Add the average azimuth, in degrees from source to target, in [0, 360].
+
+        Parameters
+        ----------
+        column : str, default "azimuth"
+            The new column.
+        """
         self.data[column] = gh.azimuth_average(self.geometry)
 
     def add_slope(
         self, column: tuple[str, str] = ("pente_positive", "pente_negative")
     ) -> None:
-        """Add two columns with the cumulative positive and negative slopes, as a
-        percentage of the length; the geometry must have Z coordinates"""
+        """Add the cumulative positive and negative slopes, in % of the length.
+
+        The geometry must have Z coordinates.
+
+        Parameters
+        ----------
+        column : tuple of str, default ("pente_positive", "pente_negative")
+            The two new columns.
+        """
         _pos, _neg = gh.slope_average(self.geometry)
         self.data[column[0]] = _pos
         self.data[column[1]] = _neg
 
     def add_sinuosity(self, column: str = "sinuosity") -> None:
-        """Add a column with the sinuosity, percentage of the straight length to the
-        true length"""
+        """Add the sinuosity, the straight length in % of the length.
+
+        Parameters
+        ----------
+        column : str, default "sinuosity"
+            The new column.
+        """
         self.data[column] = gh.sinuosity(self.geometry)
 
     # ----------------------------------------------------------------------------------
@@ -799,17 +1144,29 @@ class Streets:
         angle: float = 30,
         match_geometry: bool = False,
     ) -> gpd.GeoDataFrame:
-        """Match the lines of another GeoDataFrame to the streets of the mode.
+        """Match the lines of another GeoDataFrame to the streets of a mode.
 
-        Arguments :
-            - other : lines to match, with attrs as returned by df_for_mode
-            - mode : one of "vl", "velo", "tc", "walk"
-            - restricted : keep the streets with a restricted access (Na) too
-            - interval : interval of the points along the lines, in meters
-            - distance : maximum distance of a match, in meters
-            - angle : maximum angle of a match, in degrees
-            - match_geometry : add the lines joining the matched points, to view
-              them
+        Parameters
+        ----------
+        other : geopandas.GeoDataFrame
+            Lines to match, with attrs as returned by df_for_mode.
+        mode : str
+            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+        restricted : bool, default False
+            Keep the streets with a restricted access (NA) too.
+        interval : float, default 5
+            Interval of the points along the lines, in meters.
+        distance : float, default 30
+            Maximum distance of a match, in meters.
+        angle : float, default 30
+            Maximum angle of a match, in degrees.
+        match_geometry : bool, default False
+            Add the lines joining the matched points, to view them.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            Matched pairs, see geometryhelpers.match_linestrings.
         """
         df_mode = self.df_for_mode(mode, restricted=restricted)
         return gh.match_linestrings(

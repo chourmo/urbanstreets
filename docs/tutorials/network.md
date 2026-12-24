@@ -1,0 +1,104 @@
+# From the geopackage to the network
+
+A BD TOPO geopackage holds the roads in its `troncon_de_route` layer: one row
+for each arc between two crossings or changes of value.
+urbanstreets turns it into a street network in two steps: `BDTopoParser` reads
+and cleans the layer, `BDTopoFilter` makes the network. The code blocks of this
+page run one after the other, in a folder with the geopackage.
+
+## Parse and filter
+
+Both steps take the schema, which names the columns and the values of BD TOPO.
+`report` writes what each step reads, drops or changes to a text file:
+
+```python
+import urbanstreets as us
+
+schema = us.BDTopoRouteSchema()
+
+with us.report("report.log"):
+    parser = us.BDTopoParser("BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg", schema)
+    network = us.BDTopoFilter(parser, schema)
+
+print(open("report.log", encoding="utf-8").read())
+```
+
+Each line of the report gives a step and its counts, as in:
+
+```text
+urbanstreets.filter drop_unnamed_deadends: 1 arcs dropped in 1 unnamed rural dead ends of at most 1000 m, 17 left
+urbanstreets.filter merge_arcs: 17 arcs merged into 16
+```
+
+The steps are described in [Steps of the parser and the filter](../steps.md),
+with their counts on the region. Without `report`, nothing is shown; in a
+notebook, `logging.basicConfig(level=logging.INFO)` shows the same lines.
+
+`network.data` is a GeoDataFrame, one row for each street, with the access and
+direction of each mode, the car speed, the name, the nature and the values of
+BD TOPO (see [Columns](../columns.md)):
+
+```python
+streets = network.data
+print(len(streets), "streets")
+print(streets[["nom_voie", "nature", "acces_vl", "acces_velo", "acces_pieton"]])
+```
+
+Access is `True` if open, `False` if closed and NA if restricted (private road,
+barrier…). The network is written to one GeoParquet file:
+
+```python
+network.to_parquet("streets.parquet")
+```
+
+## Options
+
+The parser keeps by default the arcs in service, without the DFCI tracks and
+without the paths of the countryside that have no name (`rural=False`).
+`rural=True` keeps them, for walks and rides outside the towns;
+`metadata=True` keeps the columns of BD TOPO about the data itself (dates,
+sources, precision); `tolerance` joins the line ends closer than this distance
+in metres into one node (0 by default: only the ends at the same position
+are joined).
+
+The filter keeps by default the largest connected component (`components=0`;
+a number keeps the components of at least this number of nodes), drops the
+unnamed rural dead ends of at most `length` metres (1000 by default), and
+merges the arcs that continue each other with the same access, directions,
+nature, name, detailed nature, commune and BAN street id (`merge_arcs=True`).
+The values that change along a merged arc are kept, see
+[Reading the file](reading.md).
+
+```python
+rural = us.BDTopoParser(
+    "BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg", schema, rural=True
+)
+unmerged = us.BDTopoFilter(rural, schema, merge_arcs=False)
+print(len(unmerged.data), "arcs, not merged")
+```
+
+## The cache of the parser
+
+Reading a large geopackage takes most of the time. The parser can save its
+result to a folder, with the zones where walking is restricted or closed, and
+the filter read this folder instead of the parser, to filter again with other
+options without the geopackage. The network is the same.
+
+```python
+parser.to_parquet("cache")
+again = us.BDTopoFilter("cache", schema)
+assert again.data.equals(network.data)
+```
+
+## Provenance
+
+The file records how it was made: the geopackage (its name, not its folder),
+the edition of BD TOPO read from the name, the versions of the packages and
+the options of each step.
+
+```python
+print(network.provenance["sources"])
+print([step["name"] for step in network.provenance["steps"]])
+```
+
+[Reading the file](reading.md) shows how to read it back from the file.

@@ -80,30 +80,36 @@ def split_linear(
     arc: str = "arc",
     troncons: bool = False,
 ) -> gpd.GeoDataFrame:
-    """Split the arcs whose values change along them into sub-arcs with simple
-    values, at every start and end of the rules of the lineaire column, and at
-    the ends of every BDTopo arc if troncons.
+    """Split the arcs whose values change along them into sub-arcs.
 
-    Each sub-arc gets the values of the rules that cover it (Na where a rule
-    leaves a gap), the other values of its arc, its part of the geometry and its
-    length; the restriction column gets the restrictions of the sub-arc. The
-    address numbers of each side and the BDTopo arcs (troncons) are kept on the
-    sub-arc that contains them, with positions along the sub-arc. New nodes get
-    ids after the largest node id. The lineaire column is Na on every sub-arc.
-    vitesse_moyenne_vl and cleabs stay the values of the merged arc.
+    Arcs are split at every start and end of the rules of the ``lineaire``
+    column, and at the ends of every BD TOPO arc if ``troncons``. Each sub-arc
+    gets the values of the rules that cover it (NA where a rule leaves a gap),
+    the other values of its arc, its part of the geometry and its length; the
+    restriction column gets the restrictions of the sub-arc. The address numbers
+    of each side and the BD TOPO arcs (troncons) are kept on the sub-arc that
+    contains them, with positions along the sub-arc. New nodes get ids after the
+    largest node id. The ``lineaire`` column is NA on every sub-arc;
+    ``vitesse_moyenne_vl`` and ``cleabs`` stay the values of the merged arc.
 
-    Arguments:
-        - df : GeoDataFrame written by BDTopoFilter, with merged arcs
-        - schema : the schema of the data, default BDTopoRouteSchema()
-        - arc : name of a new column with the index label of the arc of each
-          sub-arc
-        - troncons : also split at the ends of the BDTopo arcs, to get one
-          sub-arc for each BDTopo arc
+    Parameters
+    ----------
+    df : geopandas.GeoDataFrame
+        Network written by BDTopoFilter, with merged arcs.
+    schema : BDTopoRouteSchema, optional
+        The schema of the data, the default schema if None.
+    arc : str, default "arc"
+        New column with the index label of the arc of each sub-arc.
+    troncons : bool, default False
+        Also split at the ends of the BD TOPO arcs, to get one sub-arc for each
+        BD TOPO arc.
 
-    Returns:
-        - a GeoDataFrame with a new RangeIndex, the sub-arcs of an arc in order
-          along its geometry, and the attrs of df, with split_linear added to
-          the steps of the provenance
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Sub-arcs with a new RangeIndex, those of an arc in order along its
+        geometry, with the attrs of df and ``split_linear`` added to the steps
+        of the provenance. The result works with Streets.
     """
     sc = schema if schema is not None else BDTopoRouteSchema()
     between = sc.rule_between

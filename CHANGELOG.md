@@ -4,6 +4,17 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- Documentation site, built with Sphinx and published on GitHub Pages
+  (<https://chourmo.github.io/urbanstreets/>): three tutorials (from the
+  geopackage to the network, using the network, reading the file), tested with
+  the package on the synthetic geopackage; the steps of the parser and the
+  filter, with their counts on a region; the columns of the network; the API.
+- Docstrings of the public API in the numpydoc format, checked when the
+  documentation is built; `parse_bdtopo_name` has a doctest, run by the tests.
+  No change of code.
+
 ## 0.6.0 (2026-12-24)
 
 - `BDTopoFilter` also takes a `BDTopoParser`, in memory, instead of its cache

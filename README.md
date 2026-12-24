@@ -2,6 +2,8 @@
 
 Turn the roads of the French [BD TOPO®](https://geoservices.ign.fr/bdtopo) (IGN) into a street network in GeoParquet, ready for routing and analysis by car, bus, bike and walk.
 
+Documentation, with tutorials: <https://chourmo.github.io/urbanstreets/>
+
 The work is done in two steps:
 
 1. `BDTopoParser` reads the `troncon_de_route` layer of a BD TOPO geopackage, cleans its values and builds the topology (`source` and `target` node ids). Arcs without a commune on either side get the commune of the `commune` layer that contains their middle.
