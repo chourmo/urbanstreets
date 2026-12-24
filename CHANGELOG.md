@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.6.1 (2026-12-24)
 
 - Documentation site, built with Sphinx and published on GitHub Pages
   (<https://chourmo.github.io/urbanstreets/>): three tutorials (from the
