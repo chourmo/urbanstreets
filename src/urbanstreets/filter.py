@@ -99,6 +99,7 @@ class BDTopoFilter(BDTopoData):
         self.crs = None
         self.data = self._geoparquet_from_cache("parser_file")
         self.crs = self.data.crs
+        self._check_cache_columns()
 
         # provenance: the source and parser of the cache, and this filter
         self.provenance = filter_provenance(
@@ -170,8 +171,31 @@ class BDTopoFilter(BDTopoData):
 
         _file = self.schema.__getattribute__(file)
         _path = self.cache_path / _file
+        if not _path.exists():
+            raise FileNotFoundError(
+                f"No parser cache file {_file} in {self.cache_path}: write the cache "
+                "with BDTopoParser(...).to_parquet(folder) first"
+            )
 
         return from_geoparquet_safe(_path, crs=self.crs)
+
+    def _check_cache_columns(self) -> None:
+        """Raise a ValueError if the parser cache misses columns of the current
+        parser, as a cache written before urbanstreets 0.4 (from and to instead of
+        source and target, BDTopo names of the car access and communes)"""
+        required = [
+            self.schema.source,
+            self.schema.target,
+            *self.schema.parser_rename.values(),
+        ]
+        missing = [c for c in required if c not in self.data.columns]
+        if missing:
+            raise ValueError(
+                f"The parser cache in {self.cache_path} was written by an older "
+                f"version of urbanstreets (before urbanstreets 0.4), columns "
+                f"{missing} are missing: parse the BD TOPO geopackage again with "
+                "BDTopoParser(...).to_parquet(folder)"
+            )
 
     def to_parquet(
         self,

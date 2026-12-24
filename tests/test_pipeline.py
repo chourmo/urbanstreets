@@ -38,6 +38,7 @@ in metres from an origin, with Z.
   path; dropped by the filter: an isolated road, out of the commune layer
 """
 
+import shutil
 from pathlib import Path
 
 import geopandas as gpd
@@ -53,7 +54,7 @@ from urbanstreets import (
     Streets,
     split_linear,
 )
-from urbanstreets.utils import from_geoparquet_safe
+from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
 
 SCHEMA = BDTopoRouteSchema()
 S, T = SCHEMA.source, SCHEMA.target
@@ -808,3 +809,27 @@ def test_strokes(streets):
     # the avenue is straight: one stroke
     avenue = [arc(data, k).name for k in ["avenue_ab", "avenue_bc", "avenue_de"]]
     assert strokes.loc[avenue].nunique() == 1
+
+
+def test_cache_before_0_4(cache, parsed, tmp_path):
+    # a cache of urbanstreets 0.3: from and to, BDTopo names of the car access
+    # and communes
+    old = parsed.rename(
+        columns={
+            S: "from",
+            T: "to",
+            "acces_vl": "acces_vehicule_leger",
+            "commune_gauche": "insee_commune_gauche",
+            "commune_droite": "insee_commune_droite",
+        }
+    )
+    to_geoparquet_safe(old, tmp_path / SCHEMA.parser_file)
+    for file in (SCHEMA.restricted_file, SCHEMA.no_acces_file):
+        shutil.copy(cache / file, tmp_path / file)
+    with pytest.raises(ValueError, match="before urbanstreets 0.4"):
+        BDTopoFilter(tmp_path, SCHEMA)
+
+
+def test_no_cache(tmp_path):
+    with pytest.raises(FileNotFoundError, match="BDTopoParser"):
+        BDTopoFilter(tmp_path, SCHEMA)
