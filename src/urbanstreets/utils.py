@@ -242,6 +242,15 @@ def subset_mergeid(
     return res
 
 
+def changed(before: pd.Series, after: pd.Series) -> int:
+    """Number of rows whose value changed between two series of the same index,
+    NA equal to NA; for logs"""
+    before_na = before.isna().to_numpy(dtype=bool)
+    after_na = after.isna().to_numpy(dtype=bool)
+    equal = (before == after).to_numpy(dtype=bool, na_value=False)
+    return int((~equal & ~(before_na & after_na)).sum())
+
+
 def is_changed_na(df, to_shift=1):
     """Compare with row above, True if is different, considering Na as a value"""
 

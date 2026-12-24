@@ -1,4 +1,7 @@
+import logging
+
 from .filter import BDTopoFilter
+from .logs import LOGGER, report
 from .parser import BDTopoParser
 from .schema import BDTopoRouteSchema
 from .split import split_linear
@@ -9,5 +12,9 @@ __all__ = [
     "BDTopoParser",
     "BDTopoRouteSchema",
     "Streets",
+    "report",
     "split_linear",
 ]
+
+# a library only adds a NullHandler: the application chooses where the log goes
+logging.getLogger(LOGGER).addHandler(logging.NullHandler())

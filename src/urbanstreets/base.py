@@ -1,3 +1,5 @@
+import logging
+
 import pandas as pd
 import pandasgraph as pg
 
@@ -10,6 +12,16 @@ class BDTopoData:
 
     data: pd.DataFrame
     schema: BDTopoRouteSchema
+
+    # the logger of the class: urbanstreets.parser or urbanstreets.filter
+    logger: logging.Logger = logging.getLogger("urbanstreets")
+
+    def _log_dropped(self, step: str, before: int, detail: str = "") -> None:
+        """Log the arcs dropped by a step, from the number of arcs before"""
+        dropped = before - len(self.data)
+        self.logger.info(
+            "%s: %d arcs dropped%s, %d left", step, dropped, detail, len(self.data)
+        )
 
     def update_dataframe_attrs(self) -> None:
         """Add attributes to dataframe"""

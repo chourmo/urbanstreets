@@ -1,9 +1,12 @@
+import logging
+import time
 from pathlib import Path
 
 import geopandas as gpd
 import listandstruct as las
 import pandas as pd
 import pandasgraph as pg
+import pyogrio
 import stringhelpers as sh
 from pandas.api.types import is_string_dtype
 
@@ -38,7 +41,12 @@ class BDTopoParser(BDTopoData):
         - rename some BDTopo columns (schema.parser_rename): acces_vehicule_leger to
           acces_vl, insee_commune_gauche and droite to commune_gauche and droite
         - add topology with source and target columns, based on a tolerance distance
+
+    Each step logs the arcs it reads and the values it changes to the
+    urbanstreets.parser logger, at the INFO level (see urbanstreets.report).
     """
+
+    logger = logging.getLogger(__name__)
 
     def __init__(
         self,
@@ -70,6 +78,7 @@ class BDTopoParser(BDTopoData):
                 - empty strings and schema empty values replaced by pd.NA
         """
 
+        start = time.perf_counter()
         self.path = path
         self.schema = schema
         self.provenance = parser_provenance(
@@ -98,6 +107,11 @@ class BDTopoParser(BDTopoData):
 
         self.data = self.data.reset_index(drop=True)
         self.update_dataframe_attrs()
+        self.logger.info(
+            "BDTopoParser: %d arcs in %.1f s",
+            len(self.data),
+            time.perf_counter() - start,
+        )
 
     def _read_gpkg(self, layer, columns, where, use_arrow=False):
         if use_arrow:
@@ -145,6 +159,20 @@ class BDTopoParser(BDTopoData):
             where=filter,
             use_arrow=True,
         )
+
+        if self.logger.isEnabledFor(logging.INFO):
+            # counting the arcs of the layer takes about a second on a region
+            total = pyogrio.read_info(self.path, layer=self.schema.route_layer)
+            kept = "in service, without DFCI tracks"
+            if not rural:
+                kept += ", without the non urban paths without address name"
+            self.logger.info(
+                "read: %d arcs of the %d of the layer %s (%s)",
+                len(gdf),
+                total["features"],
+                self.schema.route_layer,
+                kept,
+            )
 
         # remove pref from cleabs
         gdf["cleabs"] = (
@@ -244,9 +272,15 @@ class BDTopoParser(BDTopoData):
     def empty_strings_to_na(self) -> None:
         """Replace empty or space filled string by na"""
         cols = self.data.columns
+        total = 0
         for col in (x for x in cols if is_string_dtype(self.data[x])):
-            mask = self.is_empty_string(self.data[col])
+            mask = self.is_empty_string(self.data[col]).fillna(False)
+            n = int(mask.sum())
+            if n:
+                self.logger.debug("empty_strings_to_na: %s, %d values", col, n)
+                total += n
             self.data.loc[mask, col] = pd.NA
+        self.logger.info("empty_strings_to_na: %d empty strings set to NA", total)
 
     @staticmethod
     def is_empty_string(df: pd.Series) -> pd.Series:
@@ -266,6 +300,7 @@ class BDTopoParser(BDTopoData):
         for col in cols:
             missing &= self.data[col].isna() | self.data[col].eq("").fillna(False)
         if not missing.any():
+            self.logger.info("fill_communes: no arc without commune")
             return
 
         middle = self.data.geometry[missing].interpolate(0.5, normalized=True)
@@ -283,6 +318,12 @@ class BDTopoParser(BDTopoData):
         code = found.loc[~found.index.duplicated(), self.schema.commune_code]
         for col in cols:
             self.data.loc[code.index, col] = code
+        self.logger.info(
+            "fill_communes: %d arcs without commune on either side, %d get the "
+            "commune of their middle",
+            int(missing.sum()),
+            len(code),
+        )
 
     def copy_vitesse(self) -> None:
         """Copy vitesse collaborative to vitesse_moyenne_vl if na"""
@@ -290,6 +331,10 @@ class BDTopoParser(BDTopoData):
         colab_col = "vitesse_collaborative"
         mask = self.data[speed_col].isna()
         self.data.loc[mask, speed_col] = self.data[colab_col]
+        self.logger.info(
+            "copy_vitesse: %d car speeds from vitesse_collaborative",
+            int((mask & self.data[colab_col].notna()).sum()),
+        )
 
     def fix_names(
         self, concatenate: str | None = " / ", threshold: float = 0.75
@@ -307,16 +352,19 @@ class BDTopoParser(BDTopoData):
         mask_commune = (
             self.data["insee_commune_droite"] == self.data["insee_commune_gauche"]
         )
+        counts = {}
 
         # left names exist, no right names and same commune
         mask = mask_commune & self.data[col_nom_d].isna()
         mask &= self.data[col_nom_g].notna()
+        counts["right names from the left"] = int(mask.fillna(False).sum())
         self.data.loc[mask, col_nom_d] = self.data[col_nom_g]
         self.data.loc[mask, col_id_d] = self.data[col_id_g]
 
         # same in other direction
         mask = mask_commune & self.data[col_nom_g].isna()
         mask &= self.data[col_nom_d].notna()
+        counts["left names from the right"] = int(mask.fillna(False).sum())
         self.data.loc[mask, col_nom_g] = self.data[col_nom_d]
         self.data.loc[mask, col_id_g] = self.data[col_id_d]
 
@@ -324,12 +372,17 @@ class BDTopoParser(BDTopoData):
         mask = self.data[col_nom_g].isna()
         mask &= self.data[col_nom_d].isna()
         mask &= self.data[col_coll_g] == self.data[col_coll_d]
+        counts["collaborative names"] = int(mask.fillna(False).sum())
         self.data.loc[mask, col_nom_g] = self.data[col_coll_g]
         self.data.loc[mask, col_nom_d] = self.data[col_coll_d]
 
         # make name unique
         self.data[self.schema.nom_rue] = sh.concatenate_similar(
             self.data, col_nom_g, col_nom_d
+        )
+        counts["street names"] = int(self.data[self.schema.nom_rue].notna().sum())
+        self.logger.info(
+            "fix_names: %s", ", ".join(f"{v} {k}" for k, v in counts.items())
         )
         self.data = self.data.drop(
             columns=[
@@ -344,13 +397,20 @@ class BDTopoParser(BDTopoData):
         """Convert empty values of schema to pd.NA"""
         empty_dict = self.schema.map_na
 
+        total = 0
         for col, value in column_subset(self.data.columns, empty_dict):
             if isinstance(value, list | set):
                 mask = self.data[col].isin(value)
             else:
                 mask = self.data[col] == value
+            mask = mask.fillna(False)
+            n = int(mask.sum())
+            if n:
+                self.logger.debug("map_to_na: %s, %d values", col, n)
+                total += n
 
             self.data.loc[mask, col] = pd.NA
+        self.logger.info("map_to_na: %d empty values of the schema set to NA", total)
 
     def set_booleans(self) -> None:
         """Create boolean columns based on schema, replace values by Na"""
@@ -367,3 +427,5 @@ class BDTopoParser(BDTopoData):
         _s_df, _t_df = pg.topology(self.data[geom], tolerance=tolerance)
         self.data.loc[:, _s] = _s_df.astype("int64[pyarrow]")
         self.data.loc[:, _t] = _t_df.astype("int64[pyarrow]")
+        nodes = pd.concat([self.data[_s], self.data[_t]]).nunique()
+        self.logger.info("set_topology: %d nodes, tolerance %s", nodes, tolerance)
