@@ -17,33 +17,43 @@ from urbanstreets.utils import column_subset, to_geoparquet_safe
 
 
 class BDTopoParser(BDTopoData):
-    """
-    Parse a bdtopo Geopackage file based on a BDTopoRouteSchema into a dataframe.
+    """Read the roads of a BD TOPO geopackage, the first step of a network.
 
-    Filters :
-        - keep only roads in service, drop dfci tracks
-        - if rural is False : drop chemins, sentiers and escaliers that are not urban
-          and have no address name
-        - if metadata is True, add columns :
-            - dates
-            - methode_d_acquisition and precision
-            - fictif
-            - source
+    The ``troncon_de_route`` layer is read, its values are cleaned and the
+    topology is built (``source`` and ``target`` node ids). The result stays in
+    memory, for BDTopoFilter; to_parquet saves it to a cache folder.
 
-    Transformations :
-        - convert cleabs to integers by removing the prefix
-        - convert lists in text (such as itineraire_autre) to lists of integers
-        - single street name, from address names or collaborative names
-        - speed from vitesse_moyenne_vl, or vitesse_collaborative if missing
-        - commune of the arcs without one on either side, from the commune layer
-        - empty strings and schema empty values to Na
-        - boolean columns based on schema values
-        - rename some BDTopo columns (schema.parser_rename): acces_vehicule_leger to
-          acces_vl, insee_commune_gauche and droite to commune_gauche and droite
-        - add topology with source and target columns, based on a tolerance distance
+    Parameters
+    ----------
+    path : str
+        The BD TOPO geopackage.
+    schema : BDTopoRouteSchema
+        Names and values of the columns.
+    tolerance : int, default 0
+        Maximum distance between two line ends to join them in the topology.
+    rural : bool, default False
+        Keep the non urban chemins, sentiers and escaliers without an address
+        name.
+    metadata : bool, default False
+        Add the metadata columns: dates, sources, acquisition methods and
+        precisions, ``fictif``.
 
-    Each step logs the arcs it reads and the values it changes to the
-    urbanstreets.parser logger, at the INFO level (see urbanstreets.report).
+    Attributes
+    ----------
+    data : geopandas.GeoDataFrame
+        The parsed roads, one row per BD TOPO arc.
+    provenance : dict
+        Source and parameters, see provenancehelpers.
+
+    See Also
+    --------
+    BDTopoFilter : the next step.
+
+    Notes
+    -----
+    The steps are described in :doc:`/steps`. Each step logs the arcs it reads
+    and the values it changes to the ``urbanstreets.parser`` logger, at the INFO
+    level, see report.
     """
 
     logger = logging.getLogger(__name__)
@@ -56,28 +66,6 @@ class BDTopoParser(BDTopoData):
         rural: bool = False,
         metadata: bool = False,
     ):
-        """Init from a path and a schema object
-
-        Arguments :
-            - path : path to file of geopackage
-            - schema : a BDTopoRouteSchema object
-            - tolerance : max distance between two linestring ends for topology
-            - rural : keep the non urban chemins, sentiers and escaliers without
-              address name, default False
-            - metadata : add metadata columns, default False
-
-        Results :
-            - self.data : a GeoDataFrame with the parsed data with some differences
-              from bdtopo :
-                - single street name, integrating collaborative name if needed and
-                  concatenating both sides if different
-                - boolean columns for road types and amenities
-                - vehicle speed from vitesse_moyenne_vl, or vitesse_collaborative if
-                  missing
-                - topology with source and target columns
-                - empty strings and schema empty values replaced by pd.NA
-        """
-
         start = time.perf_counter()
         self.path = path
         self.schema = schema
@@ -182,7 +170,17 @@ class BDTopoParser(BDTopoData):
         return gdf
 
     def restricted_geoms(self, min_area: int = 10000) -> gpd.GeoSeries:
-        """Return geometries within which access is restricted"""
+        """Zones where walk is restricted on the paths, read from the geopackage.
+
+        Parameters
+        ----------
+        min_area : int, default 10000
+            Minimum area of a zone, in square meters.
+
+        Returns
+        -------
+        geopandas.GeoSeries
+        """
 
         res = [
             self._read_gpkg(layer, ["geometry"], where)
@@ -193,7 +191,17 @@ class BDTopoParser(BDTopoData):
         return res.loc[res.area >= min_area]
 
     def no_access_geoms(self, min_area: int = 10000) -> gpd.GeoSeries:
-        """Return geometries within which walk is forbidden"""
+        """Zones where walk is closed on the paths, read from the geopackage.
+
+        Parameters
+        ----------
+        min_area : int, default 10000
+            Minimum area of a zone, in square meters.
+
+        Returns
+        -------
+        geopandas.GeoSeries
+        """
 
         res = [
             self._read_gpkg(layer, ["geometry"], where)
@@ -206,8 +214,24 @@ class BDTopoParser(BDTopoData):
     # ----------------------------------------------------------------------------------
     # Save files to parquet
     def to_parquet(self, path: str | Path, compression: str = "snappy") -> None:
-        """Save to parquet files in the path folder, created if needed : routes,
-        restricted, no_access"""
+        """Save the parsed roads and the access zones to a cache folder.
+
+        The cache is optional: BDTopoFilter also takes the parser itself. It
+        serves to look at the parsed data, or to filter again without the
+        geopackage.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            The folder, created if needed.
+        compression : str, default "snappy"
+            Parquet compression.
+
+        Raises
+        ------
+        TypeError
+            If path is not a str or a Path.
+        """
 
         if isinstance(path, str):
             _path = Path(path)

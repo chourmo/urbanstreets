@@ -14,19 +14,36 @@ def report(
 ) -> Generator[Path]:
     """Write the log of urbanstreets to a text file, within a with block.
 
-    with urbanstreets.report("report.log"):
-        parser = BDTopoParser(gpkg, schema)
-        streets = BDTopoFilter(parser, schema)
+    The parser and the filter log the arcs they read or drop and the values
+    they change, at the INFO level, to the ``urbanstreets`` logger; nothing is
+    shown by default.
 
-    Arguments:
-        - path : the text file, its folder is created if needed
-        - level : the lowest level written, INFO for the counts of each step,
-          DEBUG for the details
-        - mode : "w" to replace the file, "a" to append to it
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        The text file, its folder is created if needed.
+    level : int, default logging.INFO
+        Lowest level written: INFO for the counts of each step, DEBUG for the
+        details by column.
+    mode : str, default "w"
+        ``"w"`` to replace the file, ``"a"`` to append to it.
 
-    The logger level is lowered to level within the block, and set back after;
-    other handlers of the logger (or of the root logger) may then get these
+    Yields
+    ------
+    pathlib.Path
+        The file.
+
+    Notes
+    -----
+    The logger level is lowered to ``level`` within the block, and set back
+    after: other handlers of the logger, or of the root logger, may get these
     messages too.
+
+    Examples
+    --------
+    >>> with report("report.log"):  # doctest: +SKIP
+    ...     parser = BDTopoParser(gpkg, schema)
+    ...     streets = BDTopoFilter(parser, schema)
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

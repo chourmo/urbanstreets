@@ -17,7 +17,7 @@ dependencies = [
 license = "MIT"
 name = "urbanstreets"
 requires-python = ">= 3.13"
-version = "0.6.0"
+version = "0.6.1"
 
 [build-system]
 build-backend = "hatchling.build"
@@ -57,8 +57,19 @@ pytest = ">=9.2.0,<10"
 [tool.pixi.feature.oldest.pypi-dependencies]
 urbanstreets = { path = ".", editable = true }
 
+# the documentation, built by the CI: pixi run -e docs docs
+[tool.pixi.feature.docs.dependencies]
+sphinx = ">=9.2.0,<10"
+numpydoc = ">=1.11.0,<2"
+pydata-sphinx-theme = ">=0.25.0,<0.26"
+myst-parser = ">=5.2.0,<6"
+
+[tool.pixi.feature.docs.tasks]
+docs = "sphinx-build -W --keep-going -b html docs docs/_build/html"
+
 [tool.pixi.environments]
 oldest = { features = ["oldest"], no-default-feature = true }
+docs = ["docs"]
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-python", version = "0.*" }
@@ -68,7 +79,7 @@ urbanstreets = { path = ".", editable = true }
 
 [tool.pixi.package] 
 name = "urbanstreets"
-version = "0.6.0"
+version = "0.6.1"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
@@ -101,8 +112,9 @@ target-version = "py313"
 select = ["E", "W", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-m 'not bdtopo'"
+# the examples of the docstrings are tested too
+testpaths = ["tests", "src"]
+addopts = "-m 'not bdtopo' --doctest-modules"
 markers = [
     "bdtopo: runs the parser and the filter on a real BDTopo geopackage, given by the URBANSTREETS_BDTOPO environment variable",
 ]

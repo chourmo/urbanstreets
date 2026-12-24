@@ -1,0 +1,56 @@
+API reference
+=============
+
+.. currentmodule:: urbanstreets
+
+Building a network
+------------------
+
+A network is built in two steps, from a BD TOPO geopackage: see
+:doc:`tutorials/network` and :doc:`steps`.
+
+.. autoclass:: BDTopoParser
+   :members: to_parquet, restricted_geoms, no_access_geoms
+
+.. autoclass:: BDTopoFilter
+   :members: to_parquet
+
+.. autoclass:: BDTopoRouteSchema
+
+Filtering report
+----------------
+
+.. autofunction:: report
+
+``LOGGER`` is ``"urbanstreets"``, the logger of the package; the parser and
+the filter log to ``urbanstreets.parser`` and ``urbanstreets.filter``.
+
+Using the network
+-----------------
+
+.. autoclass:: Streets
+   :members:
+   :exclude-members: source, target, acces_vl, acces_velo, acces_transit,
+      acces_pieton, dir_vl, dir_velo, dir_transit, dir_pieton, vitesse_vl,
+      urbain
+
+Sub-arcs with simple values
+---------------------------
+
+.. autofunction:: split_linear
+
+Files
+-----
+
+.. currentmodule:: urbanstreets.utils
+
+.. autofunction:: from_geoparquet_safe
+
+.. autofunction:: to_geoparquet_safe
+
+.. currentmodule:: urbanstreets.provenance
+
+.. autofunction:: parse_bdtopo_name
+
+``urbanstreets.columns.COLUMNS`` documents the columns of the network, see
+:doc:`columns`.

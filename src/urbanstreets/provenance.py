@@ -33,12 +33,26 @@ BDTOPO_NAME = re.compile(
 
 
 def parse_bdtopo_name(name: str | Path) -> dict[str, str] | None:
-    """The product, format, projection, zone and edition of a BDTopo file name
-    that follows the IGN naming, None for another name.
+    """Parts of a BD TOPO file name that follows the IGN naming.
 
-    For example ``BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`` gives
-    ``{"produit": "3-5", "format": "GPKG", "projection": "LAMB93", "zone": "R93",
-    "edition": "2026-03-15"}``; use it on the ``file`` of the provenance source."""
+    Use it on the ``file`` of the source of a provenance.
+
+    Parameters
+    ----------
+    name : str or pathlib.Path
+        A file name or path.
+
+    Returns
+    -------
+    dict or None
+        The ``produit``, ``format``, ``projection``, ``zone`` and ``edition``,
+        None for another name.
+
+    Examples
+    --------
+    >>> parse_bdtopo_name("BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg")["zone"]
+    'R93'
+    """
     match = BDTOPO_NAME.match(Path(name).stem)
     return match.groupdict() if match else None
 

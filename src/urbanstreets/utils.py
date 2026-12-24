@@ -275,22 +275,30 @@ def to_geoparquet_safe(
     row_group_size: int | None = None,
     columns: dict | None = None,
 ) -> None:
-    """Save to GeoParquet, with the dataframe attrs, without the index, geometry last.
+    """Save to GeoParquet with the attrs, without the index, geometry last.
 
-    The "provenance" of the attrs is written in the "provenance" key of the
-    Parquet metadata (see provenancehelpers), the other attrs with geopandas.
+    The ``provenance`` of the attrs is written in the ``provenance`` key of the
+    Parquet metadata (see provenancehelpers), the other attrs by geopandas.
 
-    Arguments:
-        - df : GeoDataFrame to save, not modified
-        - path : path of the file
-        - compression : parquet compression
-        - hilbert : write the rows sorted by the Hilbert distance of their
-          geometry, close rows in the same row groups
-        - covering_bbox : write a bbox column and its GeoParquet 1.1 covering
-          metadata, used by gpd.read_parquet(bbox=...) and GDAL to skip rows
-        - row_group_size : rows in each row group, default of pyarrow if None
-        - columns : documentation of the columns, written in the metadata of their
-          fields (see provenancehelpers.attach_columns), None for none
+    Parameters
+    ----------
+    df : geopandas.GeoDataFrame
+        Data to save, not modified.
+    path : str or pathlib.Path
+        The file.
+    compression : str, default "zstd"
+        Parquet compression.
+    hilbert : bool, default False
+        Sort the rows by the Hilbert distance of their geometry: close rows go
+        in the same row groups.
+    covering_bbox : bool, default False
+        Write a bbox column and its GeoParquet 1.1 covering metadata, used by
+        ``geopandas.read_parquet(bbox=...)`` and GDAL to skip rows.
+    row_group_size : int, optional
+        Rows in each row group, the default of pyarrow if None.
+    columns : dict, optional
+        Documentation of the columns, written in the metadata of their fields
+        (see ``provenancehelpers.attach_columns``), None for none.
     """
     geom = df.geometry.name
     df = df[[c for c in df.columns if c != geom] + [geom]]
@@ -325,15 +333,24 @@ def from_geoparquet_safe(
 ) -> gpd.GeoDataFrame:
     """Read a GeoParquet file with pyarrow dtypes and its attrs.
 
-    Arguments:
-        - path : path of the file
-        - crs : crs of the result, the crs of the file if None
-        - columns : columns to read, all if None; the geometry is always read,
-          the index of the file is not (files of urbanstreets have none)
-        - bbox : (xmin, ymin, xmax, ymax) in the crs of the file, read only the
-          rows that intersect it; the file needs a covering bbox (files of
-          BDTopoFilter and Streets since 0.4.0), else geopandas raises a
-          ValueError
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        The file.
+    crs : str, optional
+        CRS of the result, the CRS of the file if None.
+    columns : list of str, optional
+        Columns to read, all if None; the geometry is always read, the index of
+        the file is not (files of urbanstreets have none).
+    bbox : tuple of float, optional
+        ``(xmin, ymin, xmax, ymax)`` in the CRS of the file: only the rows that
+        intersect it are read. The file needs a covering bbox (files of
+        BDTopoFilter and Streets since 0.4.0), else geopandas raises a
+        ValueError.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
     """
     kwargs = {"types_mapper": pd.ArrowDtype}
     options = {}
