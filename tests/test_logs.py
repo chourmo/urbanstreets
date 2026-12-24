@@ -34,6 +34,7 @@ FILTER_STEPS = [
     "set_walk_acces",
     "set_bike_acces",
     "unique_dir_for_no_acces",
+    "bike_paths",
     "merge_arcs",
     "BDTopoFilter",
 ]
@@ -72,14 +73,19 @@ def test_dropped_counts(gpkg, caplog):
     parser = BDTopoParser(gpkg, SCHEMA)
     with caplog.at_level(logging.INFO, logger=us.LOGGER):
         BDTopoFilter(parser, SCHEMA, merge_arcs=False)
-    counts = {}
+    counts, added = {}, 0
     for record in caplog.records:
         message = record.getMessage()
         if " arcs dropped" in message:
             step = message.split(":")[0]
             counts[step] = counts.get(step, 0) + int(message.split()[1])
+        if " arcs added" in message:
+            added = int(message.split()[1])
+            short = message.split("; ")[1].split()[0]
+            counts["short bike paths"] = int(short)
     left = int(caplog.records[-1].getMessage().split()[1])
-    assert len(parser.data) - sum(counts.values()) == left
+    assert counts["bike_paths"] > 0
+    assert len(parser.data) - sum(counts.values()) + added == left
 
 
 def test_no_log_by_default(gpkg, capsys):

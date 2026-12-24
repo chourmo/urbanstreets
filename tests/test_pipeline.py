@@ -33,6 +33,9 @@ in metres from an origin, with Z.
 - F-R: path in a cemetery, restricted walk
 - A-E: bike path, below the avenue
 - E-V: rural road at 80 km/h, open to walk and bikes
+- V-Y: canal street, with a bike path 10 m on its right, joined in its middle by a
+  path: the bike path becomes a lane of the street (a similar path between V and
+  Y), the street is split where the path joins it
 - D-X-E: the end of the avenue is in another commune: not merged at X
 - dropped by the parser: an arc not in service, a DFCI track, a rural unnamed
   path; dropped by the filter: an isolated road, out of the commune layer
@@ -81,6 +84,7 @@ NODES = {
     "R": (100, 200, 10),
     "V": (700, 0, 10),
     "X": (350, 0, 10),
+    "Y": (1000, 0, 10),
     "P": (2000, 0, 0),
     "Q": (2100, 0, 0),
 }
@@ -227,6 +231,25 @@ ARCS = [
         named("Route de la Plage", "99001_0011")
         | {"urbain": False, "vitesse_moyenne_vl": 80},
     ),
+    # a bike path along the canal street, joined by a path in its middle: the bike
+    # path becomes a bike lane on the right of the street, the street is split
+    # where the path joins it, and the path is extended to it
+    ("canal", "VY", named("Rue du Canal", "99001_0012")),
+    (
+        "canal_bike_a",
+        [(700, 0, 10), (710, -10, 10), (850, -10, 10)],
+        PATH | {"nature_de_la_restriction": "Piste cyclable"},
+    ),
+    (
+        "canal_bike_b",
+        [(850, -10, 10), (990, -10, 10), (1000, 0, 10)],
+        PATH | {"nature_de_la_restriction": "Piste cyclable"},
+    ),
+    (
+        "canal_path",
+        [(850, -10, 10), (850, -60, 10)],
+        PATH | named("Allée du Canal", "99001_0013"),
+    ),
     # dropped by the parser
     (
         "in_project",
@@ -372,9 +395,15 @@ def zones(rows: list[dict]) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(df.astype(object), geometry=list(geometry), crs=CRS)
 
 
-def write_gpkg(path: Path) -> None:
+def write_gpkg(path: Path, changes: dict[str, dict] | None = None) -> None:
+    """BD TOPO layers, with the values of changes for some arcs, by key"""
+    route = roads()
+    for key, values in (changes or {}).items():
+        cle = f"TRONROUT{key_cleabs(key):016d}"
+        for col, value in values.items():
+            route.loc[route["cleabs"] == cle, col] = value
     layers = {
-        SCHEMA.route_layer: roads(),
+        SCHEMA.route_layer: route,
         "cimetiere": zones(
             [{"nature": "Militaire", "geometry": zone(50, 50, 150, 250)}]
         ),
@@ -443,6 +472,31 @@ def cache(tmp_path_factory) -> Path:
     folder = tmp_path_factory.mktemp("pipeline")
     gpkg = folder / "bdtopo.gpkg"
     write_gpkg(gpkg)
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
+def bridge_cache(tmp_path_factory) -> Path:
+    # the bike paths along the canal street on a bridge
+    folder = tmp_path_factory.mktemp("bridge")
+    gpkg = folder / "bdtopo.gpkg"
+    level = {SCHEMA.position_sol: "1"}
+    write_gpkg(gpkg, {"canal_bike_a": level, "canal_bike_b": level})
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
+def dead_end_cache(tmp_path_factory) -> Path:
+    # the path that joins the bike paths along the canal street is a dead end
+    # street: its end is an entry, without a road path to the canal street
+    folder = tmp_path_factory.mktemp("dead_end")
+    gpkg = folder / "bdtopo.gpkg"
+    street = {k: DEFAULT[k] for k in PATH} | {"nature": "Route à 1 chaussée"}
+    street["acces_vehicule_leger"] = "Libre"
+    street["sens_de_circulation"] = "Double sens"
+    write_gpkg(gpkg, {"canal_path": street})
     BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
     return folder / "cache"
 
@@ -519,7 +573,13 @@ def test_zone_files(cache):
 
 
 def test_filter_drops(unmerged, parsed):
-    assert kept(parsed) - kept(unmerged) == {"dead_end", "closed_loop", "isolated"}
+    assert kept(parsed) - kept(unmerged) == {
+        "dead_end",
+        "closed_loop",
+        "isolated",
+        "canal_bike_a",
+        "canal_bike_b",
+    }
 
 
 def test_access(unmerged):
@@ -753,6 +813,7 @@ def test_provenance(filtered, parsed, streets_file):
         "components": 0,
         "length": 1000,
         "merge_arcs": True,
+        "bike_paths": True,
         "schema": {},
     }
     assert parsed.attrs["provenance"]["sources"] == prov["sources"]
@@ -799,10 +860,23 @@ def test_geometries(filtered, parsed):
         .groupby("node")[["x", "y"]]
         .first()
     )
-    start = endpoints(filtered.geometry, 0) - nodes.loc[filtered[S]].to_numpy()
-    end = endpoints(filtered.geometry, -1) - nodes.loc[filtered[T]].to_numpy()
-    assert (np.hypot(*start.T) <= TOLERANCE).all()
-    assert (np.hypot(*end.T) <= TOLERANCE).all()
+    ends = pd.concat(
+        [
+            pd.DataFrame(endpoints(filtered.geometry, 0), columns=["x", "y"]).assign(
+                node=filtered[S].to_numpy()
+            ),
+            pd.DataFrame(endpoints(filtered.geometry, -1), columns=["x", "y"]).assign(
+                node=filtered[T].to_numpy()
+            ),
+        ]
+    )
+    # every end of a node at the same place, the nodes of the parser not moved (new
+    # nodes split a road where a path is reconnected)
+    spread = ends.groupby("node")[["x", "y"]].agg(lambda x: x.max() - x.min())
+    assert (spread.to_numpy() <= TOLERANCE).all()
+    old = ends.loc[ends["node"].isin(nodes.index)]
+    diff = old[["x", "y"]].to_numpy() - nodes.loc[old["node"]].to_numpy()
+    assert (np.hypot(*diff.T) <= TOLERANCE).all()
 
 
 # ------------------------------------------------------------------------------------
@@ -936,3 +1010,105 @@ def test_times_cache_the_lengths(streets_file):
     s.length = None
     assert isinstance(s.undirected_graph(), pg.PandasGraph)
     assert s.length == "longueur"
+
+
+# ------------------------------------------------------------------------------------
+# bike paths along a road
+
+
+def rows(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    return df.loc[df["cleabs"] == key_cleabs(key)]
+
+
+def test_bike_paths(unmerged):
+    # the bike path along the canal street is dropped, the one below the avenue
+    # (a 100 m detour) is kept
+    assert rows(unmerged, "canal_bike_a").empty
+    assert rows(unmerged, "canal_bike_b").empty
+    assert len(rows(unmerged, "bike_path")) == 1
+    # the street is split where the path joins it, both parts get the lane on the
+    # right, both ways
+    canal = rows(unmerged, "canal").sort_values(SCHEMA.source)
+    assert len(canal) == 2
+    assert (
+        values(canal["amenagement_cyclable_droit"])
+        == [{"type": "Piste", "sens": None}] * 2
+    )
+    assert canal["amenagement_cyclable_gauche"].isna().all()
+    assert canal[SCHEMA.dir_velo].isna().all()
+    split = set(canal[S]) & set(canal[T])
+    assert len(split) == 1
+    lengths = sorted(canal.geometry.length.round(6))
+    assert lengths == [150.0, 150.0]
+    assert canal.geometry.has_z.all()
+    # the path is extended to the split node
+    path = rows(unmerged, "canal_path").iloc[0]
+    assert split <= {path[S], path[T]}
+    end = shapely.get_coordinates(path.geometry)
+    assert [X0 + 850, Y0] in end.tolist()
+
+
+def test_bike_paths_merged(filtered):
+    # the split parts are not merged again: the path joins them
+    canal = rows(filtered, "canal")
+    assert len(canal) == 2
+    assert (canal[SCHEMA.longueur] == 150).all()
+    assert all(t[0]["cleabs"] == key_cleabs("canal") for t in canal[SCHEMA.troncons])
+
+
+def test_bike_paths_off(cache):
+    df = BDTopoFilter(cache, SCHEMA, merge_arcs=False, bike_paths=False).data
+    assert len(rows(df, "canal_bike_a")) == 1
+    assert len(rows(df, "canal")) == 1
+    assert rows(df, "canal")["amenagement_cyclable_droit"].isna().all()
+
+
+def test_bike_paths_options(cache):
+    # the bike path is 10 m from the street: refused under 5 m
+    df = BDTopoFilter(
+        cache, SCHEMA, merge_arcs=False, bike_paths={"max_distance": 5}
+    ).data
+    assert len(rows(df, "canal_bike_a")) == 1
+    assert len(rows(df, "canal")) == 1
+
+
+def test_bike_paths_few_lanes(cache):
+    # the bike path runs along less than the whole street: no lane, so the path
+    # gets no lane on half of its length and is refused
+    df = BDTopoFilter(cache, SCHEMA, merge_arcs=False, bike_paths={"cover": 1.0}).data
+    assert len(rows(df, "canal_bike_a")) == 1
+    assert len(rows(df, "canal")) == 1
+    options = {"cover": 1.0, "path_cover": 0.0}
+    df = BDTopoFilter(cache, SCHEMA, merge_arcs=False, bike_paths=options).data
+    assert rows(df, "canal_bike_a").empty
+
+
+def test_bike_paths_other_level(bridge_cache):
+    # the street is on another level than the bike paths over 300 m: refused, unless
+    # level_length is longer
+    df = BDTopoFilter(bridge_cache, SCHEMA, merge_arcs=False).data
+    assert len(rows(df, "canal_bike_a")) == 1
+    assert len(rows(df, "canal")) == 1
+    options = {"level_length": 400}
+    df = BDTopoFilter(bridge_cache, SCHEMA, merge_arcs=False, bike_paths=options).data
+    assert rows(df, "canal_bike_a").empty
+
+
+def test_bike_paths_skip(dead_end_cache):
+    # each bike path alone has no road path: transferred with its neighbour, past
+    # the entry of the dead end street, on the second pass only
+    df = BDTopoFilter(dead_end_cache, SCHEMA, merge_arcs=False).data
+    assert rows(df, "canal_bike_a").empty
+    assert rows(df, "canal_bike_b").empty
+    options = {"skip": 0}
+    df = BDTopoFilter(dead_end_cache, SCHEMA, merge_arcs=False, bike_paths=options)
+    assert len(rows(df.data, "canal_bike_a")) == 1
+    assert len(rows(df.data, "canal_bike_b")) == 1
+
+
+def test_bike_paths_without_snap(cache):
+    # no connectors and no free end joined: the bike paths along the canal end on
+    # its nodes, and are still dropped
+    df = BDTopoFilter(cache, SCHEMA, merge_arcs=False, bike_paths={"snap": 0}).data
+    assert rows(df, "canal_bike_a").empty
+    assert len(rows(df, "canal")) == 2

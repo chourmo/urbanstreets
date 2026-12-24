@@ -27,7 +27,8 @@ _AMENAGEMENT = (
     "sinon {{type, sens}} : type Piste, Bande, Mixte (partagé avec les piétons), "
     "Voie verte ou Rampe ; sens vrai dans le sens de la géométrie, faux à "
     "contresens, NA dans les deux sens ; celui de la plus grande longueur d'un "
-    "arc fusionné"
+    "arc fusionné ; une piste qui longe la voie devient son aménagement, dans "
+    "les deux sens"
 )
 _ADRESSE = (
     "Adresses du côté {cote}, NA sans adresse, sinon {{identifiant_voie_ban, "
