@@ -17,7 +17,7 @@ dependencies = [
 license = "MIT"
 name = "urbanstreets"
 requires-python = ">= 3.13"
-version = "0.6.1"
+version = "0.7.0"
 
 [build-system]
 build-backend = "hatchling.build"
@@ -79,7 +79,7 @@ urbanstreets = { path = ".", editable = true }
 
 [tool.pixi.package] 
 name = "urbanstreets"
-version = "0.6.1"
+version = "0.7.0"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"

@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.7.0 (2026-12-24)
 
 - **output** Bike paths along a road become bike lanes of the road
   (`BDTopoFilter(..., bike_paths=True)`, new step `bike_paths` before
