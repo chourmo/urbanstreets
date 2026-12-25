@@ -17,7 +17,8 @@ A network is built in two steps, from a BD TOPO geopackage: see
 
 .. autoclass:: BDTopoRouteSchema
 
-Bike paths along a road become bike lanes of the road, see :doc:`steps`:
+Bike paths and roads reserved to buses along a road become bike lanes and bus
+lanes of the road (``kind="bus"``), see :doc:`steps`:
 
 .. autoclass:: urbanstreets.bikepaths.BikePathOptions
 
@@ -29,6 +30,20 @@ see :doc:`steps`:
 .. autoclass:: urbanstreets.roundabouts.RoundaboutOptions
 
 .. autofunction:: urbanstreets.roundabouts.merge_roundabout_branches
+
+The two carriageways of dual carriageway roads, the eyes and the one way roads
+between two roundabouts move to their middle line, see :doc:`steps`:
+
+.. autoclass:: urbanstreets.dualcarriageways.DualCarriagewayOptions
+
+.. autofunction:: urbanstreets.dualcarriageways.merge_dual_carriageways
+
+The defaults of the thresholds that have the same meaning in several steps:
+
+.. automodule:: urbanstreets.thresholds
+   :members:
+
+.. currentmodule:: urbanstreets
 
 Filtering report
 ----------------

@@ -13,6 +13,13 @@ import pyarrow as pa
 from urbanstreets.base import BDTopoData
 from urbanstreets.bikepaths import BikePathOptions, transfer_bike_paths
 from urbanstreets.columns import COLUMNS
+from urbanstreets.dualcarriageways import (
+    DUAL_COLUMN,
+    DUAL_TYPE,
+    DualCarriagewayOptions,
+    empty_dual_column,
+    merge_dual_carriageways,
+)
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
 from urbanstreets.roundabouts import RoundaboutOptions, merge_roundabout_branches
@@ -71,11 +78,21 @@ class BDTopoFilter(BDTopoData):
     bike_paths : bool or dict, default True
         Transfer the dedicated bike paths that run along a road to the road, as
         bike lanes, see transfer_bike_paths; a dict sets the thresholds, as
-        the fields of BikePathOptions, such as ``{"factor": 1.5}``.
+        the fields of BikePathOptions, such as ``{"max_ratio": 1.5}``.
+    bus_ways : bool or dict, default True
+        Transfer the roads reserved to buses (closed to cars) that run along a
+        road to the road, as bus lanes, with the same rules as the bike paths;
+        a dict sets the thresholds, as the fields of BikePathOptions.
     roundabouts : bool or dict, default True
         Merge the two one way branches between a road and a roundabout into a
         two way arc, see merge_roundabout_branches; a dict sets the thresholds,
         as the fields of RoundaboutOptions, such as ``{"max_length": 50}``.
+    dual_carriageways : bool or dict, default True
+        Move the two one way carriageways of dual carriageway roads to their
+        middle line, as two one way arcs, see merge_dual_carriageways; a dict
+        sets the thresholds, as the fields of DualCarriagewayOptions, such as
+        ``{"max_distance": 30}``. With roundabouts, the branches left at the ends
+        of the carriageways are merged by a second pass (step roundabouts_2).
 
     Attributes
     ----------
@@ -116,7 +133,9 @@ class BDTopoFilter(BDTopoData):
         length: int | None = 1000,
         merge_arcs: bool = True,
         bike_paths: bool | dict = True,
+        bus_ways: bool | dict = True,
         roundabouts: bool | dict = True,
+        dual_carriageways: bool | dict = True,
     ):
         start = time.perf_counter()
         self.parser = None
@@ -154,7 +173,9 @@ class BDTopoFilter(BDTopoData):
                 "length": length,
                 "merge_arcs": merge_arcs,
                 "bike_paths": bike_paths,
+                "bus_ways": bus_ways,
                 "roundabouts": roundabouts,
+                "dual_carriageways": dual_carriageways,
             },
         )
 
@@ -209,15 +230,35 @@ class BDTopoFilter(BDTopoData):
         self.data = self.data.rename(columns=self.schema.rename)
         self.data = self.data.drop(columns=self.schema.drop_columns)
 
+        # lane columns of each side: offsets of the bike lanes, bus lanes
+        self.add_lane_columns()
+
         # dedicated bike paths along a road become bike lanes of the road
         if bike_paths:
             options = bike_paths if isinstance(bike_paths, dict) else {}
             self.transfer_bike_paths(BikePathOptions(**options))
 
+        # roads reserved to buses along a road become bus lanes of the road
+        if bus_ways:
+            options = bus_ways if isinstance(bus_ways, dict) else {}
+            self.transfer_bus_ways(BikePathOptions(**options))
+
         # the two one way branches between a road and a roundabout become one arc
         if roundabouts:
             options = roundabouts if isinstance(roundabouts, dict) else {}
             self.merge_roundabout_branches(RoundaboutOptions(**options))
+
+        # the two carriageways of a dual carriageway road move to their middle line
+        if dual_carriageways:
+            options = dual_carriageways if isinstance(dual_carriageways, dict) else {}
+            self.merge_dual_carriageways(DualCarriagewayOptions(**options))
+            if roundabouts:
+                options = roundabouts if isinstance(roundabouts, dict) else {}
+                self.merge_roundabout_branches(
+                    RoundaboutOptions(**options), step="roundabouts_2"
+                )
+        if DUAL_COLUMN not in self.data:
+            self.data[DUAL_COLUMN] = empty_dual_column(len(self.data), self.data.index)
 
         # merge continuous arcs
         if merge_arcs:
@@ -815,6 +856,18 @@ class BDTopoFilter(BDTopoData):
             ", ".join(f"{k} {v}" for k, v in counts.items()),
         )
 
+    def add_lane_columns(self) -> None:
+        """Empty columns of the lanes of each side that BD TOPO does not give: the
+        offset of the bike lanes, and the bus lanes"""
+        dtypes = {"type": "string[pyarrow]", "sens": "bool[pyarrow]"}
+        for cols in self.schema.side_lanes().values():
+            for field_, col in cols.items():
+                if col not in self.data:
+                    dtype = dtypes.get(field_, "double[pyarrow]")
+                    self.data[col] = pd.Series(
+                        pd.NA, index=self.data.index, dtype=dtype
+                    )
+
     def transfer_bike_paths(self, options: BikePathOptions) -> None:
         """Dedicated bike paths along a road become bike lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths"""
@@ -839,7 +892,7 @@ class BDTopoFilter(BDTopoData):
             c["skip_paths"],
             options.skip,
             c["no_road"],
-            options.factor,
+            options.max_ratio,
             c["too_far"],
             options.max_distance,
             c["other_level"],
@@ -855,12 +908,16 @@ class BDTopoFilter(BDTopoData):
             c["bike_paths_km"] - c["km_dropped"],
         )
         self.logger.info(
-            "bike_paths: %d arcs added by splitting %d roads, %d nodes of paths "
+            "bike_paths: %d arcs added (%d by splitting %d roads, %d by cutting bike "
+            "paths where they leave a road, of %d departures), %d nodes of paths "
             "reconnected to a road; %d short bike paths left dropped (shorter than "
             "%g m: %d dead ends, %d links between roads with a bike route at most "
             "%g m longer), %d arcs left",
+            c["arcs_added"] + c["departure_cuts"],
             c["arcs_added"],
             c["split"],
+            c["departure_cuts"],
+            c["departures"],
             c["reconnected"],
             c["short_links"] + c["short_dead_ends"],
             options.short_length,
@@ -880,19 +937,74 @@ class BDTopoFilter(BDTopoData):
                 ", ".join(str(x) for x in c["short_cleabs"]),
             )
         short = c["short_links"] + c["short_dead_ends"]
-        assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"] - short
+        added = c["arcs_added"] + c["departure_cuts"]
+        assert len(self.data) == before - c["arcs_dropped"] + added - short
 
-    def merge_roundabout_branches(self, options: RoundaboutOptions) -> None:
+    def transfer_bus_ways(self, options: BikePathOptions) -> None:
+        """Roads reserved to buses along a road become bus lanes of the road, see
+        urbanstreets.bikepaths.transfer_bike_paths with the kind bus"""
+        before = len(self.data)
+        self.data, c = transfer_bike_paths(self.data, self.schema, options, "bus")
+        self.logger.info(
+            "bus_ways: %d arcs dropped (%d bus ways, %.1f km, and %d connectors), "
+            "on %d of %d paths between road nodes, and %d of %d paths past "
+            "entries; refused on the first pass: %d without a road path, %d "
+            "farther than %g m, %d on another level, %d with a lane on less than "
+            "%g of the road path; %d bus lanes set (%d sides with a lane kept), %d "
+            "roads opened both ways to buses",
+            c["arcs_dropped"],
+            c["arcs_dropped"] - c["connectors_dropped"],
+            c["km_dropped"],
+            c["connectors_dropped"],
+            c["accepted"],
+            c["paths"],
+            c["skip_accepted"],
+            c["skip_paths"],
+            c["no_road"],
+            c["too_far"],
+            options.max_distance,
+            c["other_level"],
+            c["few_lanes"],
+            options.path_cover,
+            c["lanes"],
+            c["lanes_kept"],
+            c["two_way"],
+        )
+        self.logger.info(
+            "bus_ways: %d arcs added (%d by splitting %d roads, %d by cutting bus "
+            "ways where they leave a road, of %d departures), %d nodes of paths "
+            "reconnected to a road, %d arcs left",
+            c["arcs_added"] + c["departure_cuts"],
+            c["arcs_added"],
+            c["split"],
+            c["departure_cuts"],
+            c["departures"],
+            c["reconnected"],
+            len(self.data),
+        )
+        if c["dropped_cleabs"]:
+            self.logger.debug(
+                "bus_ways: dropped cleabs %s",
+                ", ".join(str(x) for x in c["dropped_cleabs"]),
+            )
+        added = c["arcs_added"] + c["departure_cuts"]
+        assert len(self.data) == before - c["arcs_dropped"] + added
+
+    def merge_roundabout_branches(
+        self, options: RoundaboutOptions, step: str = "roundabouts"
+    ) -> None:
         """The two one way branches between a road and a roundabout become a two
-        way arc, see urbanstreets.roundabouts.merge_roundabout_branches"""
+        way arc, see urbanstreets.roundabouts.merge_roundabout_branches; step is
+        the name of the step in the log"""
         before = len(self.data)
         self.data, c = merge_roundabout_branches(self.data, self.schema, options)
         self.logger.info(
-            "roundabouts: %d pairs of one way branches merged into a two way arc, "
+            "%s: %d pairs of one way branches merged into a two way arc, "
             "of %d found on %d rings (%d triangles, %d junctions); refused: %d "
             "with a one way approach, %d with another road on the ring between "
             "the branches, %d with a branch longer than %g m, %d on another "
             "level, %d with different access, %d farther than %g m apart",
+            step,
             c["merged"],
             c["pairs"],
             c["rings"],
@@ -905,12 +1017,13 @@ class BDTopoFilter(BDTopoData):
             c["refused_level"],
             c["refused_access"],
             c["refused_gap"],
-            options.max_gap,
+            options.max_distance,
         )
         self.logger.info(
-            "roundabouts: %d arcs dropped, %d added (%d ring arcs split, %d new "
+            "%s: %d arcs dropped, %d added (%d ring arcs split, %d new "
             "arcs on a ring node), %d paths reconnected to a new arc, %d paths "
             "between two branches dropped, %d arcs left",
+            step,
             c["arcs_dropped"],
             c["arcs_added"],
             c["ring_split"],
@@ -921,15 +1034,91 @@ class BDTopoFilter(BDTopoData):
         )
         if c["dropped_cleabs"]:
             self.logger.debug(
-                "roundabouts: dropped branches, cleabs %s",
+                "%s: dropped branches, cleabs %s",
                 ", ".join(str(x) for x in c["dropped_cleabs"]),
+                step,
             )
         if c["loop_cleabs"]:
             self.logger.debug(
-                "roundabouts: paths between two branches dropped, cleabs %s",
+                "%s: paths between two branches dropped, cleabs %s",
                 ", ".join(str(x) for x in c["loop_cleabs"]),
+                step,
             )
         assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"]
+
+    def merge_dual_carriageways(self, options: DualCarriagewayOptions) -> None:
+        """The two carriageways of dual carriageway roads move to their middle line,
+        see urbanstreets.dualcarriageways.merge_dual_carriageways"""
+        before = len(self.data)
+        self.data, c = merge_dual_carriageways(self.data, self.schema, options)
+        self.logger.info(
+            "dual_carriageways: %d sections of dual carriageways moved to their "
+            "middle line, of %d runs of %d chains of carriageways within %g m; "
+            "refused: %d with lengths more than %g times different, %d on a "
+            "chain section already paired, %d too short; %d ends moved to the "
+            "node before a ring, %d arcs split at the ends",
+            c["merged"],
+            c["pairs"],
+            c["chains"],
+            options.max_distance,
+            c["refused_ratio"],
+            options.max_ratio,
+            c["refused_overlap"],
+            c["refused_short"],
+            c["ends_moved"],
+            c["arcs_split"],
+        )
+        self.logger.info(
+            "dual_carriageways: %d arcs dropped, %d added (%d one way arcs on "
+            "the middle lines, %d parts of split arcs), %d side roads extended, %d "
+            "junctions merged, %d loops dropped, %d arcs left",
+            c["arcs_dropped"],
+            c["arcs_added"] + c["split_added"],
+            c["arcs_added"],
+            c["split_added"],
+            c["extended"],
+            c["junctions"],
+            c["loops"],
+            len(self.data),
+        )
+        if options.eyes:
+            self.logger.info(
+                "dual_carriageways: %d eyes (one way branches between the same "
+                "nodes, at most %g m) moved to their middle line, of %d found; "
+                "refused: %d farther than %g m apart, with lengths more than %g "
+                "times different, two names or a node inside, %d on a branch "
+                "already paired, %d too short; %d arcs dropped, %d added, %d side "
+                "roads extended, %d junctions merged, %d loops dropped",
+                c["eyes_merged"],
+                options.eye_length,
+                c["eyes_eye_candidates"],
+                c["eyes_eye_refused"],
+                options.max_distance,
+                options.max_ratio,
+                c["eyes_refused_overlap"],
+                c["eyes_refused_short"],
+                c["eyes_arcs_dropped"],
+                c["eyes_arcs_added"] + c["eyes_split_added"],
+                c["eyes_extended"],
+                c["eyes_junctions"],
+                c["eyes_loops"],
+            )
+        if options.rings:
+            self.logger.info(
+                "dual_carriageways: %d pairs of one way roads of opposite directions "
+                "between two roundabouts moved to their middle line, of %d found; "
+                "%d arcs dropped, %d added, %d side roads extended",
+                c["rings_merged"],
+                c["rings_pairs"],
+                c["rings_arcs_dropped"],
+                c["rings_arcs_added"] + c["rings_split_added"],
+                c["rings_extended"],
+            )
+        added, dropped = 0, 0
+        for prefix in ("", "eyes_", "rings_"):
+            added += c.get(f"{prefix}split_added", 0) + c.get(f"{prefix}arcs_added", 0)
+            dropped += c.get(f"{prefix}arcs_dropped", 0)
+        assert len(self.data) == before + added - dropped
 
     # ----------------------------------------------------------------------------------
     # graph based functions
@@ -1061,6 +1250,13 @@ class BDTopoFilter(BDTopoData):
         sc = self.schema
         length = sc.longueur
 
+        # dual carriageways: never merged across sections or sides, positions
+        # along the middle line from the first to the last arc
+        dual = [f"_dc_{x}" for x in ("id", "debut", "fin", "cote", "decalage")]
+        if DUAL_COLUMN not in df:
+            df[DUAL_COLUMN] = empty_dual_column(len(df))
+        df[dual] = df[DUAL_COLUMN].struct.explode().set_axis(dual, axis=1)
+
         # time_vehicule_leger to group vitesse_moyenne_vl
         vitess_col = sc.vitesse_vl
         df[length] = df.geometry.length
@@ -1075,7 +1271,7 @@ class BDTopoFilter(BDTopoData):
 
         # sort and update id with masks
         df = df.sort_values(["id", "pos"]).reset_index(drop=True)
-        unique_cols = sc.merge_unique_cols()
+        unique_cols = sc.merge_unique_cols() + ["_dc_id", "_dc_cote"]
         unique_cols_no_na = sc.merge_unique_cols_no_na()
         df = subset_mergeid(df, unique_cols, unique_cols_no_na, "id", "pos")
 
@@ -1087,7 +1283,24 @@ class BDTopoFilter(BDTopoData):
         agg = sc.merge_aggregation()
         agg.extend([(length, "sum"), ("time_vl", "sum")])
         agg.extend([(x, "min") for x in sc.restriction_fields])
+        agg.extend(
+            [
+                ("_dc_id", "first"),
+                ("_dc_cote", "first"),
+                ("_dc_debut", "min"),
+                ("_dc_fin", "max"),
+                ("_dc_decalage", "first"),
+            ]
+        )
         merged = merge_aggregate(df, "id", agg, skip_nulls=True)
+        merged[DUAL_COLUMN] = pd.arrays.ArrowExtensionArray(
+            pa.StructArray.from_arrays(
+                [to_arrow(merged[x]) for x in dual],
+                names=[x[4:] for x in dual],
+                mask=to_arrow(merged["_dc_id"].isna()),
+            ).cast(DUAL_TYPE)
+        )
+        merged = merged.drop(columns=dual)
 
         # update speed
         merged[vitess_col] = merged[length].div(merged["time_vl"]).round(0)
@@ -1137,7 +1350,7 @@ class BDTopoFilter(BDTopoData):
         )
 
         # bike lanes of each side, {type, sens}: the longest one
-        for name, cols in sc.amenagement_cyclable.items():
+        for name, cols in sc.side_lanes().items():
             fields = list(cols.values())
             rows = longest_rows(df, "id", fields, length)
             lanes = df[fields].iloc[rows.to_numpy()].set_axis(rows.index)
@@ -1250,7 +1463,7 @@ class BDTopoFilter(BDTopoData):
         """Replace the bike lane columns of each side by a struct column {type,
         sens}"""
         df = df.copy()
-        for name, cols in self.schema.amenagement_cyclable.items():
+        for name, cols in self.schema.side_lanes().items():
             struct = self.lane_struct(df, cols)
             df = df.drop(columns=list(cols.values()))
             df[name] = struct
@@ -1259,7 +1472,7 @@ class BDTopoFilter(BDTopoData):
     def reverse(self, df: pd.DataFrame, reverse_col: str) -> pd.DataFrame:
         """Reverse a dataframe with geometry and direction columns"""
 
-        dir_cols = self.schema.reverse_booleans()
+        dir_cols = [c for c in self.schema.reverse_booleans() if c in df]
         # copy, to leave the schema's dict unchanged
         mapper = dict(self.schema.reverse_gauche_droite)
         mapper[self.schema.source] = self.schema.target

@@ -80,9 +80,10 @@ def test_dropped_counts(gpkg, caplog):
             step = message.split(":")[0]
             counts[step] = counts.get(step, 0) + int(message.split()[1])
         if " arcs added" in message:
-            added = int(message.split()[1])
-            short = message.split("; ")[1].split()[0]
-            counts["short bike paths"] = int(short)
+            added += int(message.split()[1])
+            if "short bike paths" in message:
+                short = message.split("; ")[1].split()[0]
+                counts["short bike paths"] = int(short)
     left = int(caplog.records[-1].getMessage().split()[1])
     assert counts["bike_paths"] > 0
     assert len(parser.data) - sum(counts.values()) + added == left

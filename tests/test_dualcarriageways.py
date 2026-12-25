@@ -1,0 +1,298 @@
+"""Merging of dual carriageways, eyes and one way roads between two roundabouts"""
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+
+from urbanstreets import BDTopoRouteSchema
+from urbanstreets.dualcarriageways import (
+    DUAL_COLUMN,
+    DualCarriagewayOptions,
+    merge_dual_carriageways,
+)
+
+SCHEMA = BDTopoRouteSchema()
+
+
+def row(key, points, nodes, **values) -> dict:
+    """An arc open to cars, along its geometry only unless dir_vl is given"""
+    out = {
+        "cleabs": key,
+        SCHEMA.source: nodes[0],
+        SCHEMA.target: nodes[1],
+        SCHEMA.nom_rue: None,
+        SCHEMA.nature_detaillee: None,
+        "chaussee_separee": False,
+        "type_autoroutier": False,
+        SCHEMA.acces_vl: True,
+        SCHEMA.dir_vl: True,
+        SCHEMA.dir_transit: True,
+        SCHEMA.dir_velo: True,
+        SCHEMA.dir_pieton: None,
+        SCHEMA.vitesse_vl: 50,
+        "amenagement_cyclable_gauche": None,
+        "sens_amenagement_cyclable_gauche": None,
+        "amenagement_cyclable_droit": None,
+        "sens_amenagement_cyclable_droit": None,
+        "borne_debut_gauche": "1",
+        "borne_fin_gauche": "9",
+        "geometry": shapely.LineString(points),
+    }
+    out.update(values)
+    return out
+
+
+def two_way(key, points, nodes, **values) -> dict:
+    both = {SCHEMA.dir_vl: None, SCHEMA.dir_transit: None, SCHEMA.dir_velo: None}
+    return row(key, points, nodes, **{**both, **values})
+
+
+def network(rows: list[dict]) -> gpd.GeoDataFrame:
+    df = gpd.GeoDataFrame(rows, crs=2154)
+    bools = [SCHEMA.acces_vl, SCHEMA.dir_vl, SCHEMA.dir_transit, SCHEMA.dir_velo]
+    bools += [SCHEMA.dir_pieton, "chaussee_separee", "type_autoroutier"]
+    bools += ["sens_amenagement_cyclable_gauche", "sens_amenagement_cyclable_droit"]
+    for col in bools:
+        df[col] = df[col].astype("boolean")
+    df[SCHEMA.vitesse_vl] = df[SCHEMA.vitesse_vl].astype("Int32")
+    for col in [SCHEMA.nom_rue, SCHEMA.nature_detaillee]:
+        df[col] = df[col].astype("string")
+    for col in ["amenagement_cyclable_gauche", "amenagement_cyclable_droit"]:
+        df[col] = df[col].astype("string")
+    return df
+
+
+def ends_match(df: gpd.GeoDataFrame) -> bool:
+    """Every node is at one point"""
+    g = np.asarray(df.geometry.array)
+    pts = np.r_[
+        shapely.get_coordinates(shapely.get_point(g, 0)),
+        shapely.get_coordinates(shapely.get_point(g, -1)),
+    ]
+    nodes = np.r_[df[SCHEMA.source].to_numpy(), df[SCHEMA.target].to_numpy()]
+    spread = pd.DataFrame(pts, columns=["x", "y"]).groupby(nodes).agg(np.ptp)
+    return bool((spread.to_numpy() < 1e-9).all())
+
+
+def strong_components(df: gpd.GeoDataFrame) -> int:
+    """Number of strongly connected components of the roads open to cars"""
+    s = df[SCHEMA.source].to_numpy("int64")
+    t = df[SCHEMA.target].to_numpy("int64")
+    dv = df[SCHEMA.dir_vl]
+    f = ~dv.eq(False).fillna(False).to_numpy(bool)
+    b = ~dv.eq(True).fillna(False).to_numpy(bool)
+    nodes, inv = np.unique(np.r_[s, t], return_inverse=True)
+    si, ti = inv[: len(s)], inv[len(s) :]
+    m = coo_matrix(
+        (np.ones(f.sum() + b.sum()), (np.r_[si[f], ti[b]], np.r_[ti[f], si[b]])),
+        shape=(len(nodes), len(nodes)),
+    )
+    return connected_components(m, directed=True, connection="strong")[0]
+
+
+def middle(df: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    return df.loc[df[DUAL_COLUMN].notna()]
+
+
+# an avenue with a central reservation, 20 m wide: the north carriageway runs
+# east, the south one west; a side road leaves the north carriageway at x = 100,
+# two way roads continue the avenue at both ends, linked to both carriageways
+AVENUE = {SCHEMA.nom_rue: "Avenue", "chaussee_separee": True}
+
+
+def avenue(extra=(), **values) -> gpd.GeoDataFrame:
+    a = {**AVENUE, **values}
+    rows = [
+        row("n1", [(0, 10, 0), (100, 10, 1)], (1, 2), **a),
+        row("n2", [(100, 10, 1), (200, 10, 2)], (2, 3), **a),
+        row("s1", [(200, -10, 2), (0, -10, 0)], (4, 5), **a),
+        two_way("side", [(100, 10, 1), (100, 80, 1)], (2, 6)),
+        two_way("west_n", [(-60, 0, 0), (0, 10, 0)], (7, 1)),
+        two_way("west_s", [(-60, 0, 0), (0, -10, 0)], (7, 5)),
+        two_way("east_n", [(200, 10, 2), (260, 0, 2)], (3, 8)),
+        two_way("east_s", [(200, -10, 2), (260, 0, 2)], (4, 8)),
+        two_way("west", [(-60, 0, 0), (-160, 0, 0)], (7, 9)),
+        two_way("east", [(260, 0, 2), (360, 0, 2)], (8, 10)),
+    ]
+    rows.extend(extra)
+    return network(rows)
+
+
+def test_dual_carriageway():
+    df = avenue()
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1
+    new = middle(out)
+    # both directions on the middle line, y = 0
+    assert set(new["cleabs"]) == {"n1", "n2", "s1"}
+    coords = shapely.get_coordinates(np.asarray(new.geometry.array), include_z=True)
+    assert np.allclose(coords[:, 1], 0)
+    dual = new[DUAL_COLUMN].struct.explode()
+    assert dual["id"].nunique() == 1
+    assert set(dual["cote"]) == {"droite", "gauche"}
+    assert np.allclose(dual["decalage"].astype(float), 10)
+    # one way arcs, east along the middle line, west against it
+    north = new.loc[new["cleabs"].isin(["n1", "n2"])]
+    south = new.loc[new["cleabs"] == "s1"]
+    assert north[SCHEMA.dir_vl].all() and not south[SCHEMA.dir_vl].any()
+    # each side cut at its own nodes: the side road meets the north side only
+    assert len(north) == 2 and len(south) == 1
+    assert (dual.loc[new["cleabs"].eq("s1").to_numpy(), "cote"] == "gauche").all()
+    # the side road reaches the middle line
+    side = out.loc[out["cleabs"] == "side"].geometry.iloc[0]
+    assert shapely.get_point(side, 0).equals_exact(shapely.Point(100, 0, 1), 1e-6)
+    assert ends_match(out)
+    assert strong_components(out) == strong_components(df) == 1
+
+
+def test_names_differ():
+    df = avenue()
+    df.loc[df["cleabs"] == "s1", SCHEMA.nom_rue] = "Boulevard"
+    out, c = merge_dual_carriageways(df, SCHEMA, DualCarriagewayOptions(eyes=False))
+    assert c["merged"] == 0
+    assert middle(out).empty
+
+
+def test_too_far():
+    options = DualCarriagewayOptions(max_distance=15, eyes=False)
+    out, c = merge_dual_carriageways(avenue(), SCHEMA, options)
+    assert c["merged"] == 0
+
+
+def test_junction():
+    # a two way link of 20 m joins both carriageways at x = 100: one node
+    df = avenue(
+        extra=[
+            row("s1a", [(200, -10, 2), (100, -10, 1)], (4, 11), **AVENUE),
+            row("s1b", [(100, -10, 1), (0, -10, 0)], (11, 5), **AVENUE),
+            two_way("link", [(100, 10, 1), (100, -10, 1)], (2, 11)),
+            two_way("south", [(100, -10, 1), (100, -80, 1)], (11, 12)),
+        ]
+    )
+    df = df.loc[df["cleabs"] != "s1"]
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1 and c["junctions"] == 1
+    assert "link" not in set(out["cleabs"])
+    side = out.loc[out["cleabs"] == "side"].iloc[0]
+    south = out.loc[out["cleabs"] == "south"].iloc[0]
+    assert side[SCHEMA.source] == south[SCHEMA.source]
+    # both directions are cut at the junction
+    assert len(middle(out)) == 4
+    assert ends_match(out)
+    assert strong_components(out) == 1
+
+
+def eye(**values) -> gpd.GeoDataFrame:
+    """A two way road split around an island between P (0, 0) and Q (100, 0)"""
+    rows = [
+        two_way("west", [(-100, 0, 0), (0, 0, 0)], (1, 2)),
+        row("north", [(0, 0, 0), (50, 8, 0), (100, 0, 0)], (2, 3), **values),
+        row("south", [(100, 0, 0), (50, -8, 0), (0, 0, 0)], (3, 2), **values),
+        two_way("east", [(100, 0, 0), (200, 0, 0)], (3, 4)),
+    ]
+    return network(rows)
+
+
+def test_eye():
+    df = eye()
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 0 and c["eyes_merged"] == 1
+    new = middle(out)
+    assert set(new["cleabs"]) == {"north", "south"}
+    coords = shapely.get_coordinates(np.asarray(new.geometry.array))
+    assert np.allclose(coords[:, 1], 0)
+    offset = new[DUAL_COLUMN].struct.field("decalage").astype(float)
+    assert offset.nunique() == 1 and 0 < offset.iloc[0] < 8
+    assert ends_match(out)
+    assert strong_components(out) == 1
+
+
+def test_eye_refused():
+    # too long, or a node inside the island
+    options = DualCarriagewayOptions(eye_length=50)
+    out, c = merge_dual_carriageways(eye(), SCHEMA, options)
+    assert c["eyes_merged"] == 0 and middle(out).empty
+    inside = two_way("inside", [(50, 2, 0), (50, 8, 0)], (9, 10))
+    df = pd.concat([eye(), network([inside])], ignore_index=True)
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["eyes_merged"] == 0
+    out, c = merge_dual_carriageways(eye(), SCHEMA, DualCarriagewayOptions(eyes=False))
+    assert "eyes_merged" not in c and middle(out).empty
+
+
+def square_ring(x0: float, first: int) -> list[dict]:
+    """A roundabout of 4 arcs, 20 m wide, centred on (x0, 0), counterclockwise
+    from its west node: nodes first (W), first + 1 (S), first + 2 (E), first + 3 (N)
+    """
+    pts = [(x0 - 10, 0, 0), (x0, -10, 0), (x0 + 10, 0, 0), (x0, 10, 0)]
+    ring = {SCHEMA.nature_detaillee: "Rond-point"}
+    return [
+        row(
+            f"ring{first + k}",
+            [pts[k], pts[(k + 1) % 4]],
+            (first + k, first + (k + 1) % 4),
+            **ring,
+        )
+        for k in range(4)
+    ]
+
+
+def ring_roads(go, back) -> gpd.GeoDataFrame:
+    """Two roundabouts 200 m apart, two way roads on their outer sides, and two
+    one way roads between them"""
+    rows = square_ring(0, 1) + square_ring(200, 11)
+    rows += [row("go", *go), row("back", *back)]
+    rows.append(two_way("west", [(-10, 0, 0), (-100, 0, 0)], (1, 21)))
+    rows.append(two_way("east", [(210, 0, 0), (300, 0, 0)], (13, 22)))
+    return network(rows)
+
+
+def same_rings(df: gpd.GeoDataFrame, out: gpd.GeoDataFrame) -> bool:
+    """The ring arcs are unchanged"""
+    ring = out[SCHEMA.nature_detaillee].eq("Rond-point").fillna(False)
+    before = df.loc[df["cleabs"].str.startswith("ring")].set_index("cleabs")
+    after = out.loc[ring].set_index("cleabs").loc[before.index]
+    nodes = [SCHEMA.source, SCHEMA.target]
+    return bool(
+        after.geometry.geom_equals_exact(before.geometry, 0).all()
+        and (after[nodes].to_numpy() == before[nodes].to_numpy()).all()
+    )
+
+
+def test_rings():
+    # one way roads of opposite directions between two roundabouts, from their
+    # north and south nodes, 20 m apart: merged by the third pass, their ring
+    # nodes do not move
+    df = ring_roads(
+        ([(0, 10, 0), (100, 8, 0), (200, 10, 0)], (4, 14)),
+        ([(200, -10, 0), (100, -8, 0), (0, -10, 0)], (12, 2)),
+    )
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["eyes_merged"] == 0 and c["rings_merged"] == 1
+    new = middle(out)
+    assert set(new["cleabs"]) == {"go", "back"}
+    assert set(new[SCHEMA.source]) | set(new[SCHEMA.target]) == {2, 4, 12, 14}
+    assert same_rings(df, out)
+    assert ends_match(out)
+    assert strong_components(out) == 1
+    options = DualCarriagewayOptions(rings=False)
+    out, c = merge_dual_carriageways(df, SCHEMA, options)
+    assert "rings_merged" not in c and middle(out).empty
+
+
+def test_eye_between_ring_nodes():
+    # the same roads from the east node of one roundabout to the west node of the
+    # other: an eye, whose ring nodes do not move either
+    df = ring_roads(
+        ([(10, 0, 0), (100, 8, 0), (190, 0, 0)], (3, 11)),
+        ([(190, 0, 0), (100, -8, 0), (10, 0, 0)], (11, 3)),
+    )
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["eyes_merged"] == 1
+    assert set(middle(out)["cleabs"]) == {"go", "back"}
+    assert same_rings(df, out)
+    assert ends_match(out)
+    assert strong_components(out) == 1

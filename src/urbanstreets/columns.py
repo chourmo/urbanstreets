@@ -24,11 +24,21 @@ _DIRECTION = (
 )
 _AMENAGEMENT = (
     "Aménagement cyclable du côté {cote} de la géométrie, NA sans aménagement, "
-    "sinon {{type, sens}} : type Piste, Bande, Mixte (partagé avec les piétons), "
-    "Voie verte ou Rampe ; sens vrai dans le sens de la géométrie, faux à "
-    "contresens, NA dans les deux sens ; celui de la plus grande longueur d'un "
+    "sinon {{type, sens, decalage}} : type Piste, Bande, Mixte (partagé avec les "
+    "piétons), Voie verte ou Rampe ; sens vrai dans le sens de la géométrie, faux "
+    "à contresens, NA dans les deux sens ; celui de la plus grande longueur d'un "
     "arc fusionné ; une piste qui longe la voie devient son aménagement, dans "
-    "les deux sens"
+    "les deux sens, avec decalage, la distance médiane de la piste à la voie (m), "
+    "NA pour les aménagements de la BD TOPO"
+)
+_VOIE_BUS = (
+    "Voie réservée aux bus du côté {cote} de la géométrie, NA sans voie, sinon "
+    "{{type, sens, decalage}} : une voie réservée aux bus (fermée aux voitures) "
+    "qui longe la voie devient sa voie bus, type Bus ; sens vrai dans le sens de "
+    "la géométrie, faux à contresens, NA dans les deux sens (les bus circulent "
+    "aussi sur la voie dans ce sens) ; decalage, la distance médiane de la voie "
+    "bus à la voie (m) ; les voies bus dessinées sur la voie dans la BD TOPO "
+    "(reserve_aux_bus) restent dans direction_tc"
 )
 _ADRESSE = (
     "Adresses du côté {cote}, NA sans adresse, sinon {{identifiant_voie_ban, "
@@ -137,6 +147,18 @@ COLUMNS = {
     },
     "amenagement_cyclable_gauche": {"description": _AMENAGEMENT.format(cote="gauche")},
     "amenagement_cyclable_droit": {"description": _AMENAGEMENT.format(cote="droit")},
+    "voie_bus_gauche": {"description": _VOIE_BUS.format(cote="gauche")},
+    "voie_bus_droit": {"description": _VOIE_BUS.format(cote="droit")},
+    "double_chaussee": {
+        "description": "Double chaussée, NA pour une voie ordinaire, sinon {id, debut, "
+        "fin, cote, decalage} : les deux chaussées d'une voie à terre-plein central "
+        "sont ramenées sur leur ligne médiane, en deux arcs à sens unique de sens "
+        "opposés ; id du tronçon de double chaussée (le même pour les deux sens), "
+        "debut et fin de l'arc le long de la ligne médiane (m), cote de la chaussée "
+        "(droite pour celle qui suit le sens de la ligne médiane, gauche pour "
+        "l'autre), decalage de la chaussée par rapport à la ligne médiane (m, "
+        "distance médiane)"
+    },
     "lineaire": {
         "description": "Détail des valeurs qui changent le long de l'arc, NA si "
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "

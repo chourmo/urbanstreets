@@ -630,7 +630,9 @@ class Streets:
         end segments, 180 for a straight continuation. Each street end chooses
         the other street of the node with the largest angle; two streets are
         linked if they choose each other and their angle is larger than
-        ``angle_threshold``.
+        ``angle_threshold``. On equal angles (the two one way arcs of a dual
+        carriageway share their geometry), a street prefers the one that keeps
+        the direction of cars: one way into the node, the other one out of it.
 
         Parameters
         ----------
@@ -653,6 +655,9 @@ class Streets:
         df = self.data if mask is None else self.data.loc[mask]
         n = len(df)
         from_vec, to_vec = self._end_vectors(df.geometry)
+        # car traffic at each end: 1 out of the node, -1 into it, 0 both ways
+        dv = df[self.dir_vl].astype("boolean")
+        along = np.where(dv.isna(), 0, np.where(dv.fillna(False), 1, -1))
 
         # one row per arc end: arc position, node and unit vector leaving the node
         ends = pd.DataFrame(
@@ -663,6 +668,7 @@ class Streets:
                 ),
                 "x": np.concatenate([from_vec[:, 0], to_vec[:, 0]]),
                 "y": np.concatenate([from_vec[:, 1], to_vec[:, 1]]),
+                "flow": np.concatenate([along, -along]),
             }
         )
         ends["end"] = np.arange(len(ends))
@@ -672,10 +678,17 @@ class Streets:
         pairs = pairs.loc[pairs["arc"] != pairs["arc_other"]]
         cos = pairs["x"] * pairs["x_other"] + pairs["y"] * pairs["y_other"]
         pairs["angle"] = np.degrees(np.arccos(cos.clip(-1, 1)))
+        # ranked by the cosine, rounded: the same geometry cut at other points
+        # gives the same direction up to the precision of the coordinates
+        pairs["rank"] = cos.round(9)
+        # -1 when cars go in by one arc and out by the other, 1 against them
+        pairs["against"] = pairs["flow"] * pairs["flow_other"]
 
-        # best pair of each end, the smallest other end on ties
+        # best pair of each end: largest angle, then along the cars, then the
+        # smallest other end
         best = pairs.sort_values(
-            ["end", "angle", "end_other"], ascending=[True, False, True]
+            ["end", "rank", "against", "end_other"],
+            ascending=[True, True, True, True],
         ).drop_duplicates("end")
 
         # links: mutual best pairs above the threshold, each pair once
