@@ -206,7 +206,7 @@ def test_directions_of_modes():
     ("kwargs", "options", "reason"),
     [
         ({}, RoundaboutOptions(max_length=30), "length"),
-        ({}, RoundaboutOptions(max_gap=10), "gap"),
+        ({}, RoundaboutOptions(max_distance=10), "gap"),
         ({"exit_": {SCHEMA.acces_transit: True}}, None, "access"),
         ({"entry": {SCHEMA.position_sol: 1}}, None, "level"),
         ({"approach": {SCHEMA.dir_vl: True}}, None, "approach"),
@@ -293,4 +293,45 @@ def test_middle_line_stops_at_the_ring():
     ring1a = out.loc[out["cleabs"] == "ring1a"]
     assert len(ring1a) == 2
     assert new[SCHEMA.target] in set(ring1a[SCHEMA.target])
+    assert ends_match(out)
+
+
+def test_middle_line_does_not_reach_the_ring():
+    # the ring bends inwards between b and a: the middle line ends before the
+    # ring, its last point moves to its projection on the ring
+    ring = {SCHEMA.nature_detaillee: "Rond-point"}
+    t, t_node = (3, -15, 1), max(NODES.values()) + 1
+    rows = [row(k, (a, b), **ring) for k, a, b in RING if k != "ring1"]
+    rows.append(
+        row(
+            "ring1a",
+            ("SW", "SE"),
+            **ring,
+            **{SCHEMA.target: t_node},
+            geometry=shapely.LineString([POINTS["SW"], t]),
+        )
+    )
+    rows.append(
+        row(
+            "ring1b",
+            ("SW", "SE"),
+            **ring,
+            **{SCHEMA.source: t_node},
+            geometry=shapely.LineString([t, POINTS["SE"]]),
+        )
+    )
+    rows.append(row("entry", ("V", "SE")))
+    rows.append(row("exit", ("SW", "V")))
+    rows.append(row("approach", ("V", "Z"), **{SCHEMA.dir_vl: None}))
+    df = network(rows)
+    out, c = merge_roundabout_branches(df, SCHEMA, RoundaboutOptions(snap=0.5))
+    assert c["merged"] == 1
+    new = out.loc[out["cleabs"] == "entry"].iloc[0]
+    end = shapely.get_point(new.geometry, -1)
+    ring_line = shapely.union_all(df.loc[df["cleabs"].str.startswith("ring1")].geometry)
+    assert shapely.distance(end, ring_line) < 1e-6
+    projected = shapely.line_interpolate_point(
+        ring_line, shapely.line_locate_point(ring_line, shapely.Point(0, -18))
+    )
+    assert shapely.distance(end, projected) < 1e-6
     assert ends_match(out)

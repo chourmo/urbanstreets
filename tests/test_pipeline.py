@@ -502,6 +502,33 @@ def dead_end_cache(tmp_path_factory) -> Path:
 
 
 @pytest.fixture(scope="module")
+def bus_cache(tmp_path_factory) -> Path:
+    # the dedicated ways along the canal street are roads reserved to buses
+    folder = tmp_path_factory.mktemp("bus")
+    gpkg = folder / "bdtopo.gpkg"
+    bus = {k: DEFAULT[k] for k in PATH} | {
+        "vitesse_moyenne_vl": 0,
+        "reserve_aux_bus": "Double sens",
+        "nature_de_la_restriction": None,
+    }
+    write_gpkg(gpkg, {"canal_bike_a": bus, "canal_bike_b": bus})
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
+def departure_cache(tmp_path_factory) -> Path:
+    # the second bike path along the canal street leaves it at x = 990 and goes
+    # to the end of the path that joins it, 60 m from the street
+    folder = tmp_path_factory.mktemp("departure")
+    gpkg = folder / "bdtopo.gpkg"
+    geom = line([(850, -10, 10), (990, -10, 10), (990, -60, 10), (850, -60, 10)])
+    write_gpkg(gpkg, {"canal_bike_b": {"geometry": geom}})
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
+    return folder / "cache"
+
+
+@pytest.fixture(scope="module")
 def metadata_cache(tmp_path_factory) -> Path:
     folder = tmp_path_factory.mktemp("metadata")
     gpkg = folder / "bdtopo.gpkg"
@@ -649,7 +676,11 @@ def test_merge(filtered, unmerged):
     assert merged["largeur_de_chaussee"] == 7.0
     assert merged["nombre_de_voies"] == 2
     # bike lanes of each side: {type, sens}, sens True along the geometry
-    assert merged["amenagement_cyclable_droit"] == {"type": "Bande", "sens": True}
+    assert merged["amenagement_cyclable_droit"] == {
+        "type": "Bande",
+        "sens": True,
+        "decalage": None,
+    }
     assert pd.isna(merged["amenagement_cyclable_gauche"])
     # the smallest restriction, Na without restriction
     assert merged[SCHEMA.restriction]["hauteur"] == 3.5
@@ -663,7 +694,10 @@ def test_merge(filtered, unmerged):
         {"valeur": 9.0, "entre": [0.5, 1.0]},
     ]
     assert lineaire["amenagement_cyclable_droit"] == [
-        {"valeur": {"type": "Bande", "sens": True}, "entre": [0.5, 1.0]}
+        {
+            "valeur": {"type": "Bande", "sens": True, "decalage": None},
+            "entre": [0.5, 1.0],
+        }
     ]
     hauteur = [r["valeur"]["hauteur"] for r in lineaire[SCHEMA.restriction]]
     assert hauteur == [3.5]
@@ -727,7 +761,11 @@ def test_split_linear(filtered):
     # simple values of each part
     assert (bc["largeur_de_chaussee"], cd["largeur_de_chaussee"]) == (7.0, 9.0)
     assert pd.isna(bc["amenagement_cyclable_droit"])
-    assert cd["amenagement_cyclable_droit"] == {"type": "Bande", "sens": True}
+    assert cd["amenagement_cyclable_droit"] == {
+        "type": "Bande",
+        "sens": True,
+        "decalage": None,
+    }
     assert bc[SCHEMA.restriction]["hauteur"] == 3.5
     assert pd.isna(cd[SCHEMA.restriction])
     assert bc["nombre_de_voies"] == cd["nombre_de_voies"] == 2
@@ -796,7 +834,7 @@ def test_provenance(filtered, parsed, streets_file):
     prov = filtered.attrs["provenance"]
     assert ph.validate(prov) == []
     assert prov["producer"]["name"] == "urbanstreets"
-    assert prov["producer"]["format_version"] == "0.5"
+    assert prov["producer"]["format_version"] == "0.6"
     software = prov["software"]
     assert set(software) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
     # the file name only, never its folder; the test name is not an IGN name
@@ -814,7 +852,9 @@ def test_provenance(filtered, parsed, streets_file):
         "length": 1000,
         "merge_arcs": True,
         "bike_paths": True,
+        "bus_ways": True,
         "roundabouts": True,
+        "dual_carriageways": True,
         "schema": {},
     }
     assert parsed.attrs["provenance"]["sources"] == prov["sources"]
@@ -1028,12 +1068,12 @@ def test_bike_paths(unmerged):
     assert rows(unmerged, "canal_bike_b").empty
     assert len(rows(unmerged, "bike_path")) == 1
     # the street is split where the path joins it, both parts get the lane on the
-    # right, both ways
+    # right, both ways, 10 m from the street
     canal = rows(unmerged, "canal").sort_values(SCHEMA.source)
     assert len(canal) == 2
     assert (
         values(canal["amenagement_cyclable_droit"])
-        == [{"type": "Piste", "sens": None}] * 2
+        == [{"type": "Piste", "sens": None, "decalage": 10.0}] * 2
     )
     assert canal["amenagement_cyclable_gauche"].isna().all()
     assert canal[SCHEMA.dir_velo].isna().all()
@@ -1113,3 +1153,43 @@ def test_bike_paths_without_snap(cache):
     df = BDTopoFilter(cache, SCHEMA, merge_arcs=False, bike_paths={"snap": 0}).data
     assert rows(df, "canal_bike_a").empty
     assert len(rows(df, "canal")) == 2
+
+
+def test_bus_ways(bus_cache):
+    # the bus ways along the canal street become a bus lane on its right, both
+    # ways, 10 m from the street; not with bus_ways=False
+    df = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False).data
+    assert rows(df, "canal_bike_a").empty
+    assert rows(df, "canal_bike_b").empty
+    canal = rows(df, "canal")
+    assert len(canal) == 2
+    assert (
+        values(canal["voie_bus_droit"])
+        == [{"type": "Bus", "sens": None, "decalage": 10.0}] * 2
+    )
+    assert canal["voie_bus_gauche"].isna().all()
+    assert canal["amenagement_cyclable_droit"].isna().all()
+    df = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False, bus_ways=False).data
+    assert len(rows(df, "canal_bike_a")) == 1
+    assert rows(df, "canal")["voie_bus_droit"].isna().all()
+
+
+def test_partial_transfer(departure_cache):
+    # the bike path that leaves the street is cut 40 m from it: the part along
+    # the street is transferred with the first bike path, the rest is joined to
+    # the end of the street
+    df = BDTopoFilter(departure_cache, SCHEMA, merge_arcs=False).data
+    assert rows(df, "canal_bike_a").empty
+    canal = rows(df, "canal")
+    assert len(canal) == 2
+    assert all(v["type"] == "Piste" for v in canal["amenagement_cyclable_droit"])
+    left = rows(df, "canal_bike_b")
+    assert len(left) == 1
+    end = shapely.get_coordinates(left.geometry.iloc[0])
+    assert [X0 + 1000, Y0] in end.tolist()
+    assert [X0 + 990, Y0 - 40] in end.round(6).tolist()
+    # without the cut, the bike paths are not transferred
+    options = {"departure_length": 0}
+    df = BDTopoFilter(departure_cache, SCHEMA, merge_arcs=False, bike_paths=options)
+    assert len(rows(df.data, "canal_bike_a")) == 1
+    assert rows(df.data, "canal")["amenagement_cyclable_droit"].isna().all()

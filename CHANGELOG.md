@@ -4,6 +4,73 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.9.0 (2026-12-25)
+
+- **output** The two carriageways of dual carriageway roads move to their middle
+  line (`BDTopoFilter(..., dual_carriageways=True)`, new step
+  `dual_carriageways` after `roundabouts`): the named one way roads open to
+  cars with `chaussee_separee` (outside rings, bretelles and motorways) are
+  joined into chains, two chains of the same name and opposite directions are
+  paired where they stay within 40 m, and each paired section becomes two one
+  way arcs of opposite directions on the middle line
+  (`geometryhelpers.median_line`), each one cut at the nodes of its own side, so
+  that the network keeps the same turns. Each arc keeps the attributes of its
+  carriageway. Side roads are extended to the middle line, the two nodes of a
+  junction joined by a two way arc of at most 40 m become one. Ring nodes never
+  move. A second pass merges the eyes (two one way branches between the same
+  nodes, at most 300 m, no node inside), a third one the one way roads of
+  opposite directions between the same two roundabouts. A second pass of
+  roundabout branches (`roundabouts_2`) merges the branches left at the ends of
+  the carriageways. On R93: 2,156 sections of dual carriageways, 2,052 eyes,
+  56 pairs between roundabouts and 170 more roundabout pairs; the network has
+  715,461 arcs, and the filter takes about 29 s. Thresholds are set with a dict
+  (`dual_carriageways={"max_distance": 30}`, fields of
+  `urbanstreets.dualcarriageways.DualCarriagewayOptions`, with `eyes` and
+  `rings` to skip a pass); `dual_carriageways=False` keeps the former network.
+- **output** New column `double_chaussee` `{id, debut, fin, cote, decalage}`:
+  the section (the same id for both directions), the positions of the arc along
+  the middle line, the side of the carriageway and its distance to the middle
+  line. `merge_arcs` merges the arcs of the same section and side only.
+- **output** Roads reserved to buses (closed to cars, open to buses) that run
+  along a road become a bus lane of the road (`BDTopoFilter(..., bus_ways=True)`,
+  new step `bus_ways` after `bike_paths`), with the rules of the bike paths, in
+  the direction of the bus way: new columns `voie_bus_gauche`, `voie_bus_droit`
+  `{type, sens, decalage}`. On R93, 542 bus ways (45.8 km) become bus lanes.
+  `transfer_bike_paths(..., kind="bus")` does it.
+- **output** The bike lanes get `decalage`, the distance in metres of a bike path
+  moved to the road (`amenagement_cyclable_*` `{type, sens, decalage}`, NA for
+  the lanes of BD TOPO).
+- **output** Partial transfer: a bike path (or bus way) that runs along a road
+  over at least 20 m, then leaves it over at least 20 m, is cut at its last
+  point within 40 m of the road, and the part along the road is compared alone
+  (`BikePathOptions.departure_length`, 0 for no cut).
+- **output** The maximum distance between a bike path and its road goes from 30
+  to 40 m (`BikePathOptions.max_distance`). On R93, with the partial transfer,
+  671.5 km of bike paths become lanes instead of 627 km.
+- **output** Thresholds of the merging steps: the defaults shared by several
+  steps come from `urbanstreets.thresholds` (`PARALLEL_DISTANCE` 40 m,
+  `LENGTH_RATIO` 1.25, `NODE_SNAP` 3 m, `CUT_SNAP` 10 m, `MIN_LENGTH` 20 m).
+  Breaking: `RoundaboutOptions.max_gap` is renamed `max_distance`, its default
+  goes from 30 to 40 m (on R93, 6,236 pairs merged instead of 6,171, the longest
+  new arc is 96 m), and `BikePathOptions.factor` is renamed `max_ratio`: dicts
+  passed to `BDTopoFilter` (`roundabouts={"max_gap": ...}`,
+  `bike_paths={"factor": ...}`) must use the new names.
+- Format version 0.6 (`double_chaussee`, `voie_bus_*`, `decalage` of the lanes).
+- `Streets.strokes`: on equal angles, a street end prefers the street that
+  keeps the direction of cars (one way into the node, the other one out of it),
+  and angles are compared on their rounded cosine: the two one way arcs of a
+  dual carriageway share their geometry, and a stroke no longer goes from one
+  direction to the other at their common nodes (on R93, 8 links between the two
+  sides of a section instead of 437, all at hairpin ends).
+- The merging of roundabout branches no longer fails when no middle line of a
+  batch crosses its ring.
+- The transfer of bike paths and the merging of roundabout branches are
+  vectorized: the transfer of bike paths is about 1.8 times faster on R93, with
+  the same result.
+- geometryhelpers 0.4.14 (`end_coordinates`, `join_lines`, `extend_lines`,
+  `distance_profile`, `nearest_points`) and pandasgraph 1.1.0
+  (`directed_chains`, `node_groups`) or later are required.
+
 ## 0.8.0 (2026-12-25)
 
 - **output** The two one way branches between a road and a roundabout become one

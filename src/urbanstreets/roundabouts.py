@@ -24,9 +24,11 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
+import pyarrow as pa
 import shapely
 
 from urbanstreets.schema import BDTopoRouteSchema
+from urbanstreets.thresholds import NODE_SNAP, PARALLEL_DISTANCE
 
 
 @dataclass
@@ -37,7 +39,7 @@ class RoundaboutOptions:
     ----------
     max_length : float, default 100.0
         Maximum length, in metres, of the longest branch of a pair.
-    max_gap : float, default 30.0
+    max_distance : float, default 40.0
         Maximum Hausdorff distance, in metres, between the two branches.
     snap : float, default 3.0
         A new node closer than this distance, in metres, to an existing node
@@ -49,8 +51,8 @@ class RoundaboutOptions:
     """
 
     max_length: float = 100.0
-    max_gap: float = 30.0
-    snap: float = 3.0
+    max_distance: float = PARALLEL_DISTANCE
+    snap: float = NODE_SNAP
     max_arcs: int = 20
 
 
@@ -128,29 +130,6 @@ def merge_roundabout_branches(
     df, built = net.rebuild(pairs, options)
     counts.update(built)
     return df, counts
-
-
-def _chain_lines(
-    geoms: np.ndarray, arcs: np.ndarray, reverse: np.ndarray, chain: np.ndarray
-) -> np.ndarray:
-    """LineStrings joining arcs in order, each one reversed if asked: arcs are
-    given chain after chain (chain numbers from 0, sorted), and the end of an
-    arc is the start of the next one of its chain"""
-    include_z = bool(shapely.has_z(geoms[arcs]).all())
-    coords, idx = shapely.get_coordinates(
-        geoms[arcs], include_z=include_z, return_index=True
-    )
-    count = np.bincount(idx, minlength=len(arcs))
-    start = np.cumsum(count) - count
-    rank = np.arange(len(idx)) - start[idx]
-    take = np.where(
-        reverse[idx], start[idx] + count[idx] - 1 - rank, np.arange(len(idx))
-    )
-    coords = coords[take]
-    # the first point of an arc is the last one of the previous arc of its chain
-    first = np.r_[True, chain[1:] != chain[:-1]]
-    keep = (rank > 0) | first[idx]
-    return shapely.linestrings(coords[keep], indices=chain[idx][keep])
 
 
 class _Network:
@@ -396,7 +375,7 @@ class _Network:
         entry = self.branch_lines(pairs["branch_e"].to_numpy())
         exit_ = self.branch_lines(pairs["branch_x"].to_numpy())
         gap = shapely.hausdorff_distance(entry, exit_)
-        refuse(gap > options.max_gap, "gap")
+        refuse(gap > options.max_distance, "gap")
 
         # the middle line of the branches, from V, and where it meets the ring
         median = gh.median_line(
@@ -417,7 +396,10 @@ class _Network:
         has, chain = np.unique(sections["pair"].to_numpy(), return_inverse=True)
         arcs = sections["arc"].to_numpy()
         # sections follow traffic: arcs one way against their geometry are reversed
-        return _chain_lines(self.geo, arcs, self.one_bwd[arcs], chain), has
+        lines = gh.join_lines(
+            gpd.GeoSeries(self.geo[arcs]), chain, reverse=self.one_bwd[arcs]
+        )
+        return lines.to_numpy(), has
 
     def crossings(
         self, pairs: pd.DataFrame, median: np.ndarray
@@ -442,7 +424,9 @@ class _Network:
             points, owner = shapely.points(xy), owner[k]
             along = shapely.line_locate_point(med[owner], points)
             order = np.lexsort((along, owner))
-            first = order[np.r_[True, owner[order][1:] != owner[order][:-1]]]
+            # first crossing of each middle line (none may cross)
+            starts = np.r_[True, owner[order][1:] != owner[order][:-1]]
+            first = order[starts[: len(order)]]
             end = shapely.get_point(med, -1)
             end[owner[first]] = points[first]
             med_end[has[owner[first]]] = along[first]
@@ -467,12 +451,11 @@ class _Network:
             ["chain", "step"], ascending=[True, False]
         )
         # an arc along the walk goes from the ring toward V: reversed
-        return _chain_lines(
-            self.geo,
-            m["arc"].to_numpy(),
-            m["along"].to_numpy(),
+        return gh.join_lines(
+            gpd.GeoSeries(self.geo[m["arc"].to_numpy()]),
             m["chain"].to_numpy(),
-        )
+            reverse=m["along"].to_numpy(),
+        ).to_numpy()
 
     # ----------------------------------------------------------------------------
     # rebuild
@@ -519,17 +502,27 @@ class _Network:
             to_node = dict(
                 zip(inner["node"].tolist(), inner["to_node"].tolist(), strict=True)
             )
-            nodes = inner["node"].to_numpy()
-            ends = np.flatnonzero(np.isin(src, nodes) | np.isin(tgt, nodes))
-            for arc in np.setdiff1d(ends, drop):
-                for arr, at_start in ((src, True), (tgt, False)):
-                    node = int(arr[arc])
-                    if node not in to_node:
-                        continue
-                    target = to_node[node]
-                    geoms[arc] = _extend(geoms[arc], at_start, point_of[target])
-                    arr[arc] = target
-                    moved.add(int(arc))
+            to_node = pd.Series(to_node)
+            point_of = pd.Series(point_of)
+            others = np.ones(len(src), dtype=bool)
+            others[drop] = False
+            at_src = others & np.isin(src, to_node.index)
+            at_tgt = others & np.isin(tgt, to_node.index)
+            touched = np.flatnonzero(at_src | at_tgt)
+            new_src = np.where(at_src, to_node.reindex(src).to_numpy(), src)
+            new_tgt = np.where(at_tgt, to_node.reindex(tgt).to_numpy(), tgt)
+            new_src, new_tgt = new_src.astype("int64"), new_tgt.astype("int64")
+            geoms[touched] = gh.extend_lines(
+                gpd.GeoSeries(geoms[touched]),
+                start=np.where(
+                    at_src[touched], point_of.reindex(new_src[touched]).to_numpy(), None
+                ),
+                end=np.where(
+                    at_tgt[touched], point_of.reindex(new_tgt[touched]).to_numpy(), None
+                ),
+            ).to_numpy()
+            src, tgt = new_src, new_tgt
+            moved = set(touched.tolist())
 
         # a path between the two branches now joins a node to itself
         moved = np.array(sorted(moved), dtype="int64")
@@ -563,8 +556,9 @@ class _Network:
     def points(self, nodes: np.ndarray) -> np.ndarray:
         """Points of nodes: new ones, or the end of an arc"""
         out = np.empty(len(nodes), dtype=object)
-        new = np.array([n in self.new_points for n in nodes.tolist()], dtype=bool)
-        out[new] = [self.new_points[n] for n in nodes[new].tolist()]
+        known = pd.Series(self.new_points, dtype=object)
+        new = np.isin(nodes, known.index)
+        out[new] = known.reindex(nodes[new]).to_numpy()
         old = np.flatnonzero(~new)
         if len(old):
             n = len(self.src)
@@ -760,6 +754,11 @@ class _Network:
         rows[sc.source] = pd.array(from_node, dtype=df[sc.source].dtype)
         rows[sc.target] = pd.array(to_node, dtype=df[sc.target].dtype)
         rows[self.address_cols("debut") + self.address_cols("fin")] = pd.NA
+        # a two way arc is not one carriageway of a dual carriageway road
+        if "double_chaussee" in rows:
+            rows["double_chaussee"] = pd.arrays.ArrowExtensionArray(
+                pa.nulls(len(rows), type=rows["double_chaussee"].dtype.pyarrow_dtype)
+            )
         return rows.set_geometry(gpd.GeoSeries(geom, index=rows.index, crs=df.crs))
 
     def new_attributes(self, pairs: pd.DataFrame, arcs: pd.DataFrame) -> dict:
@@ -851,22 +850,21 @@ class _Network:
                 df[cols[name]["type"]].iloc[arcs].to_numpy(dtype=object, na_value=None),
                 pd.array(df[cols[name]["sens"]].iloc[arcs], dtype="boolean"),
             )
-        right = np.where(
-            along_traffic, "amenagement_cyclable_droit", "amenagement_cyclable_gauche"
-        )
-        left = np.where(
-            along_traffic, "amenagement_cyclable_gauche", "amenagement_cyclable_droit"
-        )
-        kind = np.empty(len(arcs), dtype=object)
-        sens = pd.array([pd.NA] * len(arcs), dtype="boolean")
-        for i in range(len(arcs)):
-            for side in (right[i], left[i]):
-                t, s = sides[side][0][i], sides[side][1][i]
-                if t is not None:
-                    kind[i] = t
-                    # sens is along the geometry of the arc
-                    sens[i] = s if pd.isna(s) else (s == bool(along_traffic[i]))
-                    break
+        g_type, g_sens = sides["amenagement_cyclable_gauche"]
+        d_type, d_sens = sides["amenagement_cyclable_droit"]
+        # the right side in the direction of traffic is the right side of the
+        # geometry when the arc runs along traffic
+        on_right = np.asarray(along_traffic, dtype=bool)
+        right_type = np.where(on_right, d_type, g_type)
+        left_type = np.where(on_right, g_type, d_type)
+        right_sens = pd.array(np.where(on_right, d_sens, g_sens), dtype="boolean")
+        left_sens = pd.array(np.where(on_right, g_sens, d_sens), dtype="boolean")
+        use_right = pd.notna(right_type)
+        kind = np.where(use_right, right_type, left_type)
+        kind = np.where(pd.isna(kind), None, kind).astype(object)
+        s = pd.array(np.where(use_right, right_sens, left_sens), dtype="boolean")
+        # sens is along the geometry of the arc: relative to traffic now
+        sens = s == pd.array(np.asarray(along_traffic, dtype=bool), dtype="boolean")
         return kind, sens
 
 
@@ -880,15 +878,3 @@ def _replace_last(lines: np.ndarray, points: np.ndarray) -> np.ndarray:
         p[:, 2] = np.where(np.isnan(p[:, 2]), coords[last, 2], p[:, 2])
     coords[last] = p
     return shapely.linestrings(coords, indices=idx)
-
-
-def _extend(line, at_start: bool, point) -> shapely.LineString:
-    """Line with a point added at its start or end"""
-    coords = shapely.get_coordinates(line, include_z=shapely.has_z(line))
-    p = shapely.get_coordinates(point, include_z=shapely.has_z(point))
-    if p.shape[1] < coords.shape[1]:
-        z = coords[:1, 2:] if at_start else coords[-1:, 2:]
-        p = np.c_[p, z]
-    elif p.shape[1] > coords.shape[1]:
-        p = p[:, : coords.shape[1]]
-    return shapely.linestrings(np.vstack([p, coords] if at_start else [coords, p]))

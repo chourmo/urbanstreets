@@ -422,6 +422,24 @@ def test_strokes_loop_and_repeated_vertex(streets):
     assert strokes.loc[5] == strokes.loc[6]
 
 
+def test_strokes_dual_carriageway():
+    # two one way arcs of opposite directions on each of two parts of a middle
+    # line, a side road at their common node: equal angles, each arc continues
+    # with the arc of its own direction
+    df = make_data().iloc[[1, 1, 1, 1, 0]].reset_index(drop=True)
+    west, east = [(0, 0, 0), (100, 0, 0)], [(100, 0, 0), (200, 0, 0)]
+    df["geometry"] = [
+        shapely.LineString(g)
+        for g in (west, east, west, east, [(100, 0, 0), (100, 100, 0)])
+    ]
+    df["source"], df["target"] = [1, 2, 1, 2, 2], [2, 3, 2, 3, 4]
+    df[SCHEMA.dir_vl] = pd.array([False, True, True, False, None], dtype="boolean")
+    strokes = Streets(df).strokes()
+    assert strokes[1] == strokes[2] and strokes[0] == strokes[3]
+    assert strokes[0] != strokes[1]
+    assert strokes[4] not in {strokes[0], strokes[1]}
+
+
 def test_strokes_errors(streets):
     streets.data.loc[5, "geometry"] = shapely.LineString([(1000, 0), (1000, 0)])
     with pytest.raises(ValueError, match="single distinct vertex"):

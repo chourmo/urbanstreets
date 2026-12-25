@@ -430,6 +430,18 @@ class BDTopoRouteSchema:
             "amenagement_cyclable_gauche": "amenagement_cyclable_droit",
             "sens_amenagement_cyclable_droit": "sens_amenagement_cyclable_gauche",
             "sens_amenagement_cyclable_gauche": "sens_amenagement_cyclable_droit",
+            "decalage_amenagement_cyclable_droit": (
+                "decalage_amenagement_cyclable_gauche"
+            ),
+            "decalage_amenagement_cyclable_gauche": (
+                "decalage_amenagement_cyclable_droit"
+            ),
+            "voie_bus_droit": "voie_bus_gauche",
+            "voie_bus_gauche": "voie_bus_droit",
+            "sens_voie_bus_droit": "sens_voie_bus_gauche",
+            "sens_voie_bus_gauche": "sens_voie_bus_droit",
+            "decalage_voie_bus_droit": "decalage_voie_bus_gauche",
+            "decalage_voie_bus_gauche": "decalage_voie_bus_droit",
             "commune_droite": "commune_gauche",
             "commune_gauche": "commune_droite",
             # reversing swaps both the sides and the ends of the arc
@@ -474,13 +486,37 @@ class BDTopoRouteSchema:
             "amenagement_cyclable_gauche": {
                 "type": "amenagement_cyclable_gauche",
                 "sens": "sens_amenagement_cyclable_gauche",
+                "decalage": "decalage_amenagement_cyclable_gauche",
             },
             "amenagement_cyclable_droit": {
                 "type": "amenagement_cyclable_droit",
                 "sens": "sens_amenagement_cyclable_droit",
+                "decalage": "decalage_amenagement_cyclable_droit",
             },
         }
     )
+
+    # bus lanes of each side, from the roads reserved to buses that run along the
+    # road: one struct column per side {type, sens, decalage}, as the bike lanes
+    voie_bus: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {
+            "voie_bus_gauche": {
+                "type": "voie_bus_gauche",
+                "sens": "sens_voie_bus_gauche",
+                "decalage": "decalage_voie_bus_gauche",
+            },
+            "voie_bus_droit": {
+                "type": "voie_bus_droit",
+                "sens": "sens_voie_bus_droit",
+                "decalage": "decalage_voie_bus_droit",
+            },
+        }
+    )
+
+    def side_lanes(self) -> dict[str, dict[str, str]]:
+        """Struct columns of the lanes of each side (bike lanes, bus lanes):
+        {struct column: {field: column}}"""
+        return self.amenagement_cyclable | self.voie_bus
 
     # restrictions de gabarit, a routing constraint: one struct column, Na without
     # restriction, with the smallest value of each restriction along the arc, and
@@ -555,7 +591,7 @@ class BDTopoRouteSchema:
     def reverse_booleans(self) -> list[str]:
         """Boolean direction columns, negated when an arc is reversed"""
         res = [self.dir_vl, self.dir_velo, self.dir_transit]
-        res.extend(x["sens"] for x in self.amenagement_cyclable.values())
+        res.extend(x["sens"] for x in self.side_lanes().values())
         return res
 
     def merge_aggregation(self) -> list[tuple[str, str]]:
