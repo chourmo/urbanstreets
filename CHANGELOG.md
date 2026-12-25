@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.9.0 (2026-12-25)
 
 - **output** The two carriageways of dual carriageway roads move to their middle
   line (`BDTopoFilter(..., dual_carriageways=True)`, new step
