@@ -23,6 +23,13 @@ Bike paths along a road become bike lanes of the road, see :doc:`steps`:
 
 .. autofunction:: urbanstreets.bikepaths.transfer_bike_paths
 
+The two one way branches between a road and a roundabout become a two way arc,
+see :doc:`steps`:
+
+.. autoclass:: urbanstreets.roundabouts.RoundaboutOptions
+
+.. autofunction:: urbanstreets.roundabouts.merge_roundabout_branches
+
 Filtering report
 ----------------
 

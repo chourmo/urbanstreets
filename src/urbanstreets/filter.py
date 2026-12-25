@@ -15,6 +15,7 @@ from urbanstreets.bikepaths import BikePathOptions, transfer_bike_paths
 from urbanstreets.columns import COLUMNS
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
+from urbanstreets.roundabouts import RoundaboutOptions, merge_roundabout_branches
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
@@ -71,6 +72,10 @@ class BDTopoFilter(BDTopoData):
         Transfer the dedicated bike paths that run along a road to the road, as
         bike lanes, see transfer_bike_paths; a dict sets the thresholds, as
         the fields of BikePathOptions, such as ``{"factor": 1.5}``.
+    roundabouts : bool or dict, default True
+        Merge the two one way branches between a road and a roundabout into a
+        two way arc, see merge_roundabout_branches; a dict sets the thresholds,
+        as the fields of RoundaboutOptions, such as ``{"max_length": 50}``.
 
     Attributes
     ----------
@@ -111,6 +116,7 @@ class BDTopoFilter(BDTopoData):
         length: int | None = 1000,
         merge_arcs: bool = True,
         bike_paths: bool | dict = True,
+        roundabouts: bool | dict = True,
     ):
         start = time.perf_counter()
         self.parser = None
@@ -148,6 +154,7 @@ class BDTopoFilter(BDTopoData):
                 "length": length,
                 "merge_arcs": merge_arcs,
                 "bike_paths": bike_paths,
+                "roundabouts": roundabouts,
             },
         )
 
@@ -206,6 +213,11 @@ class BDTopoFilter(BDTopoData):
         if bike_paths:
             options = bike_paths if isinstance(bike_paths, dict) else {}
             self.transfer_bike_paths(BikePathOptions(**options))
+
+        # the two one way branches between a road and a roundabout become one arc
+        if roundabouts:
+            options = roundabouts if isinstance(roundabouts, dict) else {}
+            self.merge_roundabout_branches(RoundaboutOptions(**options))
 
         # merge continuous arcs
         if merge_arcs:
@@ -869,6 +881,55 @@ class BDTopoFilter(BDTopoData):
             )
         short = c["short_links"] + c["short_dead_ends"]
         assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"] - short
+
+    def merge_roundabout_branches(self, options: RoundaboutOptions) -> None:
+        """The two one way branches between a road and a roundabout become a two
+        way arc, see urbanstreets.roundabouts.merge_roundabout_branches"""
+        before = len(self.data)
+        self.data, c = merge_roundabout_branches(self.data, self.schema, options)
+        self.logger.info(
+            "roundabouts: %d pairs of one way branches merged into a two way arc, "
+            "of %d found on %d rings (%d triangles, %d junctions); refused: %d "
+            "with a one way approach, %d with another road on the ring between "
+            "the branches, %d with a branch longer than %g m, %d on another "
+            "level, %d with different access, %d farther than %g m apart",
+            c["merged"],
+            c["pairs"],
+            c["rings"],
+            c["triangles"],
+            c["junctions"],
+            c["refused_approach"],
+            c["refused_ring"],
+            c["refused_length"],
+            options.max_length,
+            c["refused_level"],
+            c["refused_access"],
+            c["refused_gap"],
+            options.max_gap,
+        )
+        self.logger.info(
+            "roundabouts: %d arcs dropped, %d added (%d ring arcs split, %d new "
+            "arcs on a ring node), %d paths reconnected to a new arc, %d paths "
+            "between two branches dropped, %d arcs left",
+            c["arcs_dropped"],
+            c["arcs_added"],
+            c["ring_split"],
+            c["ring_nodes"],
+            c["paths_reconnected"],
+            c["path_loops"],
+            len(self.data),
+        )
+        if c["dropped_cleabs"]:
+            self.logger.debug(
+                "roundabouts: dropped branches, cleabs %s",
+                ", ".join(str(x) for x in c["dropped_cleabs"]),
+            )
+        if c["loop_cleabs"]:
+            self.logger.debug(
+                "roundabouts: paths between two branches dropped, cleabs %s",
+                ", ".join(str(x) for x in c["loop_cleabs"]),
+            )
+        assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"]
 
     # ----------------------------------------------------------------------------------
     # graph based functions

@@ -1,0 +1,894 @@
+"""The two one way branches between a road and a roundabout become a two way arc.
+
+A road often meets a roundabout by two one way branches that leave it at a node
+V: an entry, that joins the ring at a node a, and an exit, that leaves the ring
+at a node b, with the ring between b and a as the third side of a triangle. The
+roundabout is kept: the two branches become one two way arc from V, along the
+middle line of the branches, to the point P where it crosses the ring between b
+and a. The ring is split at P, unless a node of the ring is close to it.
+
+Branches are followed from the ring, step by step for all of them at once,
+while the node reached has two arcs open to cars. A pair is merged when V is
+joined to the ring by exactly one entry and one exit and nothing else, V has an
+approach road open both ways (a triangle) or several other roads (a junction),
+no other road meets the ring between b and a, the longest branch and the
+distance between the branches are small enough, both branches have the same
+access and level. Approach roads one way only are left for the merging of dual
+carriageways.
+"""
+
+from dataclasses import dataclass
+
+import geometryhelpers as gh
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pandasgraph as pg
+import shapely
+
+from urbanstreets.schema import BDTopoRouteSchema
+
+
+@dataclass
+class RoundaboutOptions:
+    """Thresholds of the merging of roundabout branches.
+
+    Parameters
+    ----------
+    max_length : float, default 100.0
+        Maximum length, in metres, of the longest branch of a pair.
+    max_gap : float, default 30.0
+        Maximum Hausdorff distance, in metres, between the two branches.
+    snap : float, default 3.0
+        A new node closer than this distance, in metres, to an existing node
+        of the same line is replaced by this node: the point of the ring where
+        the new arc ends, and the points of the new arc where the paths met in
+        the middle of a branch are joined.
+    max_arcs : int, default 20
+        Maximum number of arcs of a branch.
+    """
+
+    max_length: float = 100.0
+    max_gap: float = 30.0
+    snap: float = 3.0
+    max_arcs: int = 20
+
+
+# reasons of a refused pair, in the order they are checked
+REFUSALS = ["approach", "ring", "length", "level", "access", "gap"]
+
+
+def merge_roundabout_branches(
+    df: gpd.GeoDataFrame,
+    schema: BDTopoRouteSchema,
+    options: RoundaboutOptions | None = None,
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """Merge the pairs of one way branches between a road and a roundabout into
+    a two way arc.
+
+    The new arc goes from the node V where the branches leave the road, along
+    the middle line of the branches (with Z), to the point P where this line
+    crosses the ring between the branches. It
+    gets the attributes of the arc of the entry at V (its cleabs too), the
+    lowest speed of the branches, the sum of their lanes and widths, the
+    directions of both branches for each mode, and a bike lane on each side: the
+    right side of the entry, in the direction of traffic, gives its right side,
+    the right side of the exit its left side (the inner side of a branch is
+    used when its right side has none). The addresses of the branches are
+    dropped. Paths that met a branch between its ends are extended to the new
+    arc, split at their point.
+
+    Parameters
+    ----------
+    df : geopandas.GeoDataFrame
+        Arcs of the filter, with the columns of the schema after renaming.
+    schema : BDTopoRouteSchema
+        Column names.
+    options : RoundaboutOptions, optional
+        Thresholds, the defaults if None.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The arcs, without the merged branches, with the new arcs and the split
+        ring arcs at the end, on new index labels.
+    dict
+        Counts of the step: pairs found by kind, refused by reason, merged,
+        arcs dropped and added, paths reconnected, and the cleabs of the
+        dropped branches (``dropped_cleabs``).
+    """
+    options = options or RoundaboutOptions()
+    net = _Network(df, schema)
+    pairs = net.branch_pairs(options.max_arcs)
+    counts = {
+        "rings": net.n_rings,
+        "pairs": len(pairs),
+        "triangles": int((pairs["kind"] == "triangle").sum()),
+        "junctions": int((pairs["kind"] == "junction").sum()),
+        "merged": 0,
+        "arcs_dropped": 0,
+        "arcs_added": 0,
+        "ring_split": 0,
+        "ring_nodes": 0,
+        "paths_reconnected": 0,
+        "path_loops": 0,
+        "dropped_cleabs": [],
+        "loop_cleabs": [],
+    }
+    counts.update({f"refused_{reason}": 0 for reason in REFUSALS})
+    if not len(pairs):
+        return df, counts
+    pairs = net.check(pairs, options)
+    for reason in REFUSALS:
+        counts[f"refused_{reason}"] = int((pairs["refused"] == reason).sum())
+    pairs = pairs.loc[pairs["refused"].isna()]
+    counts["merged"] = len(pairs)
+    if not len(pairs):
+        return df, counts
+    df, built = net.rebuild(pairs, options)
+    counts.update(built)
+    return df, counts
+
+
+def _chain_lines(
+    geoms: np.ndarray, arcs: np.ndarray, reverse: np.ndarray, chain: np.ndarray
+) -> np.ndarray:
+    """LineStrings joining arcs in order, each one reversed if asked: arcs are
+    given chain after chain (chain numbers from 0, sorted), and the end of an
+    arc is the start of the next one of its chain"""
+    include_z = bool(shapely.has_z(geoms[arcs]).all())
+    coords, idx = shapely.get_coordinates(
+        geoms[arcs], include_z=include_z, return_index=True
+    )
+    count = np.bincount(idx, minlength=len(arcs))
+    start = np.cumsum(count) - count
+    rank = np.arange(len(idx)) - start[idx]
+    take = np.where(
+        reverse[idx], start[idx] + count[idx] - 1 - rank, np.arange(len(idx))
+    )
+    coords = coords[take]
+    # the first point of an arc is the last one of the previous arc of its chain
+    first = np.r_[True, chain[1:] != chain[:-1]]
+    keep = (rank > 0) | first[idx]
+    return shapely.linestrings(coords[keep], indices=chain[idx][keep])
+
+
+class _Network:
+    """Arrays of the arcs, and the graph of the roads open to cars"""
+
+    def __init__(self, df: gpd.GeoDataFrame, schema: BDTopoRouteSchema):
+        self.df = df
+        self.schema = sc = schema
+        self.src = df[sc.source].to_numpy(dtype="int64")
+        self.tgt = df[sc.target].to_numpy(dtype="int64")
+        self.geo = np.asarray(df.geometry.array)
+        self.length = shapely.length(self.geo)
+        self.car = ~df[sc.acces_vl].eq(False).fillna(False).to_numpy(bool)
+        ring = df[sc.nature_detaillee].eq("Rond-point").fillna(False).to_numpy(bool)
+        self.ring = self.car & ring
+        dv = df[sc.dir_vl]
+        self.one_fwd = dv.eq(True).fillna(False).to_numpy(bool)
+        self.one_bwd = dv.eq(False).fillna(False).to_numpy(bool)
+
+        # car graph: degree of the nodes and their arcs, sorted by node
+        ca = np.flatnonzero(self.car)
+        ends_node = np.concatenate([self.src[ca], self.tgt[ca]])
+        ends_arc = np.concatenate([ca, ca])
+        order = np.argsort(ends_node, kind="stable")
+        self.ends_arc = ends_arc[order]
+        self.nodes, self.first, self.deg = np.unique(
+            ends_node[order], return_index=True, return_counts=True
+        )
+        # all arcs: degree of the nodes
+        all_nodes, all_deg = np.unique(
+            np.concatenate([self.src, self.tgt]), return_counts=True
+        )
+        self.all_deg = pd.Series(all_deg, index=all_nodes)
+
+        # rings: connected components of the ring arcs
+        self.ra = np.flatnonzero(self.ring)
+        if len(self.ra):
+            comp = pg.PandasGraph(
+                pd.Series(self.src[self.ra]),
+                pd.Series(self.tgt[self.ra]),
+                directed=False,
+            ).components()
+        else:
+            comp = pd.Series(dtype="int64")
+        self.ring_of = comp
+        self.n_rings = int(comp.nunique())
+        self.is_ring = np.zeros(len(self.nodes), bool)
+        self.is_ring[self.pos(comp.index.to_numpy())] = True
+
+    def pos(self, nodes: np.ndarray) -> np.ndarray:
+        """Positions of nodes of the car graph in self.nodes"""
+        return np.searchsorted(self.nodes, nodes)
+
+    def on_ring(self, nodes: np.ndarray) -> np.ndarray:
+        p = np.minimum(self.pos(nodes), len(self.nodes) - 1)
+        return (self.nodes[p] == nodes) & self.is_ring[p]
+
+    # ----------------------------------------------------------------------------
+    # detection
+
+    def branch_pairs(self, max_arcs: int) -> pd.DataFrame:
+        """Pairs of one way branches, an entry and an exit, from a node V to the
+        same ring: one row per pair, with the arcs of each branch in steps"""
+        src, tgt, car, ring = self.src, self.tgt, self.car, self.ring
+        s_r, t_r = self.on_ring(src) & car, self.on_ring(tgt) & car
+        start = np.flatnonzero(car & ~ring & (s_r ^ t_r))
+        n = len(start)
+        a_node = np.where(s_r[start], src[start], tgt[start])
+        cur_arc = start.copy()
+        cur_node = np.where(s_r[start], tgt[start], src[start])
+        # the geometry of the arc goes from the ring toward V
+        along = s_r[start]
+        out_ok = np.where(along, self.one_fwd[start], self.one_bwd[start])
+        in_ok = np.where(along, self.one_bwd[start], self.one_fwd[start])
+        two_ok = ~self.one_fwd[start] & ~self.one_bwd[start]
+        blen = self.length[start].copy()
+        steps = [(np.arange(n), np.zeros(n, int), start, along)]
+        active = np.ones(n, bool)
+        for k in range(1, max_arcs):
+            p = self.pos(cur_node)
+            go = active & (self.deg[p] == 2) & ~self.is_ring[p]
+            if not go.any():
+                break
+            i = np.flatnonzero(go)
+            a1 = self.ends_arc[self.first[p[i]]]
+            a2 = self.ends_arc[self.first[p[i]] + 1]
+            nxt = np.where(a1 == cur_arc[i], a2, a1)
+            al = src[nxt] == cur_node[i]
+            out_ok[i] &= np.where(al, self.one_fwd[nxt], self.one_bwd[nxt])
+            in_ok[i] &= np.where(al, self.one_bwd[nxt], self.one_fwd[nxt])
+            two_ok[i] &= ~self.one_fwd[nxt] & ~self.one_bwd[nxt]
+            blen[i] += self.length[nxt]
+            steps.append((i, np.full(len(i), k), nxt, al))
+            cur_arc[i] = nxt
+            cur_node[i] = np.where(al, tgt[nxt], src[nxt])
+        # a branch that is still on a node of degree 2, or back on a ring, is not
+        # a branch from a road
+        p = self.pos(cur_node)
+        ends = (self.deg[p] != 2) & ~self.is_ring[p]
+
+        self.steps = pd.DataFrame(
+            {
+                "branch": np.concatenate([s[0] for s in steps]),
+                "step": np.concatenate([s[1] for s in steps]),
+                "arc": np.concatenate([s[2] for s in steps]),
+                "along": np.concatenate([s[3] for s in steps]),
+            }
+        ).sort_values(["branch", "step"], ignore_index=True)
+        br = pd.DataFrame(
+            {
+                "V": cur_node,
+                "a": a_node,
+                "ring": self.ring_of.reindex(a_node).to_numpy(),
+                "role": np.select(
+                    [in_ok, out_ok, two_ok], ["entry", "exit", "two"], "mixed"
+                ),
+                "len": blen,
+                "last": cur_arc,
+            }
+        )
+        br = br.loc[ends]
+
+        # exactly one entry and one exit between V and the ring, nothing else
+        cnt = pd.crosstab([br["V"], br["ring"]], br["role"])
+        for col in ["entry", "exit", "two", "mixed"]:
+            if col not in cnt:
+                cnt[col] = 0
+        ok = cnt.loc[
+            (cnt["entry"] == 1)
+            & (cnt["exit"] == 1)
+            & (cnt["two"] == 0)
+            & (cnt["mixed"] == 0)
+        ].index
+        sel = br.loc[pd.MultiIndex.from_frame(br[["V", "ring"]]).isin(ok)]
+        sel = sel.rename_axis("branch").reset_index()
+        e = sel.loc[sel["role"] == "entry"].set_index(["V", "ring"])
+        x = sel.loc[sel["role"] == "exit"].set_index(["V", "ring"])
+        pairs = e.add_suffix("_e").join(x.add_suffix("_x")).reset_index()
+        pairs = pairs.drop(columns=["role_e", "role_x"])
+
+        # kind: by the other arcs open to cars at V
+        V = pairs["V"].to_numpy()
+        pv = self.pos(V)
+        dv = self.deg[pv]
+        kind = np.where(dv > 3, "junction", "approach_none").astype(object)
+        d3 = np.flatnonzero(dv == 3)
+        if len(d3):
+            arcs3 = np.stack(
+                [self.ends_arc[self.first[pv[d3]] + k] for k in range(3)], axis=1
+            )
+            used = pairs[["last_e", "last_x"]].to_numpy()[d3]
+            other = (arcs3 != used[:, :1]) & (arcs3 != used[:, 1:])
+            third = arcs3[np.arange(len(d3)), other.argmax(axis=1)]
+            two_way = ~self.one_fwd[third] & ~self.one_bwd[third]
+            kind[d3] = np.where(
+                other.any(axis=1) & two_way, "triangle", "approach_one_way"
+            )
+        pairs["kind"] = kind
+        return pairs
+
+    def ring_sections(self, pairs: pd.DataFrame) -> tuple[np.ndarray, pd.DataFrame]:
+        """Arcs of the ring from b, where the exit leaves it, to a, where the
+        entry joins it, following traffic: True for the pairs where it is found
+        with no other road open to cars between b and a, and the arcs in order"""
+        ra = self.ra
+        fwd, bwd = ra[self.one_fwd[ra]], ra[self.one_bwd[ra]]
+        frm = np.concatenate([self.src[fwd], self.tgt[bwd]])
+        nxt = pd.DataFrame(
+            {
+                "node": np.concatenate([self.tgt[fwd], self.src[bwd]]),
+                "arc": np.concatenate([fwd, bwd]),
+            },
+            index=frm,
+        )
+        nxt = nxt.loc[~nxt.index.duplicated(keep=False)]
+        node = pairs["a_x"].to_numpy().copy()
+        target = pairs["a_e"].to_numpy()
+        ok = np.ones(len(node), bool)
+        done = node == target
+        rows = []
+        for k in range(200):
+            i = np.flatnonzero(~done)
+            if not len(i):
+                break
+            step = nxt.reindex(node[i])
+            lost = step["node"].isna().to_numpy()
+            ok[i[lost]] = False
+            done[i[lost]] = True
+            i = i[~lost]
+            new = step["node"].to_numpy()[~lost].astype("int64")
+            rows.append((i, np.full(len(i), k), step["arc"].to_numpy()[~lost]))
+            node[i] = new
+            arrived = new == target[i]
+            done[i[arrived]] = True
+            mid = i[~arrived]
+            # another road at a node between b and a
+            busy = self.deg[self.pos(node[mid])] > 2
+            ok[mid[busy]] = False
+            done[mid[busy]] = True
+        ok &= node == target
+        if rows:
+            sections = pd.DataFrame(
+                {
+                    "pair": np.concatenate([r[0] for r in rows]),
+                    "step": np.concatenate([r[1] for r in rows]),
+                    "arc": np.concatenate([r[2] for r in rows]).astype("int64"),
+                }
+            )
+        else:
+            sections = pd.DataFrame({"pair": [], "step": [], "arc": []}, dtype="int64")
+        sections = sections.loc[ok[sections["pair"].to_numpy()]]
+        return ok, sections.sort_values(["pair", "step"], ignore_index=True)
+
+    def check(self, pairs: pd.DataFrame, options: RoundaboutOptions) -> pd.DataFrame:
+        """The pairs with the reason of their refusal (missing when merged), the
+        branch lines from V and the ring sections"""
+        sc = self.schema
+        pairs = pairs.copy()
+        refused = pd.Series(pd.NA, index=pairs.index, dtype="object")
+
+        def refuse(mask, reason):
+            refused.loc[np.asarray(mask) & refused.isna().to_numpy()] = reason
+
+        refuse(~pairs["kind"].isin(["triangle", "junction"]), "approach")
+        ok, self.sections = self.ring_sections(pairs)
+        refuse(~ok, "ring")
+        refuse(
+            np.maximum(pairs["len_e"], pairs["len_x"]) > options.max_length, "length"
+        )
+
+        # same level and access along both branches
+        arcs = self.pair_arcs(pairs)
+        level = self.df[sc.position_sol].to_numpy(dtype="float64", na_value=0)
+        bad = pd.Series(level[arcs["arc"]] != 0).groupby(arcs["pair"].to_numpy()).any()
+        refuse(bad.reindex(pairs.index, fill_value=False).to_numpy(), "level")
+        access = [sc.acces_vl, sc.acces_transit, sc.acces_velo, sc.acces_pieton]
+        values = self.df[access].iloc[arcs["arc"].to_numpy()].astype("string")
+        values = values.fillna("NA").agg("|".join, axis=1)
+        differ = values.groupby(arcs["pair"].to_numpy()).nunique() > 1
+        refuse(differ.reindex(pairs.index, fill_value=False).to_numpy(), "access")
+
+        # branch lines from V, and the distance between them
+        entry = self.branch_lines(pairs["branch_e"].to_numpy())
+        exit_ = self.branch_lines(pairs["branch_x"].to_numpy())
+        gap = shapely.hausdorff_distance(entry, exit_)
+        refuse(gap > options.max_gap, "gap")
+
+        # the middle line of the branches, from V, and where it meets the ring
+        median = gh.median_line(
+            gpd.GeoSeries(entry, crs=self.df.crs), gpd.GeoSeries(exit_, crs=self.df.crs)
+        ).to_numpy()
+        med_end, sec_pos = self.crossings(pairs, median)
+        pairs["refused"] = refused
+        pairs["gap"] = gap
+        pairs["entry_line"] = entry
+        pairs["exit_line"] = exit_
+        pairs["median"] = median
+        pairs["med_end"] = med_end
+        pairs["sec_pos"] = sec_pos
+        return pairs
+
+    def section_lines(self, sections: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """Lines of the ring sections from b to a, and the pair of each line"""
+        has, chain = np.unique(sections["pair"].to_numpy(), return_inverse=True)
+        arcs = sections["arc"].to_numpy()
+        # sections follow traffic: arcs one way against their geometry are reversed
+        return _chain_lines(self.geo, arcs, self.one_bwd[arcs], chain), has
+
+    def crossings(
+        self, pairs: pd.DataFrame, median: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Point of the ring section of each pair where its middle line stops:
+        the first crossing from V (the end of the middle line, the middle of a
+        and b, is often inside the roundabout), else the projection of the end
+        of the middle line; its distance along the middle line and along the
+        section (NaN when a and b are the same node, the whole middle line)"""
+        med_end = shapely.length(median)
+        sec_pos = np.full(len(pairs), np.nan)
+        position = pd.Series(np.arange(len(pairs)), index=pairs.index)
+        sec = self.sections.loc[self.sections["pair"].isin(pairs.index)]
+        if len(sec):
+            line, has = self.section_lines(sec)
+            has = position.reindex(has).to_numpy()
+            med = median[has]
+            parts, owner = shapely.get_parts(
+                shapely.intersection(med, line), return_index=True
+            )
+            xy, k = shapely.get_coordinates(parts, return_index=True)
+            points, owner = shapely.points(xy), owner[k]
+            along = shapely.line_locate_point(med[owner], points)
+            order = np.lexsort((along, owner))
+            first = order[np.r_[True, owner[order][1:] != owner[order][:-1]]]
+            end = shapely.get_point(med, -1)
+            end[owner[first]] = points[first]
+            med_end[has[owner[first]]] = along[first]
+            sec_pos[has] = shapely.line_locate_point(line, end)
+        return med_end, sec_pos
+
+    def pair_arcs(self, pairs: pd.DataFrame) -> pd.DataFrame:
+        """The arcs of both branches of each pair: pair label, side (e or x),
+        step from the ring, arc, and along (its geometry goes toward V)"""
+        parts = []
+        for col, side in (("branch_e", "e"), ("branch_x", "x")):
+            m = pd.DataFrame({"pair": pairs.index, "branch": pairs[col].to_numpy()})
+            m = m.merge(self.steps, on="branch")
+            m["side"] = side
+            parts.append(m)
+        return pd.concat(parts, ignore_index=True)
+
+    def branch_lines(self, branches: np.ndarray) -> np.ndarray:
+        """Lines of branches, from V to the ring"""
+        m = pd.DataFrame({"chain": np.arange(len(branches)), "branch": branches})
+        m = m.merge(self.steps, on="branch").sort_values(
+            ["chain", "step"], ascending=[True, False]
+        )
+        # an arc along the walk goes from the ring toward V: reversed
+        return _chain_lines(
+            self.geo,
+            m["arc"].to_numpy(),
+            m["along"].to_numpy(),
+            m["chain"].to_numpy(),
+        )
+
+    # ----------------------------------------------------------------------------
+    # rebuild
+
+    def rebuild(
+        self, pairs: pd.DataFrame, options: RoundaboutOptions
+    ) -> tuple[gpd.GeoDataFrame, dict]:
+        """Replace the branches of the pairs by the new arcs"""
+        sc, df = self.schema, self.df
+        labels = pairs.index.to_numpy()
+        pairs = pairs.reset_index(drop=True)
+        self.next_node = int(max(self.src.max(), self.tgt.max())) + 1
+        self.new_points = {}
+
+        # point P where the middle line crosses the ring: a node, or a cut of an
+        # arc; the middle line stops there
+        p_node, cuts = self.ring_points(pairs, labels, options.snap)
+        ring_rows, cuts = self.split_ring(cuts, options.snap)
+        p_node[cuts["pair"].to_numpy()] = cuts["node"].to_numpy()
+        median = gh.line_substrings(
+            gpd.GeoSeries(pairs["median"].to_numpy(), crs=df.crs),
+            np.zeros(len(pairs)),
+            pairs["med_end"].to_numpy(),
+            normalized=False,
+        ).to_numpy()
+        lines = _replace_last(median, self.points(p_node))
+
+        # paths met by a branch between its ends join the new arc
+        arcs = self.pair_arcs(pairs)
+        inner = self.inner_nodes(pairs, arcs, lines, p_node, options.snap)
+        new_rows = self.new_rows(pairs, arcs, lines, p_node, inner)
+
+        # extend the paths to their point of the new arc
+        drop = np.unique(arcs["arc"].to_numpy())
+        geoms = self.geo.copy()
+        src, tgt = self.src.copy(), self.tgt.copy()
+        moved = set()
+        if len(inner):
+            first = shapely.get_point(lines, 0)
+            last = shapely.get_point(lines, -1)
+            point_of = dict(self.new_points)
+            point_of.update(zip(pairs["V"].tolist(), first, strict=True))
+            point_of.update(zip(p_node.tolist(), last, strict=True))
+            to_node = dict(
+                zip(inner["node"].tolist(), inner["to_node"].tolist(), strict=True)
+            )
+            nodes = inner["node"].to_numpy()
+            ends = np.flatnonzero(np.isin(src, nodes) | np.isin(tgt, nodes))
+            for arc in np.setdiff1d(ends, drop):
+                for arr, at_start in ((src, True), (tgt, False)):
+                    node = int(arr[arc])
+                    if node not in to_node:
+                        continue
+                    target = to_node[node]
+                    geoms[arc] = _extend(geoms[arc], at_start, point_of[target])
+                    arr[arc] = target
+                    moved.add(int(arc))
+
+        # a path between the two branches now joins a node to itself
+        moved = np.array(sorted(moved), dtype="int64")
+        loops = moved[src[moved] == tgt[moved]]
+
+        out = df.copy()
+        out[sc.source] = pd.array(src, dtype=df[sc.source].dtype)
+        out[sc.target] = pd.array(tgt, dtype=df[sc.target].dtype)
+        out = out.set_geometry(gpd.GeoSeries(geoms, index=df.index, crs=df.crs))
+        split = np.unique(cuts["arc"].to_numpy())
+        added = pd.concat([ring_rows, new_rows])
+        start = int(df.index.max()) + 1
+        added.index = pd.RangeIndex(start, start + len(added))
+        removed = np.union1d(np.union1d(drop, split), loops)
+        out = pd.concat([out.drop(index=df.index[removed]), added])
+
+        kept = df["cleabs"].iloc[pairs["last_e"].to_numpy()]
+        dropped = df["cleabs"].iloc[drop]
+        counts = {
+            "arcs_dropped": len(drop) + len(split) + len(loops),
+            "arcs_added": len(added),
+            "ring_split": len(split),
+            "ring_nodes": int(len(pairs) - len(cuts)),
+            "paths_reconnected": len(moved) - len(loops),
+            "path_loops": len(loops),
+            "dropped_cleabs": dropped[~dropped.isin(kept)].tolist(),
+            "loop_cleabs": df["cleabs"].iloc[loops].tolist(),
+        }
+        return out, counts
+
+    def points(self, nodes: np.ndarray) -> np.ndarray:
+        """Points of nodes: new ones, or the end of an arc"""
+        out = np.empty(len(nodes), dtype=object)
+        new = np.array([n in self.new_points for n in nodes.tolist()], dtype=bool)
+        out[new] = [self.new_points[n] for n in nodes[new].tolist()]
+        old = np.flatnonzero(~new)
+        if len(old):
+            n = len(self.src)
+            ends = pd.Series(
+                np.r_[np.arange(n), np.arange(n)], index=np.r_[self.src, self.tgt]
+            )
+            ends = ends[~ends.index.duplicated()]
+            arc = ends.reindex(nodes[old]).to_numpy()
+            first = self.src[arc] == nodes[old]
+            out[old] = shapely.get_point(self.geo[arc], np.where(first, 0, -1))
+        return out
+
+    def ring_points(
+        self, pairs: pd.DataFrame, labels: np.ndarray, snap: float
+    ) -> tuple[np.ndarray, pd.DataFrame]:
+        """Point P of each pair, where its middle line crosses the ring between b
+        and a: its node (-1 where a ring arc is cut), and the cuts (pair, ring arc
+        and position along its geometry)"""
+        p_node = pairs["a_e"].to_numpy(dtype="int64").copy()
+        sec = self.sections
+        pos_of = pd.Series(np.arange(len(pairs)), index=labels)
+        sec = sec.loc[sec["pair"].isin(labels)].copy()
+        sec["p"] = pos_of.reindex(sec["pair"]).to_numpy()
+        sec = sec.sort_values(["p", "step"], ignore_index=True)
+        empty = pd.DataFrame(
+            {"pair": np.array([], "int64"), "arc": np.array([], "int64"), "pos": []}
+        )
+        if not len(sec):
+            return p_node, empty
+        has, chain = np.unique(sec["p"].to_numpy(), return_inverse=True)
+        arcs = sec["arc"].to_numpy()
+        pos = pairs["sec_pos"].to_numpy()[has]
+        length = self.length[arcs]
+        cum_end = pd.Series(length).groupby(chain).cumsum().to_numpy()
+        cum_start = cum_end - length
+        p = pos[chain]
+        # the arc of each section where P lies
+        last = np.r_[chain[1:] != chain[:-1], True]
+        inside = (p >= cum_start) & ((p < cum_end) | last)
+        rows = np.flatnonzero(inside)
+        rows = rows[np.r_[True, chain[rows][1:] != chain[rows][:-1]]]
+        to_start = p[rows] - cum_start[rows]
+        to_end = np.maximum(cum_end[rows] - p[rows], 0)
+        a = arcs[rows]
+        start_node = np.where(self.one_fwd[a], self.src[a], self.tgt[a])
+        end_node = np.where(self.one_fwd[a], self.tgt[a], self.src[a])
+        near_start = (to_start <= snap) & (to_start <= to_end)
+        near_end = ~near_start & (to_end <= snap)
+        cut = ~near_start & ~near_end
+        pair = has[chain[rows]]
+        p_node[pair[near_start]] = start_node[near_start]
+        p_node[pair[near_end]] = end_node[near_end]
+        p_node[pair[cut]] = -1
+        geom_pos = np.where(self.one_fwd[a], to_start, length[rows] - to_start)
+        cuts = pd.DataFrame({"pair": pair[cut], "arc": a[cut], "pos": geom_pos[cut]})
+        return p_node, cuts
+
+    def split_ring(
+        self, cuts: pd.DataFrame, snap: float
+    ) -> tuple[gpd.GeoDataFrame, pd.DataFrame]:
+        """Rows of the parts of the ring arcs cut at the points P, and the cuts
+        with their new node (cuts of an arc closer than snap share a node)"""
+        sc = self.schema
+        cuts = cuts.sort_values(["arc", "pos"], ignore_index=True)
+        if not len(cuts):
+            cuts["node"] = np.array([], dtype="int64")
+            return self.df.iloc[[]], cuts
+        arc, pos = cuts["arc"].to_numpy(), cuts["pos"].to_numpy()
+        new = np.r_[True, (arc[1:] != arc[:-1]) | (np.diff(pos) > snap)]
+        cuts["node"] = self.next_node + np.cumsum(new) - 1
+        self.next_node = int(cuts["node"].iloc[-1]) + 1
+
+        # parts of each arc: from its start or a cut to the next cut or its end
+        c = cuts.loc[new]
+        split, n_cuts = np.unique(c["arc"].to_numpy(), return_counts=True)
+        n_parts = n_cuts + 1
+        part_arc = np.repeat(split, n_parts)
+        rank = np.arange(len(part_arc)) - np.repeat(
+            np.cumsum(n_parts) - n_parts, n_parts
+        )
+        is_first = rank == 0
+        is_last = rank == np.repeat(n_parts - 1, n_parts)
+        start, end = np.zeros(len(part_arc)), self.length[part_arc].copy()
+        start[~is_first] = c["pos"].to_numpy()
+        end[~is_last] = c["pos"].to_numpy()
+        from_node, to_node = self.src[part_arc].copy(), self.tgt[part_arc].copy()
+        from_node[~is_first] = c["node"].to_numpy()
+        to_node[~is_last] = c["node"].to_numpy()
+        geom = gh.line_substrings(
+            gpd.GeoSeries(self.geo[part_arc], crs=self.df.crs),
+            start,
+            end,
+            normalized=False,
+        ).to_numpy()
+        self.new_points.update(
+            zip(
+                to_node[~is_last].tolist(),
+                shapely.get_point(geom[~is_last], -1),
+                strict=True,
+            )
+        )
+        rows = self.df.iloc[part_arc].copy()
+        rows[sc.source] = pd.array(from_node, dtype=self.df[sc.source].dtype)
+        rows[sc.target] = pd.array(to_node, dtype=self.df[sc.target].dtype)
+        rows = rows.set_geometry(gpd.GeoSeries(geom, index=rows.index, crs=self.df.crs))
+        # addresses are known at the ends of the original arc only
+        rows.loc[~is_first, self.address_cols("debut")] = pd.NA
+        rows.loc[~is_last, self.address_cols("fin")] = pd.NA
+        return rows, cuts
+
+    def address_cols(self, end: str) -> list[str]:
+        return [c for c in self.df.columns if c.startswith(f"borne_{end}_")]
+
+    def inner_nodes(
+        self,
+        pairs: pd.DataFrame,
+        arcs: pd.DataFrame,
+        lines: np.ndarray,
+        p_node: np.ndarray,
+        snap: float,
+    ) -> pd.DataFrame:
+        """Nodes between the arcs of a branch where other arcs meet it: pair,
+        position along the new arc, and the node that replaces it (itself when
+        it cuts the new arc, V or P near its ends, or a cut closer than snap)"""
+        last = arcs.groupby(["pair", "side"])["step"].transform("max")
+        rows = arcs.loc[arcs["step"] < last]
+        arc, along = rows["arc"].to_numpy(), rows["along"].to_numpy()
+        # the end of the arc toward V
+        node = np.where(along, self.tgt[arc], self.src[arc])
+        busy = self.all_deg.reindex(node).to_numpy() > 2
+        arc, node, along = arc[busy], node[busy], along[busy]
+        pair = rows["pair"].to_numpy()[busy]
+        point = shapely.get_point(self.geo[arc], np.where(along, -1, 0))
+        pos = shapely.line_locate_point(lines[pair], point)
+        length = shapely.length(lines[pair])
+        to_node = np.where(pos <= snap, pairs["V"].to_numpy()[pair], node)
+        to_node = np.where(pos >= length - snap, p_node[pair], to_node)
+        res = pd.DataFrame({"node": node, "pair": pair, "pos": pos, "to_node": to_node})
+        res = res.drop_duplicates("node").sort_values(
+            ["pair", "pos"], ignore_index=True
+        )
+        # cuts closer than snap share the first node
+        cut = (res["to_node"] == res["node"]).to_numpy()
+        p, q = res["pair"].to_numpy(), res["pos"].to_numpy()
+        same = np.r_[False, (p[1:] == p[:-1]) & (np.diff(q) <= snap) & cut[:-1]] & cut
+        group = np.cumsum(~same)
+        res["to_node"] = res.groupby(group)["to_node"].transform("first")
+        res["cut"] = cut & ~same
+        return res
+
+    def new_rows(
+        self,
+        pairs: pd.DataFrame,
+        arcs: pd.DataFrame,
+        lines: np.ndarray,
+        p_node: np.ndarray,
+        inner: pd.DataFrame,
+    ) -> gpd.GeoDataFrame:
+        """Rows of the new arcs, split where paths join them"""
+        sc, df = self.schema, self.df
+        m = len(pairs)
+        cuts = inner.loc[inner["cut"]]
+        n_parts = np.bincount(cuts["pair"].to_numpy(), minlength=m) + 1
+        part_pair = np.repeat(np.arange(m), n_parts)
+        rank = np.arange(len(part_pair)) - np.repeat(
+            np.cumsum(n_parts) - n_parts, n_parts
+        )
+        is_first = rank == 0
+        is_last = rank == np.repeat(n_parts - 1, n_parts)
+        start = np.zeros(len(part_pair))
+        end = shapely.length(lines)[part_pair]
+        start[~is_first] = cuts["pos"].to_numpy()
+        end[~is_last] = cuts["pos"].to_numpy()
+        from_node = pairs["V"].to_numpy(dtype="int64")[part_pair]
+        to_node = p_node[part_pair].copy()
+        from_node[~is_first] = cuts["node"].to_numpy()
+        to_node[~is_last] = cuts["node"].to_numpy()
+        geom = gh.line_substrings(
+            gpd.GeoSeries(lines[part_pair], crs=df.crs), start, end, normalized=False
+        ).to_numpy()
+        self.new_points.update(
+            zip(
+                to_node[~is_last].tolist(),
+                shapely.get_point(geom[~is_last], -1),
+                strict=True,
+            )
+        )
+
+        attrs = self.new_attributes(pairs, arcs)
+        rows = df.iloc[pairs["last_e"].to_numpy()[part_pair]].copy()
+        for col, values in attrs.items():
+            rows[col] = pd.array(values, dtype=df[col].dtype)[part_pair]
+        rows[sc.source] = pd.array(from_node, dtype=df[sc.source].dtype)
+        rows[sc.target] = pd.array(to_node, dtype=df[sc.target].dtype)
+        rows[self.address_cols("debut") + self.address_cols("fin")] = pd.NA
+        return rows.set_geometry(gpd.GeoSeries(geom, index=rows.index, crs=df.crs))
+
+    def new_attributes(self, pairs: pd.DataFrame, arcs: pd.DataFrame) -> dict:
+        """Values of the new arc of each pair that differ from the entry arc at V:
+        directions, speed, lanes, width and bike lanes"""
+        sc, df = self.schema, self.df
+        m = len(pairs)
+        a, along = arcs["arc"].to_numpy(), arcs["along"].to_numpy()
+        pair, entry = arcs["pair"].to_numpy(), (arcs["side"] == "e").to_numpy()
+        out = {}
+
+        # directions: the new arc goes from V; along the walk is from the ring to V
+        for col in [sc.dir_vl, sc.dir_transit, sc.dir_velo, sc.dir_pieton]:
+            d = df[col].iloc[a]
+            na, val = d.isna().to_numpy(), d.fillna(False).to_numpy(bool)
+            to_ring = pd.Series(na | (val != along))
+            to_v = pd.Series(na | (val == along))
+            ring_e = (
+                to_ring[entry]
+                .groupby(pair[entry])
+                .all()
+                .reindex(range(m), fill_value=False)
+            )
+            ring_x = (
+                to_ring[~entry]
+                .groupby(pair[~entry])
+                .all()
+                .reindex(range(m), fill_value=False)
+            )
+            v_e = (
+                to_v[entry]
+                .groupby(pair[entry])
+                .all()
+                .reindex(range(m), fill_value=False)
+            )
+            v_x = (
+                to_v[~entry]
+                .groupby(pair[~entry])
+                .all()
+                .reindex(range(m), fill_value=False)
+            )
+            fwd = (ring_e | ring_x).to_numpy()
+            bwd = (v_e | v_x).to_numpy()
+            out[col] = pd.array(
+                np.where(fwd & ~bwd, True, np.where(bwd & ~fwd, False, None)),
+                dtype=df[col].dtype,
+            )
+
+        # lowest speed of the branches
+        speed = df[sc.vitesse_vl].iloc[a].reset_index(drop=True)
+        out[sc.vitesse_vl] = speed.groupby(pair).min().reindex(range(m)).to_numpy()
+
+        # lanes and width of both arcs at V
+        e = pairs["last_e"].to_numpy()
+        x = pairs["last_x"].to_numpy()
+        for col in ["nombre_de_voies", "largeur_de_chaussee"]:
+            if col in df:
+                out[col] = (
+                    df[col].iloc[e].reset_index(drop=True)
+                    + df[col].iloc[x].reset_index(drop=True)
+                ).array
+
+        # bike lanes: the right side of each branch in the direction of traffic
+        last = arcs.groupby(["pair", "side"])["step"].transform("max") == arcs["step"]
+        at_v = arcs.loc[last].set_index(["pair", "side"])["along"]
+        w_e = at_v.xs("e", level="side").reindex(range(m)).to_numpy(bool)
+        w_x = at_v.xs("x", level="side").reindex(range(m)).to_numpy(bool)
+        left, right = "amenagement_cyclable_gauche", "amenagement_cyclable_droit"
+        cols = sc.amenagement_cyclable
+        if left in cols and right in cols:
+            # entry: traffic from V to the ring, against the walk
+            t, s = self.lane(e, ~w_e)
+            out[cols[right]["type"]], out[cols[right]["sens"]] = t, s
+            # exit: traffic from the ring to V, against the new arc
+            t, s = self.lane(x, w_x)
+            out[cols[left]["type"]] = t
+            out[cols[left]["sens"]] = pd.array(s, dtype="boolean") ^ True
+        return out
+
+    def lane(self, arcs: np.ndarray, along_traffic: np.ndarray):
+        """Bike lane of the right side of arcs in the direction of traffic (the
+        left side when the right one has none): type, and True if it goes with
+        traffic, False against it, Na both ways"""
+        sc, df = self.schema, self.df
+        cols = sc.amenagement_cyclable
+        sides = {}
+        for name in ("amenagement_cyclable_gauche", "amenagement_cyclable_droit"):
+            sides[name] = (
+                df[cols[name]["type"]].iloc[arcs].to_numpy(dtype=object, na_value=None),
+                pd.array(df[cols[name]["sens"]].iloc[arcs], dtype="boolean"),
+            )
+        right = np.where(
+            along_traffic, "amenagement_cyclable_droit", "amenagement_cyclable_gauche"
+        )
+        left = np.where(
+            along_traffic, "amenagement_cyclable_gauche", "amenagement_cyclable_droit"
+        )
+        kind = np.empty(len(arcs), dtype=object)
+        sens = pd.array([pd.NA] * len(arcs), dtype="boolean")
+        for i in range(len(arcs)):
+            for side in (right[i], left[i]):
+                t, s = sides[side][0][i], sides[side][1][i]
+                if t is not None:
+                    kind[i] = t
+                    # sens is along the geometry of the arc
+                    sens[i] = s if pd.isna(s) else (s == bool(along_traffic[i]))
+                    break
+        return kind, sens
+
+
+def _replace_last(lines: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """Lines with their last point replaced"""
+    include_z = bool(shapely.has_z(lines).all())
+    coords, idx = shapely.get_coordinates(lines, include_z=include_z, return_index=True)
+    last = np.r_[idx[1:] != idx[:-1], True]
+    p = shapely.get_coordinates(points, include_z=include_z)
+    if include_z:
+        p[:, 2] = np.where(np.isnan(p[:, 2]), coords[last, 2], p[:, 2])
+    coords[last] = p
+    return shapely.linestrings(coords, indices=idx)
+
+
+def _extend(line, at_start: bool, point) -> shapely.LineString:
+    """Line with a point added at its start or end"""
+    coords = shapely.get_coordinates(line, include_z=shapely.has_z(line))
+    p = shapely.get_coordinates(point, include_z=shapely.has_z(point))
+    if p.shape[1] < coords.shape[1]:
+        z = coords[:1, 2:] if at_start else coords[-1:, 2:]
+        p = np.c_[p, z]
+    elif p.shape[1] > coords.shape[1]:
+        p = p[:, : coords.shape[1]]
+    return shapely.linestrings(np.vstack([p, coords] if at_start else [coords, p]))

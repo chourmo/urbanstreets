@@ -4,6 +4,27 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.8.0 (2026-12-25)
+
+- **output** The two one way branches between a road and a roundabout become one
+  two way arc (`BDTopoFilter(..., roundabouts=True)`, new step `roundabouts`
+  after `bike_paths`): a node V joined to the same ring by exactly one entry and
+  one exit, with a two way approach road (triangle) or several roads
+  (junction), no other road on the ring between the branches, branches at most
+  100 m long and 30 m apart, with the same access and on the ground level. The
+  new arc follows the middle line of the branches (`geometryhelpers.median_line`)
+  from V to the point where it crosses the ring (else the projection of its
+  end), split there unless a node is within 3 m; it gets the attributes of the
+  entry at V, the lowest speed, the sum of the lanes and widths, the directions
+  of both branches for each mode and their bike lanes on its sides. Paths that met a branch are extended to the new arc, paths
+  between the two branches are dropped. On R93, 6,171 of 6,642 pairs are
+  merged, and the network has 716,919 arcs instead of 732,849; the step takes
+  about 1.5 s. Thresholds are set with a dict (`roundabouts={"max_length": 50}`,
+  fields of `urbanstreets.roundabouts.RoundaboutOptions`);
+  `roundabouts=False` keeps the former network. The cleabs of the dropped
+  branches are logged at the DEBUG level.
+- geometryhelpers 0.4.12 or later is required (`median_line`).
+
 ## 0.7.0 (2026-12-24)
 
 - **output** Bike paths along a road become bike lanes of the road
