@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.8.0 (2026-12-25)
 
 - **output** The two one way branches between a road and a roundabout become one
   two way arc (`BDTopoFilter(..., roundabouts=True)`, new step `roundabouts`
