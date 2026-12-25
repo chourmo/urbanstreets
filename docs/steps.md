@@ -44,10 +44,11 @@ Zones smaller than 1 ha are ignored.
 | directions | `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: True one way along the geometry, False against it, NA both ways; bikes go both ways with a contraflow lane | |
 | `unique_dir_for_no_acces` | Both ways where the mode has no access | car 749, bike 7,332, bus 156 |
 | `bike_paths` | Dedicated bike paths along a road become bike lanes of the road, see below (`bike_paths=True`) | 4,702 bike paths (627 km) and 330 connectors dropped on 2,988 of 5,051 paths between consecutive entries and 1,100 of 2,305 paths past one entry; 8,665 lanes set; 92 roads split to reconnect 407 nodes; 14 short bike paths left dropped |
-| `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune and BAN street id are the same, with the details of the other values in `lineaire` | 979,478 arcs merged into 733,119 |
-| `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 270 arcs |
+| `roundabouts` | The two one way branches between a road and a roundabout become one two way arc, see below (`roundabouts=True`) | 6,171 of 6,642 pairs of branches merged (5,894 triangles, 704 junctions found); 6,015 ring arcs split; 207 paths reconnected, 69 paths between two branches dropped |
+| `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune and BAN street id are the same, with the details of the other values in `lineaire` | 978,841 arcs merged into 717,185 |
+| `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 266 arcs |
 
-The network of R93 has 732,849 arcs (740,024 with `bike_paths=False`). The parser took about 4 s and the filter about 18 s (8 s with `bike_paths=False`), measured once on a laptop.
+The network of R93 has 716,919 arcs (732,849 with `roundabouts=False`, 740,024 without bike paths either). The parser took about 4 s and the filter about 19 s (18 s with `roundabouts=False`, 8 s without bike paths either), measured once on a laptop.
 
 ## Bike paths along a road
 
@@ -62,3 +63,18 @@ The bike paths of BD TOPO (detailed nature Piste, Mixte or Voie verte, closed to
 6. The bike paths left shorter than 20 m are dropped if they are a dead end, or if they join two roads open to cars and bikes and bikes can ride between their ends on the other arcs, in each direction the bike path is open to, at most 30 m longer (corner cuts). Links that give bikes a contraflow on one way streets are kept.
 
 The thresholds are the fields of `urbanstreets.bikepaths.BikePathOptions`, set with a dict: `BDTopoFilter(parser, schema, bike_paths={"factor": 1.5})`. The cleabs of the dropped bike paths are logged at the DEBUG level.
+
+## Roundabout branches
+
+A road often meets a roundabout by two one way branches that leave it at a node V: an entry, that joins the ring at a node a, and an exit, that leaves the ring at a node b; the ring from b to a is the third side of a triangle. The roundabout is kept, the two branches become one two way arc:
+
+1. The rings are the connected arcs of detailed nature Rond-point open to cars. Branches are followed from the ring, for all of them at once, while the node reached has two arcs open to cars (at most 20 arcs).
+2. A pair is a node V joined to the same ring by exactly one entry and one exit, one way, and by no other branch. V has an approach road open both ways (a triangle) or several other roads (a junction); approach roads one way only are left for the merging of dual carriageways. On R93: 5,894 triangles, 704 junctions and 44 one way approaches.
+3. A pair is merged when no other road open to cars meets the ring between b and a, the longest branch is at most 100 m long, the branches are within 30 m of each other (Hausdorff distance), and all their arcs have the same access (car, bus, bike, walk) and are on the ground level.
+4. The new arc goes from V along the middle line of the branches (`geometryhelpers.median_line`: the points at the same fractions of their length, with Z) to the point P where it first crosses the ring between b and a: the end of the middle line, the middle of a and b, is often inside the roundabout. A middle line that does not cross the ring stops at the projection of its end on the ring. The ring arc is split at P (`geometryhelpers.line_substrings`), unless a node of the ring is within 3 m.
+5. The new arc gets the attributes of the arc of the entry at V, its cleabs too, the lowest speed of the branches, the sum of their lanes and widths, and for each mode the directions of both branches (both ways for cars). The right side of the entry, in the direction of traffic, gives the bike lane of its right side, and the right side of the exit the lane of its left side; the inner side of a branch is used when its right side has none. The addresses of the branches are dropped.
+6. Paths that met a branch between its ends are extended to the new arc, split at their point (or joined to V or P within 3 m). A path between the two branches, across the island, now joins a node to itself: it is dropped.
+
+The new arc of a triangle is then merged with its approach road by `merge_arcs`. On R93, the new arcs are about 0.93 times as long as the mean of their branches (median); on a sample of shortest car paths from 40 merged nodes V (within 5 km), no node kept became unreachable, and the paths are about 13 m longer in median, as a car now rides part of the ring between b and P, or P and a.
+
+The thresholds are the fields of `urbanstreets.roundabouts.RoundaboutOptions`, set with a dict: `BDTopoFilter(parser, schema, roundabouts={"max_length": 50})`. The cleabs of the dropped branches and paths are logged at the DEBUG level.
