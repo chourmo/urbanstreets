@@ -4,6 +4,20 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.9.1 (2026-12-26)
+
+- New option `BDTopoFilter(..., inspect=True)`: `inspection` keeps a table of
+  each merging step, with its candidates (bike paths and bus ways between two
+  road nodes, pairs of roundabout branches, pairs of carriageway sections),
+  merged or refused with the reason, and the arcs it dropped and added, with
+  their cleabs and geometry (module `urbanstreets.inspection`, with `summary`).
+  The step functions `transfer_bike_paths`, `merge_roundabout_branches` and
+  `merge_dual_carriageways` get an `inspect` argument that adds the table of the
+  candidates to their counts.
+- **output** The `type` field of `voie_bus_gauche` and `voie_bus_droit` is a
+  `string`, as for the bike lanes, instead of a `large_string`.
+- The debug messages of the roundabout branches give the step before the cleabs.
+
 ## 0.9.0 (2026-12-25)
 
 - **output** The two carriageways of dual carriageway roads move to their middle

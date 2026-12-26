@@ -31,6 +31,7 @@ import pandasgraph as pg
 import pyarrow as pa
 import shapely
 
+from urbanstreets import inspection
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -119,6 +120,7 @@ def merge_dual_carriageways(
     df: gpd.GeoDataFrame,
     schema: BDTopoRouteSchema,
     options: DualCarriagewayOptions | None = None,
+    inspect: bool = False,
 ) -> tuple[gpd.GeoDataFrame, dict]:
     """Move the two carriageways of dual carriageway roads to their middle line.
 
@@ -142,6 +144,9 @@ def merge_dual_carriageways(
         Column names.
     options : DualCarriagewayOptions, optional
         Thresholds, the defaults if None.
+    inspect : bool, default False
+        Add to the counts the table of the pairs of sections of each pass
+        (``candidates``), see urbanstreets.inspection.
 
     Returns
     -------
@@ -171,23 +176,33 @@ def merge_dual_carriageways(
         "loops": 0,
         "junctions": 0,
     }
-    df = _merge_pass(df, schema, options, "dual", counts)
+    records = [] if inspect else None
+    df = _merge_pass(df, schema, options, "dual", counts, records)
     if options.eyes:
         eyes = {k: 0 for k in counts} | {"eye_candidates": 0, "eye_refused": 0}
-        df = _merge_pass(df, schema, options, "eyes", eyes)
+        df = _merge_pass(df, schema, options, "eyes", eyes, records)
         counts.update({f"eyes_{k}": v for k, v in eyes.items()})
     if options.rings:
         rings = {k: 0 for k in counts if not k.startswith("eyes_")}
-        df = _merge_pass(df, schema, options, "rings", rings)
+        df = _merge_pass(df, schema, options, "rings", rings, records)
         counts.update({f"rings_{k}": v for k, v in rings.items()})
+    if inspect:
+        counts["candidates"] = (
+            pd.concat(records, ignore_index=True) if records else None
+        )
     return df, counts
 
 
-def _merge_pass(df, schema, options, kind: str, counts: dict) -> gpd.GeoDataFrame:
+def _merge_pass(
+    df, schema, options, kind: str, counts: dict, records: list | None = None
+) -> gpd.GeoDataFrame:
     """One pass: dual carriageways (chaussee_separee, same name, runs within
     max_distance), eyes (branches between the same nodes) or rings (one way roads
-    between two roundabouts)"""
+    between two roundabouts); the inspection table of the pass appended to
+    records when given"""
     net = _Network(df, schema, options)
+    net.kind = kind
+    net.records = records
     if not net.chains(kind):
         return df
     counts["chains"] = int(net.chain_c.max()) + 1
@@ -527,6 +542,8 @@ class _Network:
         ok = (la >= opt.min_length / 2) & (lb >= opt.min_length / 2)
         bad_ratio = ok & ((ratio > opt.max_ratio) | (ratio < 1 / opt.max_ratio))
         counts["refused_ratio"] = int(bad_ratio.sum())
+        reason = np.where(ok, None, "short").astype(object)
+        reason[bad_ratio] = "ratio"
         ok &= ~bad_ratio
         iv = pd.DataFrame(
             {
@@ -541,6 +558,7 @@ class _Network:
         overlap = np.unique(iv.loc[prev_end > iv["s0"] + 1, "pair"])
         counts["refused_overlap"] = len(overlap)
         ok[overlap] = False
+        reason[overlap] = "overlap"
 
         # cuts inside arcs, for the kept pairs; too close to an arc end (a ring
         # node, never a section end): the section stops at the node before
@@ -582,8 +600,66 @@ class _Network:
         )
         counts["refused_short"] = int(short.sum())
         ok &= ~short
+        reason[short] = "short"
+        if getattr(self, "records", None) is not None:
+            self.records.append(self.candidates(runs, (sa0, sa1, sb0, sb1), reason))
         self.pi, self.pj = runs["i"].to_numpy()[ok], runs["j"].to_numpy()[ok]
         self.sa0, self.sa1, self.sb0, self.sb1 = sa0[ok], sa1[ok], sb0[ok], sb1[ok]
+
+    def candidates(self, runs: pd.DataFrame, ends, reason) -> gpd.GeoDataFrame:
+        """Inspection table of the pairs of sections: both sections, the
+        reason of the refusal, the cleabs of the arcs of the sections"""
+        sa0, sa1, sb0, sb1 = ends
+        n = len(runs)
+        lines, starts, stops, pair = [], [], [], []
+        for chains, s0, s1 in ((runs["i"], sa0, sa1), (runs["j"], sb0, sb1)):
+            lines.append(self.lines[chains.to_numpy().astype(int)])
+            starts.append(np.minimum(s0, s1))
+            stops.append(np.maximum(s0, s1))
+            pair.append(np.arange(n))
+        sides = pd.DataFrame(
+            {
+                "pair": np.concatenate(pair),
+                "chain": np.r_[runs["i"], runs["j"]].astype(int),
+                "s0": np.concatenate(starts),
+                "s1": np.concatenate(stops),
+            }
+        )
+        sections = gh.line_substrings(
+            gpd.GeoSeries(np.concatenate(lines), crs=self.df.crs),
+            sides["s0"].to_numpy(),
+            sides["s1"].to_numpy(),
+            normalized=False,
+        ).to_numpy()
+        # both sections of a pair, in the order of the pairs
+        order = np.argsort(sides["pair"].to_numpy(), kind="stable")
+        geometry = shapely.multilinestrings(
+            sections[order], indices=sides["pair"].to_numpy()[order]
+        )
+        # arcs of the chains within the sections
+        end = pd.Series(self.length[self.arcs_c]).groupby(self.chain_c).cumsum()
+        arcs = pd.DataFrame(
+            {
+                "chain": self.chain_c,
+                "cleabs": self.df["cleabs"].to_numpy()[self.arcs_c],
+                "s": end.to_numpy() - self.length[self.arcs_c],
+                "e": end.to_numpy(),
+            }
+        )
+        within = sides.merge(arcs, on="chain")
+        within = within.loc[
+            (within["e"] > within["s0"] + 1e-6) & (within["s"] < within["s1"] - 1e-6)
+        ]
+        cleabs = within.groupby("pair")["cleabs"].agg(list).reindex(range(n))
+        length = np.maximum(sa1 - sa0, sb1 - sb0)
+        return inspection.candidates(
+            geometry,
+            reason,
+            [c if isinstance(c, list) else [] for c in cleabs.tolist()],
+            length=length,
+            passe=self.kind,
+            crs=self.df.crs,
+        )
 
     def _split(self, arc: np.ndarray, gpos: np.ndarray) -> None:
         """Cut arcs at positions along their geometry, new nodes; the network

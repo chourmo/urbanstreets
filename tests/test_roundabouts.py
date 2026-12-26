@@ -219,6 +219,20 @@ def test_refused(kwargs, options, reason):
     assert len(out) == len(df)
 
 
+def test_inspect():
+    out, c = merge_roundabout_branches(triangle(), SCHEMA, inspect=True)
+    cand = c["candidates"]
+    assert len(cand) == 1 and cand["statut"].iloc[0] == "fusionne"
+    assert set(cand["cleabs"].iloc[0].split(",")) == {"entry", "exit"}
+    assert cand.geometry.iloc[0].geom_type == "MultiLineString"
+    out2, c = merge_roundabout_branches(
+        triangle(), SCHEMA, RoundaboutOptions(max_length=30), inspect=True
+    )
+    assert list(c["candidates"]["raison"]) == ["length"]
+    _, c = merge_roundabout_branches(triangle(), SCHEMA)
+    assert "candidates" not in c
+
+
 def test_other_road_on_the_ring():
     # a road meets the ring between b and a: refused
     rows = [

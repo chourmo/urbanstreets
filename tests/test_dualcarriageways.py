@@ -148,6 +148,43 @@ def test_dual_carriageway():
     assert strong_components(out) == strong_components(df) == 1
 
 
+def test_inspect():
+    _, c = merge_dual_carriageways(avenue(), SCHEMA, inspect=True)
+    cand = c["candidates"]
+    dual = cand.loc[cand["passe"] == "dual"]
+    assert len(dual) == 1 and dual["statut"].iloc[0] == "fusionne"
+    assert set(dual["cleabs"].iloc[0].split(",")) == {"n1", "n2", "s1"}
+    assert dual.geometry.iloc[0].geom_type == "MultiLineString"
+    # refused: the lengths of the sections differ too much
+    options = DualCarriagewayOptions(max_ratio=1.0001, eyes=False, rings=False)
+    df = avenue()
+    df.loc[df["cleabs"] == "s1", "geometry"] = shapely.LineString(
+        [(200, -10, 2), (100, -30, 1), (0, -10, 0)]
+    )
+    _, c = merge_dual_carriageways(df, SCHEMA, options, inspect=True)
+    assert c["merged"] == 0
+    assert set(c["candidates"]["raison"].dropna()) <= {"ratio", "short", "overlap"}
+
+
+def test_dual_candidates_of_two_pairs():
+    # two avenues: the sections of each pair stay together
+    a = avenue()
+    b = avenue()
+    b["geometry"] = b.geometry.translate(0, 1000)
+    b["cleabs"] = "b_" + b["cleabs"]
+    for col in [SCHEMA.source, SCHEMA.target]:
+        b[col] = b[col] + 100
+    _, c = merge_dual_carriageways(
+        pd.concat([a, b], ignore_index=True), SCHEMA, inspect=True
+    )
+    dual = c["candidates"].loc[c["candidates"]["passe"] == "dual"]
+    assert len(dual) == 2
+    for geom, ids in zip(dual.geometry, dual["cleabs"], strict=True):
+        ys = shapely.get_coordinates(geom)[:, 1]
+        assert ys.max() - ys.min() < 100
+        assert len({i.startswith("b_") for i in ids.split(",")}) == 1
+
+
 def test_names_differ():
     df = avenue()
     df.loc[df["cleabs"] == "s1", SCHEMA.nom_rue] = "Boulevard"

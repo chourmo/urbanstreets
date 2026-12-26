@@ -10,6 +10,7 @@ import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
 
+from urbanstreets import inspection
 from urbanstreets.base import BDTopoData
 from urbanstreets.bikepaths import BikePathOptions, transfer_bike_paths
 from urbanstreets.columns import COLUMNS
@@ -93,6 +94,11 @@ class BDTopoFilter(BDTopoData):
         sets the thresholds, as the fields of DualCarriagewayOptions, such as
         ``{"max_distance": 30}``. With roundabouts, the branches left at the ends
         of the carriageways are merged by a second pass (step roundabouts_2).
+    inspect : bool, default False
+        Keep a table of each merging step in ``inspection``: its candidates,
+        merged or refused with the reason, and the arcs it dropped and added,
+        with their geometry, see urbanstreets.inspection. Does not change the
+        network.
 
     Attributes
     ----------
@@ -101,6 +107,9 @@ class BDTopoFilter(BDTopoData):
         values in its attrs.
     provenance : dict
         Source, and the parameters of the parser and of the filter.
+    inspection : dict of geopandas.GeoDataFrame or None
+        With inspect, the table of each merging step that ran, by step name;
+        None without inspect.
 
     Raises
     ------
@@ -136,8 +145,10 @@ class BDTopoFilter(BDTopoData):
         bus_ways: bool | dict = True,
         roundabouts: bool | dict = True,
         dual_carriageways: bool | dict = True,
+        inspect: bool = False,
     ):
         start = time.perf_counter()
+        self.inspection = {} if inspect else None
         self.parser = None
         self.cache_path = None
         if isinstance(path, BDTopoParser):
@@ -859,7 +870,9 @@ class BDTopoFilter(BDTopoData):
     def add_lane_columns(self) -> None:
         """Empty columns of the lanes of each side that BD TOPO does not give: the
         offset of the bike lanes, and the bus lanes"""
-        dtypes = {"type": "string[pyarrow]", "sens": "bool[pyarrow]"}
+        # pd.ArrowDtype(pa.string()) as the BD TOPO columns: "string[pyarrow]" is
+        # stored as large_string
+        dtypes = {"type": pd.ArrowDtype(pa.string()), "sens": "bool[pyarrow]"}
         for cols in self.schema.side_lanes().values():
             for field_, col in cols.items():
                 if col not in self.data:
@@ -872,7 +885,11 @@ class BDTopoFilter(BDTopoData):
         """Dedicated bike paths along a road become bike lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths"""
         before = len(self.data)
-        self.data, c = transfer_bike_paths(self.data, self.schema, options)
+        arcs = self.data
+        self.data, c = transfer_bike_paths(
+            self.data, self.schema, options, inspect=self.inspection is not None
+        )
+        self._inspect("bike_paths", arcs, c)
         self.logger.info(
             "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
             "on %d of %d paths between road nodes, and %d of %d paths past "
@@ -944,7 +961,15 @@ class BDTopoFilter(BDTopoData):
         """Roads reserved to buses along a road become bus lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths with the kind bus"""
         before = len(self.data)
-        self.data, c = transfer_bike_paths(self.data, self.schema, options, "bus")
+        arcs = self.data
+        self.data, c = transfer_bike_paths(
+            self.data,
+            self.schema,
+            options,
+            "bus",
+            inspect=self.inspection is not None,
+        )
+        self._inspect("bus_ways", arcs, c)
         self.logger.info(
             "bus_ways: %d arcs dropped (%d bus ways, %.1f km, and %d connectors), "
             "on %d of %d paths between road nodes, and %d of %d paths past "
@@ -997,7 +1022,11 @@ class BDTopoFilter(BDTopoData):
         way arc, see urbanstreets.roundabouts.merge_roundabout_branches; step is
         the name of the step in the log"""
         before = len(self.data)
-        self.data, c = merge_roundabout_branches(self.data, self.schema, options)
+        arcs = self.data
+        self.data, c = merge_roundabout_branches(
+            self.data, self.schema, options, inspect=self.inspection is not None
+        )
+        self._inspect(step, arcs, c)
         self.logger.info(
             "%s: %d pairs of one way branches merged into a two way arc, "
             "of %d found on %d rings (%d triangles, %d junctions); refused: %d "
@@ -1035,14 +1064,14 @@ class BDTopoFilter(BDTopoData):
         if c["dropped_cleabs"]:
             self.logger.debug(
                 "%s: dropped branches, cleabs %s",
-                ", ".join(str(x) for x in c["dropped_cleabs"]),
                 step,
+                ", ".join(str(x) for x in c["dropped_cleabs"]),
             )
         if c["loop_cleabs"]:
             self.logger.debug(
                 "%s: paths between two branches dropped, cleabs %s",
-                ", ".join(str(x) for x in c["loop_cleabs"]),
                 step,
+                ", ".join(str(x) for x in c["loop_cleabs"]),
             )
         assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"]
 
@@ -1050,7 +1079,11 @@ class BDTopoFilter(BDTopoData):
         """The two carriageways of dual carriageway roads move to their middle line,
         see urbanstreets.dualcarriageways.merge_dual_carriageways"""
         before = len(self.data)
-        self.data, c = merge_dual_carriageways(self.data, self.schema, options)
+        arcs = self.data
+        self.data, c = merge_dual_carriageways(
+            self.data, self.schema, options, inspect=self.inspection is not None
+        )
+        self._inspect("dual_carriageways", arcs, c)
         self.logger.info(
             "dual_carriageways: %d sections of dual carriageways moved to their "
             "middle line, of %d runs of %d chains of carriageways within %g m; "
@@ -1122,6 +1155,19 @@ class BDTopoFilter(BDTopoData):
 
     # ----------------------------------------------------------------------------------
     # graph based functions
+
+    def _inspect(self, step: str, before: gpd.GeoDataFrame, counts: dict) -> None:
+        """With inspect, the table of a step: its candidates (taken out of the
+        counts) and the arcs it dropped and added"""
+        found = counts.pop("candidates", None)
+        if self.inspection is None:
+            return
+        self.inspection[step] = inspection.table(
+            step, [found, inspection.changes(before, self.data)]
+        )
+        self.logger.info(
+            "%s: inspection table of %d rows", step, len(self.inspection[step])
+        )
 
     def filter_components(self, comp_size: int | None):
         """Filter components by minimum number of nodes, 0 to keep only the largest

@@ -43,6 +43,12 @@ The defaults of the thresholds that have the same meaning in several steps:
 .. automodule:: urbanstreets.thresholds
    :members:
 
+The tables of ``BDTopoFilter(..., inspect=True)``, to check the merging steps
+on a map, see :doc:`steps`:
+
+.. automodule:: urbanstreets.inspection
+   :members: candidates, changes, table, summary
+
 .. currentmodule:: urbanstreets
 
 Filtering report

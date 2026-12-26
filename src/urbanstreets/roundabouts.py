@@ -27,6 +27,7 @@ import pandasgraph as pg
 import pyarrow as pa
 import shapely
 
+from urbanstreets import inspection
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import NODE_SNAP, PARALLEL_DISTANCE
 
@@ -64,6 +65,7 @@ def merge_roundabout_branches(
     df: gpd.GeoDataFrame,
     schema: BDTopoRouteSchema,
     options: RoundaboutOptions | None = None,
+    inspect: bool = False,
 ) -> tuple[gpd.GeoDataFrame, dict]:
     """Merge the pairs of one way branches between a road and a roundabout into
     a two way arc.
@@ -88,6 +90,9 @@ def merge_roundabout_branches(
         Column names.
     options : RoundaboutOptions, optional
         Thresholds, the defaults if None.
+    inspect : bool, default False
+        Add to the counts the table of the pairs (``candidates``), see
+        urbanstreets.inspection.
 
     Returns
     -------
@@ -121,6 +126,8 @@ def merge_roundabout_branches(
     if not len(pairs):
         return df, counts
     pairs = net.check(pairs, options)
+    if inspect:
+        counts["candidates"] = net.candidates(pairs)
     for reason in REFUSALS:
         counts[f"refused_{reason}"] = int((pairs["refused"] == reason).sum())
     pairs = pairs.loc[pairs["refused"].isna()]
@@ -432,6 +439,30 @@ class _Network:
             med_end[has[owner[first]]] = along[first]
             sec_pos[has] = shapely.line_locate_point(line, end)
         return med_end, sec_pos
+
+    def candidates(self, pairs: pd.DataFrame) -> gpd.GeoDataFrame:
+        """Inspection table of the checked pairs: both branch lines, the
+        reason of the refusal, the cleabs of the arcs of the branches"""
+        arcs = self.pair_arcs(pairs)
+        cleabs = (
+            pd.Series(self.df["cleabs"].to_numpy()[arcs["arc"].to_numpy()])
+            .groupby(arcs["pair"].to_numpy())
+            .agg(list)
+            .reindex(pairs.index)
+        )
+        geometry = shapely.multilinestrings(
+            np.c_[
+                pairs["entry_line"].to_numpy(), pairs["exit_line"].to_numpy()
+            ].ravel(),
+            indices=np.repeat(np.arange(len(pairs)), 2),
+        )
+        return inspection.candidates(
+            geometry,
+            pairs["refused"].to_numpy(),
+            cleabs.tolist(),
+            length=np.maximum(pairs["len_e"], pairs["len_x"]).to_numpy(),
+            crs=self.df.crs,
+        )
 
     def pair_arcs(self, pairs: pd.DataFrame) -> pd.DataFrame:
         """The arcs of both branches of each pair: pair label, side (e or x),
