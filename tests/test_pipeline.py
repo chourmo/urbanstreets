@@ -57,6 +57,7 @@ from urbanstreets import (
     BDTopoParser,
     BDTopoRouteSchema,
     Streets,
+    inspection,
     split_linear,
 )
 from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
@@ -1172,6 +1173,39 @@ def test_bus_ways(bus_cache):
     df = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False, bus_ways=False).data
     assert len(rows(df, "canal_bike_a")) == 1
     assert rows(df, "canal")["voie_bus_droit"].isna().all()
+
+
+def test_inspection(bus_cache):
+    # the tables of the steps, without changing the network
+    plain = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False)
+    assert plain.inspection is None
+    topo = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False, inspect=True)
+    pd.testing.assert_frame_equal(topo.data, plain.data)
+    assert set(topo.inspection) == {
+        "bike_paths",
+        "bus_ways",
+        "roundabouts",
+        "dual_carriageways",
+        "roundabouts_2",
+    }
+    bus = topo.inspection["bus_ways"]
+    merged = bus.loc[bus["statut"] == "fusionne"]
+    assert len(merged) >= 1
+    assert str(key_cleabs("canal_bike_a")) in ",".join(merged["cleabs"])
+    dropped = bus.loc[bus["statut"] == "supprime", "cleabs"]
+    assert str(key_cleabs("canal_bike_a")) in set(dropped)
+    assert (bus["etape"] == "bus_ways").all()
+    assert bus.crs == topo.data.crs
+    assert inspection.summary(topo.inspection)["nombre"].sum() == sum(
+        len(t) for t in topo.inspection.values()
+    )
+
+
+def test_bus_lane_type(bus_cache):
+    # the type of the bus lanes is a string, as the type of the bike lanes
+    df = BDTopoFilter(bus_cache, SCHEMA).data
+    for col in ["voie_bus_droit", "amenagement_cyclable_droit"]:
+        assert pa.array(df[col]).type.field("type").type == pa.string()
 
 
 def test_partial_transfer(departure_cache):

@@ -19,6 +19,7 @@ import pandasgraph as pg
 import pyarrow as pa
 import shapely
 
+from urbanstreets import inspection
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -94,6 +95,7 @@ def transfer_bike_paths(
     schema: BDTopoRouteSchema,
     options: BikePathOptions | None = None,
     kind: str = "bike",
+    inspect: bool = False,
 ) -> tuple[gpd.GeoDataFrame, dict]:
     """Transfer the dedicated bike paths that run along a road to the road.
 
@@ -144,6 +146,9 @@ def transfer_bike_paths(
         to buses in this direction; no walk rule and no short links for buses.
         In both cases the lane gets ``decalage``, the median distance in metres
         between the dedicated way and the road.
+    inspect : bool, default False
+        Add to the counts the table of the candidate paths of each pass
+        (``candidates``), see urbanstreets.inspection.
 
     Returns
     -------
@@ -173,6 +178,7 @@ def transfer_bike_paths(
     counts["paths"] = len(first)
     accepted, refused, lanes = net.compare(first, opt)
     counts |= refused
+    records = [net.candidates(first, 0)] if inspect else None
     counts["skip_paths"] = counts["skip_accepted"] = 0
     for k in range(1, opt.skip + 1):
         done = set(np.concatenate([b for b, _ in accepted] or [[]]).tolist())
@@ -180,6 +186,8 @@ def transfer_bike_paths(
         new = [not done.issuperset(arcs) for arcs in later["arcs"]]
         later = later.loc[new].reset_index(drop=True)
         more, _, more_lanes = net.compare(later, opt)
+        if inspect:
+            records.append(net.candidates(later, k))
         counts["skip_paths"] += len(later)
         counts["skip_accepted"] += len(more)
         accepted, lanes = accepted + more, lanes + more_lanes
@@ -190,6 +198,8 @@ def transfer_bike_paths(
     counts["km_dropped"] = float(net.length[removed].sum() / 1000)
     drop = np.concatenate([removed, connectors_removed]).astype(int)
     counts["dropped_cleabs"] = df["cleabs"].to_numpy()[drop].tolist()
+    if inspect:
+        counts["candidates"] = pd.concat(records, ignore_index=True)
 
     data = df.copy()
     counts |= net.set_lanes(data, lanes)
@@ -544,6 +554,8 @@ class _Network:
         self.kind = kind
         # a numpy array: shapely functions on the geopandas array go through pandas
         self.geom = np.asarray(df.geometry.values)
+        self.cleabs = df["cleabs"].to_numpy()
+        self.crs = df.crs
         # GEOS measures lengths, distances and positions in 2D: no copy in 2D
         self.geo = self.geom
         self.length = shapely.length(self.geo)
@@ -755,6 +767,27 @@ class _Network:
 
     # ------------------------------------------------------------------------------
     # comparison
+
+    def candidates(self, paths: pd.DataFrame, passe: int) -> gpd.GeoDataFrame:
+        """Inspection table of the paths of the last comparison: their arcs,
+        the reason of the refusal (``self.status``), their cleabs"""
+        arcs = paths["arcs"].tolist()
+        n = np.array([len(a) for a in arcs], dtype=int)
+        flat = np.concatenate(arcs).astype(int) if len(arcs) else np.array([], int)
+        geometry = shapely.multilinestrings(
+            self.geo[flat], indices=np.repeat(np.arange(len(arcs)), n)
+        )
+        status = np.asarray(self.status, dtype=object)
+        reason = np.where(status == "accepted", None, status)
+        cleabs = self.cleabs
+        return inspection.candidates(
+            geometry,
+            reason,
+            [cleabs[np.asarray(a, dtype=int)].tolist() for a in arcs],
+            length=paths["length"].to_numpy(dtype="float64"),
+            passe=str(passe),
+            crs=self.crs,
+        )
 
     def compare(
         self, candidates: pd.DataFrame, opt: BikePathOptions
