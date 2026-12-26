@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.9.1 (2026-12-26)
 
 - New option `BDTopoFilter(..., inspect=True)`: `inspection` keeps a table of
   each merging step, with its candidates (bike paths and bus ways between two
