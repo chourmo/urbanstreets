@@ -76,11 +76,12 @@ def test_zero_speed_is_restricted():
 
 
 def test_bus_speed():
+    restricted = "Restreint aux ayants droit"
     f = make_filter(
         [
             {VL: "Libre", SPEED: 30},
-            {VL: "Libre", SPEED: 0, "reserve_aux_bus": "Double sens"},
-            {VL: "Libre", SPEED: 25, "reserve_aux_bus": "Double sens"},
+            {VL: restricted, SPEED: 0, "reserve_aux_bus": "Double sens"},
+            {VL: restricted, SPEED: 25, "reserve_aux_bus": "Double sens"},
         ]
     )
     f.set_vl_acces()
@@ -90,6 +91,19 @@ def test_bus_speed():
     assert values(f.data[VL]) == [True, False, False]
     assert values(f.data[SCHEMA.acces_transit]) == [True, True, True]
     assert values(f.data[SPEED]) == [30, 55, 25]
+
+
+def test_open_street_with_bus_lane():
+    # a street open to cars with a bus reservation stays open to cars
+    f = make_filter(
+        [
+            {VL: "Libre", SPEED: 30},
+            {VL: "Libre", SPEED: 25, "reserve_aux_bus": "Sens inverse"},
+        ]
+    )
+    f.set_vl_acces()
+    assert values(f.data[VL]) == [True, True]
+    assert list(f.bus_on_road) == [False]
 
 
 def test_raw_speed_rules():

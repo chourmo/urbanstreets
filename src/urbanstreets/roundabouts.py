@@ -39,7 +39,12 @@ class RoundaboutOptions:
     Parameters
     ----------
     max_length : float, default 100.0
-        Maximum length, in metres, of the longest branch of a pair.
+        Length, in metres, of the longest branch of a pair above which the
+        branches must be close all along (long_distance).
+    long_distance : float, default 12.0
+        Maximum mean distance, in metres, between the branches of a pair longer
+        than max_length: separate roads that only meet at V are refused. 0 to
+        refuse every pair longer than max_length.
     max_distance : float, default 40.0
         Maximum Hausdorff distance, in metres, between the two branches.
     snap : float, default 3.0
@@ -53,6 +58,7 @@ class RoundaboutOptions:
 
     max_length: float = 100.0
     max_distance: float = PARALLEL_DISTANCE
+    long_distance: float = 12.0
     snap: float = NODE_SNAP
     max_arcs: int = 20
 
@@ -363,9 +369,11 @@ class _Network:
         refuse(~pairs["kind"].isin(["triangle", "junction"]), "approach")
         ok, self.sections = self.ring_sections(pairs)
         refuse(~ok, "ring")
-        refuse(
-            np.maximum(pairs["len_e"], pairs["len_x"]) > options.max_length, "length"
-        )
+        # branch lines from V, and the distance between them
+        entry = self.branch_lines(pairs["branch_e"].to_numpy())
+        exit_ = self.branch_lines(pairs["branch_x"].to_numpy())
+        long = np.maximum(pairs["len_e"], pairs["len_x"]) > options.max_length
+        refuse(long & (_mean_distance(entry, exit_) > options.long_distance), "length")
 
         # same level and access along both branches
         arcs = self.pair_arcs(pairs)
@@ -378,9 +386,6 @@ class _Network:
         differ = values.groupby(arcs["pair"].to_numpy()).nunique() > 1
         refuse(differ.reindex(pairs.index, fill_value=False).to_numpy(), "access")
 
-        # branch lines from V, and the distance between them
-        entry = self.branch_lines(pairs["branch_e"].to_numpy())
-        exit_ = self.branch_lines(pairs["branch_x"].to_numpy())
         gap = shapely.hausdorff_distance(entry, exit_)
         refuse(gap > options.max_distance, "gap")
 
@@ -897,6 +902,18 @@ class _Network:
         # sens is along the geometry of the arc: relative to traffic now
         sens = s == pd.array(np.asarray(along_traffic, dtype=bool), dtype="boolean")
         return kind, sens
+
+
+def _mean_distance(a: np.ndarray, b: np.ndarray, n: int = 20) -> np.ndarray:
+    """Mean distance from n points along each line to the other line, both ways"""
+    frac = np.linspace(0, 1, n)
+    res = np.zeros(len(a))
+    for from_, to in ((a, b), (b, a)):
+        points = shapely.line_interpolate_point(
+            from_[:, None], frac[None, :], normalized=True
+        )
+        res += shapely.distance(points, to[:, None]).mean(axis=1)
+    return res / 2
 
 
 def _replace_last(lines: np.ndarray, points: np.ndarray) -> np.ndarray:

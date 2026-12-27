@@ -205,7 +205,7 @@ def test_directions_of_modes():
 @pytest.mark.parametrize(
     ("kwargs", "options", "reason"),
     [
-        ({}, RoundaboutOptions(max_length=30), "length"),
+        ({}, RoundaboutOptions(max_length=30, long_distance=0), "length"),
         ({}, RoundaboutOptions(max_distance=10), "gap"),
         ({"exit_": {SCHEMA.acces_transit: True}}, None, "access"),
         ({"entry": {SCHEMA.position_sol: 1}}, None, "level"),
@@ -226,7 +226,10 @@ def test_inspect():
     assert set(cand["cleabs"].iloc[0].split(",")) == {"entry", "exit"}
     assert cand.geometry.iloc[0].geom_type == "MultiLineString"
     out2, c = merge_roundabout_branches(
-        triangle(), SCHEMA, RoundaboutOptions(max_length=30), inspect=True
+        triangle(),
+        SCHEMA,
+        RoundaboutOptions(max_length=30, long_distance=0),
+        inspect=True,
     )
     assert list(c["candidates"]["raison"]) == ["length"]
     _, c = merge_roundabout_branches(triangle(), SCHEMA)
@@ -349,3 +352,15 @@ def test_middle_line_does_not_reach_the_ring():
     )
     assert shapely.distance(end, projected) < 1e-6
     assert ends_match(out)
+
+
+def test_long_branches():
+    # longer than max_length: merged when close all along, else refused
+    out, c = merge_roundabout_branches(
+        triangle(), SCHEMA, RoundaboutOptions(max_length=30, long_distance=40)
+    )
+    assert c["merged"] == 1
+    out, c = merge_roundabout_branches(
+        triangle(), SCHEMA, RoundaboutOptions(max_length=30, long_distance=2)
+    )
+    assert c["refused_length"] == 1 and c["merged"] == 0

@@ -197,6 +197,7 @@ ARCS = [
         named("Boulevard des Bus", "99001_0005")
         | {
             "importance": "4",
+            "acces_vehicule_leger": "Restreint aux ayants droit",
             "vitesse_moyenne_vl": 0,
             "reserve_aux_bus": "Double sens",
         },
@@ -508,6 +509,7 @@ def bus_cache(tmp_path_factory) -> Path:
     folder = tmp_path_factory.mktemp("bus")
     gpkg = folder / "bdtopo.gpkg"
     bus = {k: DEFAULT[k] for k in PATH} | {
+        "acces_vehicule_leger": "Restreint aux ayants droit",
         "vitesse_moyenne_vl": 0,
         "reserve_aux_bus": "Double sens",
         "nature_de_la_restriction": None,
@@ -720,19 +722,13 @@ def test_merge(filtered, unmerged):
     assert arc(filtered, "avenue_ab")["adresse_gauche"]["numeros"] is None
     assert pd.isna(arc(filtered, "turning_loop")["adresse_gauche"])
 
-    # BDTopo arcs of the arc, in order along it, always filled
+    # BDTopo arcs of the arc, in order along it; NA for its own cleabs alone
     assert merged[SCHEMA.troncons] == [
         {"cleabs": key_cleabs("avenue_bc"), "entre": [0.0, 0.5]},
         {"cleabs": key_cleabs("avenue_cd"), "entre": [0.5, 1.0]},
     ]
-    assert filtered[SCHEMA.troncons].notna().all()
-    single = arc(filtered, "avenue_ab")
-    assert single[SCHEMA.troncons] == [
-        {"cleabs": single["cleabs"], "entre": [0.0, 1.0]}
-    ]
-    assert unmerged[SCHEMA.troncons].list.len().eq(1).all()
-    first = unmerged[SCHEMA.troncons].list[0].struct.field("cleabs")
-    assert (first.to_numpy() == unmerged["cleabs"].to_numpy()).all()
+    assert pd.isna(arc(filtered, "avenue_ab")[SCHEMA.troncons])
+    assert unmerged[SCHEMA.troncons].isna().all()
 
     # not merged across communes
     assert {"avenue_de", "next_commune"} <= kept(filtered)
@@ -799,9 +795,11 @@ def test_split_linear(filtered):
 def test_split_troncons(filtered):
     split = split_linear(filtered, troncons=True)
     # one sub-arc for each BDTopo arc
-    assert len(split) == filtered[SCHEMA.troncons].list.len().sum()
-    assert split[SCHEMA.troncons].list.len().eq(1).all()
-    entre = split[SCHEMA.troncons].list[0].struct.field("entre")
+    lengths = filtered[SCHEMA.troncons].list.len().fillna(1)
+    assert len(split) == lengths.sum()
+    parts = split[SCHEMA.troncons].dropna()
+    assert len(parts) and parts.list.len().eq(1).all()
+    entre = parts.list[0].struct.field("entre")
     assert all(list(x) == [0.0, 1.0] for x in entre)
     assert split[SCHEMA.longueur].sum() == pytest.approx(
         filtered[SCHEMA.longueur].sum()
@@ -1095,7 +1093,7 @@ def test_bike_paths_merged(filtered):
     canal = rows(filtered, "canal")
     assert len(canal) == 2
     assert (canal[SCHEMA.longueur] == 150).all()
-    assert all(t[0]["cleabs"] == key_cleabs("canal") for t in canal[SCHEMA.troncons])
+    assert (canal["cleabs"] == key_cleabs("canal")).all()
 
 
 def test_bike_paths_off(cache):
@@ -1181,23 +1179,18 @@ def test_inspection(bus_cache):
     assert plain.inspection is None
     topo = BDTopoFilter(bus_cache, SCHEMA, merge_arcs=False, inspect=True)
     pd.testing.assert_frame_equal(topo.data, plain.data)
-    assert set(topo.inspection) == {
-        "bike_paths",
-        "bus_ways",
-        "roundabouts",
-        "dual_carriageways",
-        "roundabouts_2",
-    }
+    steps = ["bike_paths", "bus_ways", "roundabouts", "dual_carriageways"]
+    steps.append("roundabouts_2")
+    assert set(topo.inspection) == set(steps) | {f"{s}_nouveau" for s in steps}
     bus = topo.inspection["bus_ways"]
-    merged = bus.loc[bus["statut"] == "fusionne"]
-    assert len(merged) >= 1
-    assert str(key_cleabs("canal_bike_a")) in ",".join(merged["cleabs"])
-    dropped = bus.loc[bus["statut"] == "supprime", "cleabs"]
-    assert str(key_cleabs("canal_bike_a")) in set(dropped)
+    merged = bus.loc[bus["statut"] == "fusionne", "cleabs"]
+    assert str(key_cleabs("canal_bike_a")) in set(merged)
+    # one row per cleabs, in each table
+    assert all(t["cleabs"].is_unique for t in topo.inspection.values())
     assert (bus["etape"] == "bus_ways").all()
     assert bus.crs == topo.data.crs
     assert inspection.summary(topo.inspection)["nombre"].sum() == sum(
-        len(t) for t in topo.inspection.values()
+        len(topo.inspection[s]) for s in steps
     )
 
 
@@ -1227,3 +1220,17 @@ def test_partial_transfer(departure_cache):
     df = BDTopoFilter(departure_cache, SCHEMA, merge_arcs=False, bike_paths=options)
     assert len(rows(df.data, "canal_bike_a")) == 1
     assert rows(df.data, "canal")["amenagement_cyclable_droit"].isna().all()
+
+
+def test_bus_lane_on_open_road(tmp_path):
+    # a one way street open to cars with buses against it: a bus lane on the arc
+    gpkg = tmp_path / "bdtopo.gpkg"
+    changes = {"sens_de_circulation": "Sens inverse", "reserve_aux_bus": "Sens direct"}
+    write_gpkg(gpkg, {"avenue_ab": changes})
+    BDTopoParser(str(gpkg), SCHEMA).to_parquet(tmp_path / "cache")
+    df = BDTopoFilter(tmp_path / "cache", SCHEMA, merge_arcs=False).data
+    row = df.loc[df["cleabs"] == key_cleabs("avenue_ab")].iloc[0]
+    assert row[SCHEMA.acces_vl] and row[SCHEMA.acces_transit]
+    assert row[SCHEMA.dir_vl] == False  # noqa: E712
+    assert pd.isna(row[SCHEMA.dir_transit])
+    assert row["voie_bus_droit"]["type"] == "Bus"

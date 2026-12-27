@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from urbanstreets import inspection
 from urbanstreets.base import BDTopoData
@@ -42,6 +43,9 @@ from urbanstreets.utils import (
     to_arrow,
     to_geoparquet_safe,
 )
+
+# rural natures, as given by the BD TOPO
+RURAL = ["Chemin", "Sentier", "Route empierrée"]
 
 # raw car speeds of the BDTopo rules, in km/h, before the penalties of BDTopo (BDTopo
 # content description 3.3, October 2023, "Vitesse moyenne VL"): BDTopo gives a speed
@@ -243,6 +247,7 @@ class BDTopoFilter(BDTopoData):
 
         # lane columns of each side: offsets of the bike lanes, bus lanes
         self.add_lane_columns()
+        self.add_bus_lanes_on_roads()
 
         # dedicated bike paths along a road become bike lanes of the road
         if bike_paths:
@@ -281,6 +286,8 @@ class BDTopoFilter(BDTopoData):
         else:
             self.data = self.bike_lanes(self.data)
             self.data[self.schema.troncons] = self.single_troncons(self.data)
+
+        self.data[self.schema.troncons] = self.compact_troncons(self.data)
 
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
@@ -595,8 +602,15 @@ class BDTopoFilter(BDTopoData):
 
         # enforce other cases
         # no access on reserve_aux bus or nature in chemin, sentier, escalier or
-        # maritime
-        mask = self.data.reserve_aux_bus.notna()
+        # maritime; a street open to cars with a bus reservation stays open: its
+        # reservation is a bus lane, set by add_bus_lanes_on_roads
+        reserved = self.data.reserve_aux_bus.notna()
+        open_road = reserved & res.eq(True).fillna(False)
+        self.bus_on_road = map_dict(
+            self.data.loc[open_road, self.schema.reserve_bus],
+            self.schema.direction_map,
+        )
+        mask = reserved & ~open_road
         mask |= self.schema_mask("no_access_vl")
         mask |= self.schema_mask("nature_rest_velo")
         res.loc[mask] = False
@@ -881,6 +895,28 @@ class BDTopoFilter(BDTopoData):
                         pd.NA, index=self.data.index, dtype=dtype
                     )
 
+    def add_bus_lanes_on_roads(self) -> None:
+        """Bus lanes of the streets open to cars with a bus reservation
+        (reserve_aux_bus): on the side of the buses, the right side along the
+        geometry, the left side against it, both sides both ways"""
+        direction = self.bus_on_road.reindex(
+            self.bus_on_road.index.intersection(self.data.index)
+        )
+        both = direction.isna()
+        sides = (
+            ("voie_bus_droit", True, direction.eq(True)),
+            ("voie_bus_gauche", False, direction.eq(False)),
+        )
+        for side, along, one_way in sides:
+            cols = self.schema.voie_bus[side]
+            rows = direction.index[(one_way.fillna(False) | both).to_numpy(bool)]
+            self.data.loc[rows, cols["type"]] = "Bus"
+            self.data.loc[rows, cols["sens"]] = along
+        self.logger.info(
+            "add_bus_lanes_on_roads: %d streets open to cars with a bus lane",
+            len(direction),
+        )
+
     def transfer_bike_paths(self, options: BikePathOptions) -> None:
         """Dedicated bike paths along a road become bike lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths"""
@@ -890,6 +926,12 @@ class BDTopoFilter(BDTopoData):
             self.data, self.schema, options, inspect=self.inspection is not None
         )
         self._inspect("bike_paths", arcs, c)
+        self.logger.info(
+            "bike_paths: %d sentiers along a road flagged as bike paths, %d roads "
+            "opened to walk",
+            c["sentiers"],
+            c["walk_opened"],
+        )
         self.logger.info(
             "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
             "on %d of %d paths between road nodes, and %d of %d paths past "
@@ -1162,8 +1204,8 @@ class BDTopoFilter(BDTopoData):
         found = counts.pop("candidates", None)
         if self.inspection is None:
             return
-        self.inspection[step] = inspection.table(
-            step, [found, inspection.changes(before, self.data)]
+        self.inspection[step], self.inspection[step + inspection.NEW] = (
+            inspection.table(step, found, before, self.data)
         )
         self.logger.info(
             "%s: inspection table of %d rows", step, len(self.inspection[step])
@@ -1192,7 +1234,8 @@ class BDTopoFilter(BDTopoData):
             )
 
     def drop_unnamed_loops(self, no_car: pd.Series | None = None):
-        """Drop unnamed loops (same source and target) that cars cannot use.
+        """Drop unnamed loops (same source and target) that cars cannot use, and
+        the unnamed rural loops (Chemin, Sentier, Route empierrée).
 
         An unnamed loop at the end of a road, such as a turning loop, often
         serves buildings: it is kept if cars can use it, even restricted to
@@ -1212,9 +1255,14 @@ class BDTopoFilter(BDTopoData):
         # a loop is attached if its node is an end of an arc that is not a loop
         others = np.concatenate([source[~loop], target[~loop]])
         attached = np.isin(source, others)
+        # rural by nature, or by detailed nature once split
+        rural = np.zeros(len(loop), dtype=bool)
+        for col in ("nature", "nature_detaillee"):
+            if col in self.data:
+                rural |= self.data[col].isin(RURAL).to_numpy(dtype=bool, na_value=False)
 
         mask = loop & self.is_unnamed().to_numpy(dtype=bool, na_value=False)
-        mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached
+        mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached | rural
         before = len(self.data)
         self.data = self.data.loc[~mask]
         self._log_dropped("drop_unnamed_loops", before, " (unnamed loops)")
@@ -1233,7 +1281,7 @@ class BDTopoFilter(BDTopoData):
 
         n_arcs = len(self.data)
         length = self.data.geometry.length.to_numpy()
-        rural = self.data["nature"].isin(["Chemin", "Sentier", "Route empierrée"])
+        rural = self.data["nature"].isin(RURAL)
         candidate = (self.is_unnamed() & rural).to_numpy(dtype=bool, na_value=False)
 
         # node numbers from 0, for the ends of the arcs: sources then targets
@@ -1504,6 +1552,28 @@ class BDTopoFilter(BDTopoData):
             data, "id", {"cleabs": "cleabs"}, "debut", "fin", self.schema.rule_between
         )
         return pd.arrays.ArrowExtensionArray(to_arrow(res))
+
+    def compact_troncons(self, df: pd.DataFrame) -> pd.arrays.ArrowExtensionArray:
+        """The troncons column, NA for the arcs made of their own cleabs on the
+        whole arc: only the arcs of several or partial BD TOPO arcs keep it"""
+        troncons = to_arrow(df[self.schema.troncons].array)
+        if isinstance(troncons, pa.ChunkedArray):
+            troncons = troncons.combine_chunks()
+        one = pc.equal(pc.list_value_length(troncons), 1)
+        first = pc.list_element(pc.list_slice(troncons, 0, 1), 0)
+        entre = pc.struct_field(first, "entre")
+        whole = pc.and_(
+            pc.less_equal(pc.list_element(entre, 0), 1e-9),
+            pc.greater_equal(pc.list_element(entre, 1), 1 - 1e-9),
+        )
+        cleabs = to_arrow(df["cleabs"].array)
+        if isinstance(cleabs, pa.ChunkedArray):
+            cleabs = cleabs.combine_chunks()
+        own = pc.equal(pc.struct_field(first, "cleabs"), cleabs)
+        single = pc.fill_null(pc.and_(one, pc.and_(whole, own)), False)
+        return pd.arrays.ArrowExtensionArray(
+            pc.if_else(single, pa.scalar(None, troncons.type), troncons)
+        )
 
     def bike_lanes(self, df: pd.DataFrame) -> pd.DataFrame:
         """Replace the bike lane columns of each side by a struct column {type,

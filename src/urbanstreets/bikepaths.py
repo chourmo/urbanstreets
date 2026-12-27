@@ -75,6 +75,18 @@ class BikePathOptions:
         least this length, in metres, then leaves it over at least this length,
         is cut where it leaves the road: the part along the road can be
         transferred alone; 0 for no cut.
+    sentiers : bool, default True
+        Sentiers that run along a road are bike paths (nature_detaillee set to
+        ``Mixte``), and transferred as such: closed to cars, open to bikes, and
+        within sentier_distance of a road of the same name, or, without name,
+        within unnamed_distance of a road, over sentier_cover of their length.
+        The roads that get one are opened to walk.
+    sentier_distance : float, default 40.0
+        Distance in metres of a named sentier to the road of the same name.
+    unnamed_distance : float, default 15.0
+        Distance in metres of a sentier without name to a road.
+    sentier_cover : float, default 0.8
+        Minimum part of the length of the sentier along the road.
     """
 
     max_ratio: float = LENGTH_RATIO
@@ -88,6 +100,71 @@ class BikePathOptions:
     short_length: float = MIN_LENGTH
     short_detour: float = 30.0
     departure_length: float = MIN_LENGTH
+    sentiers: bool = True
+    sentier_distance: float = PARALLEL_DISTANCE
+    unnamed_distance: float = 15.0
+    sentier_cover: float = 0.8
+
+
+def flag_lateral_sentiers(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, options: BikePathOptions
+) -> np.ndarray:
+    """Positions of the sentiers that run along a road, see BikePathOptions.
+
+    Parameters
+    ----------
+    df : geopandas.GeoDataFrame
+        Arcs with access and renamed values, with a ``nature`` column.
+    schema : BDTopoRouteSchema
+        Names of the columns.
+    options : BikePathOptions
+        Thresholds.
+
+    Returns
+    -------
+    numpy.ndarray
+        Positions of the sentiers in df.
+    """
+    sc = schema
+    empty = np.array([], dtype="int64")
+    if "nature" not in df:
+        return empty
+
+    def closed(col):
+        return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
+
+    no_car = closed(sc.acces_vl)
+    sentier = df["nature"].eq("Sentier").fillna(False).to_numpy(bool)
+    bike_path = df[sc.nature_detaillee].isin(sc.bike_paths).fillna(False).to_numpy(bool)
+    paths = np.flatnonzero(sentier & no_car & ~closed(sc.acces_velo) & ~bike_path)
+    roads = np.flatnonzero(~no_car & ~sentier)
+    if not len(paths) or not len(roads):
+        return empty
+    geo = np.asarray(df.geometry.values)
+    name = df[sc.nom_rue].to_numpy(dtype=object, na_value=None)
+    tree = shapely.STRtree(geo[roads])
+    length = shapely.length(geo[paths])
+    # a point every 5 m along each sentier, near when a road is close enough
+    count = np.maximum(2, np.ceil(length / 5).astype(int) + 1)
+    path = np.repeat(np.arange(len(paths)), count)
+    step = np.arange(len(path)) - np.repeat(np.cumsum(count) - count, count)
+    points = shapely.line_interpolate_point(
+        geo[paths][path], step / (count - 1)[path], normalized=True
+    )
+    named = pd.notna(name[paths])
+    found = np.zeros(len(path), dtype=bool)
+    for with_name, distance in (
+        (True, options.sentier_distance),
+        (False, options.unnamed_distance),
+    ):
+        sel = np.flatnonzero(named[path] == with_name)
+        i, j = tree.query(points[sel], predicate="dwithin", distance=distance)
+        if with_name:
+            same = name[paths][path[sel[i]]] == name[roads[j]]
+            i = i[same]
+        found[sel[i]] = True
+    part = np.bincount(path, weights=found, minlength=len(paths)) / count
+    return paths[part >= options.sentier_cover]
 
 
 def transfer_bike_paths(
@@ -160,10 +237,19 @@ def transfer_bike_paths(
         (``dropped_cleabs``).
     """
     opt = options or BikePathOptions()
+    flagged = 0
+    if kind == "bike" and opt.sentiers:
+        lateral = flag_lateral_sentiers(df, schema, opt)
+        flagged = len(lateral)
+        if flagged:
+            df = df.copy()
+            df.loc[df.index[lateral], schema.nature_detaillee] = schema.bike_paths[1]
     df, departures, cuts = _cut_departures(df, schema, opt, kind)
     net = _Network(df, schema, kind)
     net.departures = departures
     counts = {
+        "sentiers": flagged,
+        "walk_opened": 0,
         "bike_paths": int(net.dedicated.sum()),
         "bike_paths_km": float(net.length[net.dedicated].sum() / 1000),
     }
@@ -203,6 +289,7 @@ def transfer_bike_paths(
 
     data = df.copy()
     counts |= net.set_lanes(data, lanes)
+    counts["walk_opened"] = net.open_to_walk(data, accepted)
     lost = net.lost_nodes(accepted, drop, connectors)
     data, reconnected, road_parts, split = net.reconnect(
         data, lost, accepted, drop, opt.snap
@@ -570,6 +657,10 @@ class _Network:
             return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
 
         self.walk = ~closed(sc.acces_pieton)
+        # sentiers: the roads that get one are opened to walk, not refused
+        self.sentier = np.zeros(len(df), dtype=bool)
+        if "nature" in df and kind == "bike":
+            self.sentier = df["nature"].eq("Sentier").fillna(False).to_numpy(bool)
         self.dedicated, self.target = _dedicated_masks(df, schema, kind)
         self.lane_cols = (
             schema.amenagement_cyclable if kind == "bike" else schema.voie_bus
@@ -861,7 +952,8 @@ class _Network:
         )
         other_level = other_len > opt.level_length
         if self.kind == "bike":
-            walk_bike = np.bincount(bc, weights=self.walk[ba], minlength=len(cand)) > 0
+            walkable = self.walk[ba] & ~self.sentier[ba]
+            walk_bike = np.bincount(bc, weights=walkable, minlength=len(cand)) > 0
             road_closed = np.bincount(rc, weights=~self.walk[ra], minlength=len(cand))
             walk = walk_bike & (road_closed > 0)
         else:
@@ -1094,6 +1186,22 @@ class _Network:
             "lanes_kept": kept,
             "two_way": changed,
         }
+
+    def open_to_walk(self, data: gpd.GeoDataFrame, accepted: list) -> int:
+        """Open to walk the road arcs of the accepted paths with a sentier open to
+        walk; the number of arcs changed"""
+        roads = [
+            road
+            for bike, road in accepted
+            if (self.sentier[bike] & self.walk[bike]).any()
+        ]
+        if not roads:
+            return 0
+        col = self.schema.acces_pieton
+        labels = data.index[np.unique(np.concatenate(roads))]
+        changed = labels[~data.loc[labels, col].eq(True).fillna(False).to_numpy(bool)]
+        data.loc[changed, col] = True
+        return len(changed)
 
     def lost_nodes(
         self, accepted: list, drop: np.ndarray, connectors: np.ndarray
