@@ -19,6 +19,8 @@ demand, the filtered network is unchanged.
 - `Streets.add_facades`: columns `facade_gauche`, `facade_droite` and `place`,
   smoothed along each street, with their changes in `lineaire`; rays near
   junctions are ignored (`recul_debut`, `recul_fin`).
+- `Streets.right_of_way`: polygons of the minimum (carriageway, bike and bus
+  lanes) and maximum (facades) right-of-way, with or without overlaps.
 - Needs geometryhelpers 0.4.16.
 
 ## 0.10.0 (2026-12-27)

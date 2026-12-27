@@ -12,6 +12,7 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets.columns import COLUMNS
+from urbanstreets.rightofway import right_of_way
 from urbanstreets.utils import (
     PLACE_NAME,
     ROW_GROUP_SIZE,
@@ -1409,6 +1410,39 @@ class Streets:
         sub["place"] = flag.mask(flag.eq(""))
         rules["place"] = linear_rules(sub, "id", ["place"], "start", "end")
         self._set_linear(rules)
+
+    def right_of_way(
+        self,
+        places: gpd.GeoDataFrame | None = None,
+        overlap: bool = True,
+        **widths,
+    ) -> gpd.GeoDataFrame:
+        """Polygons of the minimum and maximum right-of-way of the streets
+        measured by add_facades.
+
+        The minimum is the carriageway with the known bike and bus lanes, without
+        sidewalks. The maximum goes to the facades; on open sides and in squares
+        it is the minimum.
+
+        Parameters
+        ----------
+        places : geopandas.GeoDataFrame, optional
+            Squares, added as polygons with emprise ``"place"``.
+        overlap : bool, default True
+            False to share the areas of the junctions between the streets, the
+            largest first, so that the areas can be summed by emprise; squares then
+            only keep what the maximum of the streets does not cover.
+        **widths
+            lane_width, bike_widths and bus_width, see rightofway.side_widths.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            ``arc`` (index label of the street), ``emprise`` (``"mini"``,
+            ``"maxi"`` or ``"place"``), ``cleabs``, ``nom_voie`` and the
+            geometry.
+        """
+        return right_of_way(self, places, overlap, **widths)
 
     def _junction_setbacks(self, size: pd.Series, margin: float) -> pd.DataFrame:
         """Length without facade measure at each end of the streets, see
