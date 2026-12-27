@@ -1,0 +1,168 @@
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+from shapely.geometry import LineString, Polygon, box
+from test_pipeline import SCHEMA, write_gpkg
+from test_streets import make_data
+
+from urbanstreets.parser import BDTopoParser
+from urbanstreets.streets import Streets
+
+STATE = "etat_de_l_objet"
+LEVEL = "position_par_rapport_au_sol"
+
+
+def layer(path, name, columns, geometries):
+    gpd.GeoDataFrame(columns, geometry=geometries, crs=2154).to_file(path, layer=name)
+
+
+def test_obstacles_keep_what_bounds_a_street(tmp_path):
+    path = tmp_path / "bdtopo.gpkg"
+    write_gpkg(path)
+    house = Polygon([(0, 0, 5), (1, 0, 5), (1, 1, 5)])
+    layer(
+        path,
+        "batiment",
+        {
+            "construction_legere": [False, True, False],
+            STATE: ["En service", "En service", "En ruine"],
+            "origine_du_batiment": ["Cadastre"] * 3,
+            "precision_planimetrique": [1.5] * 3,
+            "hauteur": [6.0] * 3,
+        },
+        [house] * 3,
+    )
+    line = LineString([(0, 0, 1), (9, 0, 1)])
+    layer(
+        path,
+        "troncon_de_voie_ferree",
+        {
+            LEVEL: ["0", "0", "-1", "0"],
+            "nature": ["Voie de service", "Tramway", "LGV", "Métro"],
+            STATE: ["En service"] * 4,
+        },
+        [line] * 4,
+    )
+    layer(
+        path,
+        "surface_hydrographique",
+        {LEVEL: ["0", "-1"], STATE: ["En service"] * 2},
+        [house] * 2,
+    )
+    layer(path, "limite_terre_mer", {"type_de_limite": ["Limite"]}, [line])
+
+    parser = BDTopoParser(str(path), SCHEMA)
+    result = parser.obstacles()
+    assert result.type_obstacle.tolist() == [
+        "batiment",
+        "troncon_de_voie_ferree",
+        "surface_hydrographique",
+        "limite_terre_mer",
+    ]
+    assert result.hauteur.iloc[0] == 6
+    assert not result.has_z.any()
+    assert result.crs == "EPSG:2154"
+    assert len(parser.obstacles(bbox=box(100, 100, 200, 200).bounds)) == 0
+
+
+def test_facade_rays_on_urban_streets_open_to_cars():
+    data = make_data()
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    data["position_par_rapport_au_sol"] = [None, -1, 1, None, None, None]
+    wall = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8)], crs=2154, index=[7])
+
+    rays = Streets(data).facade_rays(wall)
+
+    # row 1 is a tunnel, row 2 a bridge, row 4 is closed to cars
+    assert set(rays["arc"]) == set(data.index[[0, 3, 5]])
+    first = rays[rays["arc"] == data.index[0]]
+    left, right = first[first["side"] == 1], first[first["side"] == -1]
+    assert len(left) == len(right) == 21
+    assert left["distance"].round(6).eq(5).all()
+    assert left["obstacle"].eq(7).all()
+    assert right["distance"].isna().all()
+
+
+def test_public_spaces_are_named_squares_with_a_real_outline(tmp_path):
+    path = tmp_path / "bdtopo.gpkg"
+    write_gpkg(path)
+    layer(
+        path,
+        "zone_d_activite_ou_d_interet",
+        {
+            "nature": ["Espace public"] * 4,
+            "toponyme": ["Place A", "place B", "Jardin C", "Place D"],
+            STATE: ["En service"] * 4,
+        },
+        [box(0, 0, 20, 20), box(0, 0, 5, 5), box(0, 0, 20, 20), box(30, 0, 50, 20)],
+    )
+    parser = BDTopoParser.__new__(BDTopoParser)
+    parser.path, parser.schema = path, SCHEMA
+
+    places = parser.public_spaces()
+
+    assert places["toponyme"].tolist() == ["Place A", "Place D"]
+
+
+def test_facade_rays_flag_squares_by_name_and_polygon():
+    data = make_data()
+    data["nom_voie"] = pd.array(
+        ["Rue A", "Placette B", None, None, None, "Cours C"], dtype="string[pyarrow]"
+    )
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    wall = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8)], crs=2154)
+    square = gpd.GeoDataFrame(geometry=[box(0, -20, 20, -3)], crs=2154)
+
+    rays = Streets(data).facade_rays(wall, places=square)
+
+    of = {row: rays[rays["arc"] == data.index[row]] for row in (0, 1, 5)}
+    assert of[1]["place"].eq("nom").all()
+    assert of[5]["place"].isna().all()
+    # within 5 m of the square: the first 20 m and 4 m beyond it
+    flagged = of[0][of[0]["place"].eq("polygone").fillna(False)]
+    assert sorted(flagged["position"].unique()) == [0, 5, 10, 15, 20]
+
+
+def test_add_facades_smooths_and_writes_linear_rules():
+    data = make_data()
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    # a wall at 5 m, a facade at 3 m on a part, a single post at 2 m
+    obstacles = gpd.GeoDataFrame(
+        geometry=[box(-1, 5, 101, 8), box(39, 3, 61, 4), box(79, 2, 81, 2.5)],
+        crs=2154,
+    )
+    streets = Streets(data)
+
+    streets.add_facades(obstacles)
+
+    row = streets.data.iloc[0]
+    # node 1 is a dead end, node 2 joins three streets
+    assert row["recul_debut"] == 0 and row["recul_fin"] == 5
+    assert row["facade_gauche"] == 5 and pd.isna(row["facade_droite"])
+    assert pd.isna(row["place"])
+    rules = row["lineaire"]["facade_gauche"]
+    assert [r["valeur"] for r in rules] == [5, 3, 5]
+    np.testing.assert_allclose(
+        [r["entre"] for r in rules], [[0, 0.375], [0.375, 0.625], [0.625, 1]]
+    )
+    assert row["lineaire"]["facade_droite"] is None
+    # a second call keeps the other fields of lineaire
+    square = gpd.GeoDataFrame(geometry=[box(-10, -20, 20, -3)], crs=2154)
+    streets.add_facades(obstacles, places=square)
+    row = streets.data.iloc[0]
+    assert pd.isna(row["place"])
+    assert [r["valeur"] for r in row["lineaire"]["place"]] == ["polygone"]
+    assert [r["valeur"] for r in row["lineaire"]["facade_gauche"]] == [5, 3, 5]
+
+
+def test_junction_setback_follows_the_widest_other_street():
+    data = make_data()
+    data["largeur_de_chaussee"] = [6.0, 8.0, None, None, None, None]
+    streets = Streets(data)
+
+    setbacks = streets._junction_setbacks(streets.geometry.length, 5.0)
+
+    # node 2: street 0 (6 m), street 1 (8 m) and street 3
+    assert setbacks["recul_fin"].iloc[0] == 9
+    assert setbacks["recul_debut"].iloc[1] == 8
+    assert setbacks["recul_debut"].iloc[0] == 0

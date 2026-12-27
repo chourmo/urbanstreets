@@ -4,6 +4,23 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+Distance from the streets to the facades. These columns are only added on
+demand, the filtered network is unchanged.
+
+- `BDTopoParser.obstacles` reads what bounds the streets: buildings (without
+  light constructions), railways on the ground (without trams and metros),
+  water surfaces and the coast, optionally in a bounding box.
+- `BDTopoParser.public_spaces` reads the squares drawn as polygons.
+- `Streets.facade_rays`: distance from the axis to the first obstacle on each
+  side, every 5 m along urban streets open to cars, without tunnels and
+  bridges; rays of squares are flagged, from the street name or the polygons.
+- `Streets.add_facades`: columns `facade_gauche`, `facade_droite` and `place`,
+  smoothed along each street, with their changes in `lineaire`; rays near
+  junctions are ignored (`recul_debut`, `recul_fin`).
+- Needs geometryhelpers 0.4.16.
+
 ## 0.10.0 (2026-12-27)
 
 Changes after a visual check of the merged network (R93).

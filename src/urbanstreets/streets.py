@@ -8,12 +8,17 @@ import numpy as np
 import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
+import pyarrow.compute as pc
 import shapely
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.utils import (
+    PLACE_NAME,
     ROW_GROUP_SIZE,
+    align_arrow,
     from_geoparquet_safe,
+    linear_rules,
+    longest_value,
     to_geoparquet_safe,
 )
 
@@ -1225,6 +1230,242 @@ class Streets:
             The new column.
         """
         self.data[column] = gh.sinuosity(self.geometry)
+
+    # ----------------------------------------------------------------------------------
+    # right-of-way
+
+    def facade_rays(
+        self,
+        obstacles: gpd.GeoDataFrame,
+        step: float = 5.0,
+        length: float = 30.0,
+        places: gpd.GeoDataFrame | None = None,
+        margin: float = 5.0,
+    ) -> pd.DataFrame:
+        """Distance from the street axis to the first obstacle, on both sides,
+        every step along the urban streets open to cars.
+
+        Tunnels and bridges are left out, the buildings around them do not bound
+        them. Restricted streets are kept.
+
+        Parameters
+        ----------
+        obstacles : geopandas.GeoDataFrame
+            Obstacles in the CRS of the streets, see BDTopoParser.obstacles.
+        step : float, default 5
+            Distance between two rays along a street, in metres.
+        length : float, default 30
+            Length of the rays on each side, in metres.
+        places : geopandas.GeoDataFrame, optional
+            Squares in the CRS of the streets, see BDTopoParser.public_spaces.
+        margin : float, default 5
+            Distance to a square under which the axis is in it, in metres.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per ray: ``arc`` (index label of the street), ``position``
+            (along the geometry, in metres), ``side`` (1 left, -1 right),
+            ``distance`` (NaN when nothing is touched), ``obstacle`` (index label
+            in obstacles) and ``covered`` (the axis is inside a polygon, ignored
+            for this ray). ``place`` flags the rays of a square, where the distance
+            is the one of the square and not of a street: ``"nom"`` if the street
+            is named as a square (``nom_voie``), else ``"polygone"`` if the axis
+            is in one of the places, else NA.
+        """
+        keep = self.data[self.urbain].eq(True).fillna(False).astype(bool)
+        keep &= self.is_full_acces("vl")
+        if "position_par_rapport_au_sol" in self.data:
+            level = self.data["position_par_rapport_au_sol"]
+            keep &= level.fillna(0).eq(0).astype(bool)
+        lines = self.geometry[keep]
+        rays = gh.perpendicular_rays(lines, step, length)
+        hits = gh.ray_distances(rays.geometry, obstacles.geometry)
+        res = rays[["position", "side"]].join(hits)
+        row = rays["row"].to_numpy()
+        res.insert(0, "arc", lines.index.to_numpy()[row])
+
+        source = np.full(len(rays), None, dtype=object)
+        if places is not None and len(places):
+            if places.crs != self.data.crs:
+                raise ValueError("places and streets must have the same CRS")
+            areas = shapely.buffer(places.geometry.to_numpy(), margin)
+            origins = shapely.get_point(rays.geometry.to_numpy(), 0)
+            inside, _ = shapely.STRtree(areas).query(origins, predicate="within")
+            source[inside] = "polygone"
+        if "nom_voie" in self.data:
+            names = self.data["nom_voie"][keep].astype("string")
+            named = names.str.match(PLACE_NAME, case=False).fillna(False)
+            source[named.to_numpy(bool)[row]] = "nom"
+        res["place"] = pd.array(source, dtype="string[pyarrow]")
+        return pd.DataFrame(res)
+
+    def add_facades(
+        self,
+        obstacles: gpd.GeoDataFrame,
+        places: gpd.GeoDataFrame | None = None,
+        step: float = 5.0,
+        length: float = 30.0,
+        window: int = 5,
+        resolution: float = 1.0,
+        margin: float = 5.0,
+        setback_margin: float = 5.0,
+    ) -> None:
+        """Add the distance from the axis to the facades on both sides, and the
+        square flag.
+
+        The distances of facade_rays are smoothed along each street by a running
+        median, which does not cross the limits of a square, then rounded.
+        Three columns are added: ``facade_gauche`` and ``facade_droite`` (left
+        and right of the geometry, in metres, NA when nothing is touched) and
+        ``place`` (see facade_rays). Each one holds the value of the longest
+        part of the street; where it changes along the street, the details are
+        in the ``lineaire`` column.
+
+        Near a junction, rays go down the crossing street: at each end of a
+        street on a node of at least three streets, they are ignored over the
+        half carriageway of the widest other street plus setback_margin, at most
+        40 % of the street. The next values extend to the end. These setbacks,
+        in metres, are the ``recul_debut`` and ``recul_fin`` columns.
+
+        Parameters
+        ----------
+        obstacles : geopandas.GeoDataFrame
+            Obstacles in the CRS of the streets, see BDTopoParser.obstacles.
+        places : geopandas.GeoDataFrame, optional
+            Squares in the CRS of the streets, see BDTopoParser.public_spaces.
+        step : float, default 5
+            Distance between two rays along a street, in metres.
+        length : float, default 30
+            Length of the rays on each side, in metres.
+        window : int, default 5
+            Number of rays of the running median.
+        resolution : float, default 1
+            Rounding of the distances, in metres.
+        margin : float, default 5
+            Distance to a square under which the axis is in it, in metres.
+        setback_margin : float, default 5
+            Added to the half carriageway of the crossing street, in metres.
+        """
+        rays = self.facade_rays(obstacles, step, length, places, margin)
+        size = self.geometry.length
+        setbacks = self._junction_setbacks(size, setback_margin)
+        measured = self.data.index.isin(rays["arc"])
+        for name in setbacks:
+            values = setbacks[name].where(measured).to_numpy()
+            self.data[name] = pd.arrays.ArrowExtensionArray(
+                pa.array(values, type=pa.float32(), from_pandas=True)
+            )
+        position = rays["position"].to_numpy()
+        low = setbacks["recul_debut"].reindex(rays["arc"]).to_numpy()
+        high = (size - setbacks["recul_fin"]).reindex(rays["arc"]).to_numpy()
+        rays = rays[(position >= low - 1e-6) & (position <= high + 1e-6)]
+        rays = rays.sort_values(["arc", "side", "position"], ignore_index=True)
+        arc, side = rays["arc"].to_numpy(), rays["side"].to_numpy()
+        place = rays["place"].fillna("").to_numpy(object)
+        first = np.r_[True, (arc[1:] != arc[:-1]) | (side[1:] != side[:-1])]
+        first = first[: len(rays)]
+        last = np.r_[first[1:], True][: len(rays)]
+
+        # running median within a street, a side and a run of the square flag; an
+        # open ray counts as a far facade
+        group = np.cumsum(first | np.r_[True, place[1:] != place[:-1]][: len(rays)])
+        smooth = (
+            rays["distance"]
+            .fillna(2 * length)
+            .groupby(group)
+            .rolling(window, center=True, min_periods=1)
+            .median()
+            .to_numpy()
+        )
+        value = np.round(smooth / resolution) * resolution
+        value[smooth > length] = np.nan
+
+        # part of the street of each ray, from 0 to 1
+        total = size.reindex(rays["arc"]).to_numpy()
+        position = rays["position"].to_numpy()
+        start = np.where(first, 0.0, (position - step / 2) / total)
+        end = np.where(last, 1.0, (position + step / 2) / total)
+        parts = pd.DataFrame(
+            {"id": arc, "start": start, "end": end, "size": end - start}
+        )
+
+        rules = {}
+        for code, name in ((1, "facade_gauche"), (-1, "facade_droite")):
+            sub = parts[side == code].reset_index(drop=True)
+            sub[name] = pd.arrays.ArrowExtensionArray(
+                pa.array(value[side == code], type=pa.float32(), from_pandas=True)
+            )
+            longest = longest_value(sub, "id", name, "size")
+            self.data[name] = longest.reindex(self.data.index)
+            rules[name] = linear_rules(sub, "id", [name], "start", "end")
+
+        # the flag is the same on both sides; no flag is a value of the longest part
+        sub = parts[side == 1].reset_index(drop=True)
+        flag = pd.Series(place[side == 1], dtype="string[pyarrow]")
+        longest = longest_value(sub.assign(place=flag), "id", "place", "size")
+        longest = longest.reindex(self.data.index)
+        self.data["place"] = longest.mask(longest.eq(""))
+        sub["place"] = flag.mask(flag.eq(""))
+        rules["place"] = linear_rules(sub, "id", ["place"], "start", "end")
+        self._set_linear(rules)
+
+    def _junction_setbacks(self, size: pd.Series, margin: float) -> pd.DataFrame:
+        """Length without facade measure at each end of the streets, see
+        add_facades"""
+        width = self.data.get("largeur_de_chaussee")
+        half = np.zeros(len(self.data))
+        if width is not None:
+            half = width.astype("float64").fillna(0).to_numpy() / 2
+        n = len(self.data)
+        node = np.r_[
+            self.data[self.source].to_numpy(dtype="int64"),
+            self.data[self.target].to_numpy(dtype="int64"),
+        ]
+        ends = pd.DataFrame({"node": node, "half": np.r_[half, half]})
+
+        # widest other street of the node: the second one for the widest
+        widest = ends.sort_values(["node", "half"], ascending=[True, False])
+        rank = widest.groupby("node").cumcount()
+        first = widest.loc[rank == 0].set_index("node")["half"]
+        second = widest.loc[rank == 1].set_index("node")["half"]
+        other = first.reindex(ends["node"]).to_numpy(copy=True)
+        top = rank.sort_index().to_numpy() == 0
+        other[top] = second.reindex(ends.loc[top, "node"]).to_numpy()
+        degree = ends.groupby("node")["node"].transform("size").to_numpy()
+        setback = np.where(degree >= 3, other + margin, 0.0)
+        cap = 0.4 * size.to_numpy()
+        return pd.DataFrame(
+            {
+                "recul_debut": np.minimum(setback[:n], cap),
+                "recul_fin": np.minimum(setback[n:], cap),
+            },
+            index=self.data.index,
+        )
+
+    def _set_linear(self, rules: dict[str, pd.Series]) -> None:
+        """Set the fields of rules in the lineaire column, keeping the others"""
+        arrays = {}
+        if "lineaire" in self.data:
+            old = pa.array(self.data["lineaire"])
+            if isinstance(old, pa.ChunkedArray):
+                old = old.combine_chunks()
+            for field in old.type:
+                arrays[field.name] = pc.struct_field(old, field.name)
+        for name, values in rules.items():
+            array = align_arrow(values, self.data.index)
+            if isinstance(array, pa.ChunkedArray):
+                array = array.combine_chunks()
+            arrays[name] = array
+        mask = np.logical_and.reduce(
+            [x.is_null().to_numpy(zero_copy_only=False) for x in arrays.values()]
+        )
+        struct = pa.StructArray.from_arrays(
+            list(arrays.values()), names=list(arrays), mask=pa.array(mask)
+        )
+        self.data["lineaire"] = pd.Series(
+            pd.arrays.ArrowExtensionArray(struct), index=self.data.index
+        )
 
     # ----------------------------------------------------------------------------------
     # match another geodataframe

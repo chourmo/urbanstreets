@@ -106,6 +106,30 @@ COLUMNS = {
         "description": "Largeur de la chaussée (BD TOPO)" + _LINEAIRE,
         "unit": "m",
     },
+    "facade_gauche": {
+        "description": "Distance de l'axe à la première façade ou au premier "
+        "obstacle à gauche de la géométrie, lissée" + _LINEAIRE,
+        "unit": "m",
+    },
+    "facade_droite": {
+        "description": "Distance de l'axe à la première façade ou au premier "
+        "obstacle à droite de la géométrie, lissée" + _LINEAIRE,
+        "unit": "m",
+    },
+    "recul_debut": {
+        "description": "Longueur au début de l'arc sans mesure des façades, à "
+        "cause du carrefour" + _CALCULE,
+        "unit": "m",
+    },
+    "recul_fin": {
+        "description": "Longueur à la fin de l'arc sans mesure des façades, à "
+        "cause du carrefour" + _CALCULE,
+        "unit": "m",
+    },
+    "place": {
+        "description": "Arc dans une place, d'après le nom de voie (« nom ») ou "
+        "un polygone d'espace public (« polygone »)" + _LINEAIRE
+    },
     "periode_de_fermeture": {
         "description": "Période de fermeture (BD TOPO)" + _LINEAIRE
     },
