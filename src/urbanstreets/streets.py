@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
+import shapely
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.utils import (
@@ -618,7 +619,10 @@ class Streets:
         )
 
     def strokes(
-        self, angle_threshold: float = 0.0, mask: pd.Series | None = None
+        self,
+        angle_threshold: float = 160.0,
+        mask: pd.Series | None = None,
+        roundabouts: bool = True,
     ) -> pd.Series:
         """Stroke of each street, as in COINS (Tripathy et al., 2021).
 
@@ -636,10 +640,14 @@ class Streets:
 
         Parameters
         ----------
-        angle_threshold : float, default 0.0
+        angle_threshold : float, default 160.0
             Angle in degrees under which two streets are never linked.
         mask : pandas.Series, optional
             Streets to use, such as an area, all if None.
+        roundabouts : bool, default True
+            Strokes go through roundabouts: the streets that meet a roundabout
+            meet at one node, their angle measured from the centre of the
+            roundabout; the arcs of a roundabout are a stroke of their own.
 
         Returns
         -------
@@ -659,19 +667,34 @@ class Streets:
         dv = df[self.dir_vl].astype("boolean")
         along = np.where(dv.isna(), 0, np.where(dv.fillna(False), 1, -1))
 
+        nodes_from = df[self.source].to_numpy(dtype="int64").copy()
+        nodes_to = df[self.target].to_numpy(dtype="int64").copy()
+        ring = np.zeros(n, dtype=bool)
+        ring_of = np.full(n, -1)
+        if roundabouts and "nature_detaillee" in df:
+            ring = (
+                df["nature_detaillee"]
+                .eq("Rond-point")
+                .fillna(False)
+                .to_numpy(dtype=bool)
+            )
+        if ring.any():
+            ring_of = self._through_rings(
+                df, ring, nodes_from, nodes_to, from_vec, to_vec
+            )
+
         # one row per arc end: arc position, node and unit vector leaving the node
         ends = pd.DataFrame(
             {
                 "arc": np.tile(np.arange(n), 2),
-                "node": np.concatenate(
-                    [df[self.source].to_numpy(), df[self.target].to_numpy()]
-                ),
+                "node": np.concatenate([nodes_from, nodes_to]),
                 "x": np.concatenate([from_vec[:, 0], to_vec[:, 0]]),
                 "y": np.concatenate([from_vec[:, 1], to_vec[:, 1]]),
                 "flow": np.concatenate([along, -along]),
             }
         )
         ends["end"] = np.arange(len(ends))
+        ends = ends.loc[~ring[ends["arc"].to_numpy()]]
 
         # pairs of ends of two different arcs at the same node
         pairs = ends.merge(ends, on="node", suffixes=("", "_other"))
@@ -702,12 +725,71 @@ class Streets:
 
         # strokes: components of the graph of the links, with every arc as a node
         arcs = np.arange(n)
+        link_a, link_b = links["arc"].to_numpy(), links["arc_other"].to_numpy()
+        if ring.any():
+            # the arcs of a roundabout make one stroke
+            ring_arcs = np.flatnonzero(ring)
+            first = pd.Series(ring_arcs).groupby(ring_of[ring_arcs]).transform("first")
+            link_a = np.concatenate([link_a, ring_arcs])
+            link_b = np.concatenate([link_b, first.to_numpy()])
         graph = pg.PandasGraph(
-            np.concatenate([arcs, links["arc"].to_numpy()]),
-            np.concatenate([arcs, links["arc_other"].to_numpy()]),
+            np.concatenate([arcs, link_a]),
+            np.concatenate([arcs, link_b]),
         )
         components = graph.components().reindex(arcs).to_numpy()
         return pd.Series(pd.factorize(components)[0], index=df.index, name="stroke")
+
+    def _through_rings(
+        self,
+        df: gpd.GeoDataFrame,
+        ring: np.ndarray,
+        nodes_from: np.ndarray,
+        nodes_to: np.ndarray,
+        from_vec: np.ndarray,
+        to_vec: np.ndarray,
+    ) -> np.ndarray:
+        """Make one node of each roundabout for the strokes: the ends of the
+        other arcs on its nodes get this node and the direction from the centre
+        of the roundabout to a point of the arc (nodes and vectors changed in
+        place). Returns the roundabout of each arc of the rings, -1 else."""
+        ra = np.flatnonzero(ring)
+        comp = pg.PandasGraph(
+            pd.Series(nodes_from[ra]), pd.Series(nodes_to[ra]), directed=False
+        ).components()
+        ring_of = np.full(len(df), -1)
+        ring_of[ra] = comp.reindex(nodes_from[ra]).to_numpy()
+        geo = np.asarray(df.geometry.array)
+        ends = shapely.get_coordinates(
+            np.concatenate(
+                [shapely.get_point(geo[ra], 0), shapely.get_point(geo[ra], -1)]
+            )
+        )
+        centre = (
+            pd.DataFrame(ends)
+            .groupby(np.concatenate([ring_of[ra], ring_of[ra]]))
+            .mean()
+        )
+        length = shapely.length(geo)
+        for nodes, vec, at_start in (
+            (nodes_from, from_vec, True),
+            (nodes_to, to_vec, False),
+        ):
+            hit = np.flatnonzero(~ring & np.isin(nodes, comp.index))
+            if not len(hit):
+                continue
+            k = comp.reindex(nodes[hit]).to_numpy()
+            dist = np.minimum(length[hit], 30.0)
+            if not at_start:
+                dist = length[hit] - dist
+            point = shapely.get_coordinates(
+                shapely.line_interpolate_point(geo[hit], dist)
+            )
+            v = point - centre.loc[k].to_numpy()
+            norm = np.linalg.norm(v, axis=1, keepdims=True)
+            vec[hit] = np.where(norm > 0, v / np.maximum(norm, 1e-12), vec[hit])
+            # one node per roundabout, apart from the node ids of the network
+            nodes[hit] = -1 - k
+        return ring_of
 
     # ----------------------------------------------------------------------------------
     # modal times

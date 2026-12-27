@@ -8,9 +8,10 @@ carriageways), and a road gets one geometry, with the offset of each
 carriageway kept in the ``double_chaussee`` column.
 
 Carriageways are one way roads open to cars with ``chaussee_separee`` and a
-name, outside rings, slip roads and motorways. They are joined into chains
+name (or, without name, a link to a named road), outside rings, slip roads
+and motorways. They are joined into chains
 through the nodes where one carriageway arc enters and one leaves, with the
-same name and no sharp turn. Two chains of the same name and opposite
+same road and no sharp turn. Two chains of the same road and opposite
 directions are paired where they stay within ``max_distance`` of each other,
 measured every ``step`` metres. The paired runs are cut out of their chains,
 at an existing node when one is close, and replaced by the middle line
@@ -29,6 +30,7 @@ import numpy as np
 import pandas as pd
 import pandasgraph as pg
 import pyarrow as pa
+import pyarrow.compute as pc
 import shapely
 
 from urbanstreets import inspection
@@ -90,6 +92,10 @@ class DualCarriagewayOptions:
     eye_link : float, default 15.0
         Maximum length, in metres, of the arc that joins the far ends of the two
         branches of an eye.
+    eye_two_way : float, default 40.0
+        An eye whose middle line is at most this long, in metres, becomes one
+        two way arc, without the double_chaussee column; 0 keeps two one way
+        arcs for every eye.
     rings : bool, default True
         Also merge, in a third pass, the two one way roads of opposite
         directions between the same two roundabouts; their ring nodes do not
@@ -107,6 +113,7 @@ class DualCarriagewayOptions:
     eyes: bool = True
     eye_length: float = 300.0
     eye_link: float = 15.0
+    eye_two_way: float = 40.0
     rings: bool = True
 
 
@@ -262,10 +269,12 @@ class _Network:
         slip = df[sc.nature_detaillee].eq("Bretelle").fillna(False).to_numpy(bool)
         motorway = df["type_autoroutier"].fillna(False).to_numpy(bool)
         name = df[sc.nom_rue]
+        road = _road_links(df)
         base = one & ~self.ring & ~slip & ~motorway
         if kind == "dual":
             sep = df["chaussee_separee"].fillna(False).to_numpy(bool)
-            cand = np.flatnonzero(base & sep & name.notna().to_numpy())
+            known = name.notna().to_numpy() | ~np.isnan(road)
+            cand = np.flatnonzero(base & sep & known)
         else:
             cand = np.flatnonzero(base & df[DUAL_COLUMN].isna().to_numpy())
         if not len(cand):
@@ -273,7 +282,8 @@ class _Network:
         fwd = self.fwd[cand]
         u = np.where(fwd, self.src[cand], self.tgt[cand])
         v = np.where(fwd, self.tgt[cand], self.src[cand])
-        names = name.to_numpy(dtype=object)[cand]
+        names = name.to_numpy(dtype=object, na_value=None)[cand]
+        roads = road[cand]
         nodes, inv = np.unique(np.r_[u, v], return_inverse=True)
         iu, iv = inv[: len(cand)], inv[len(cand) :]
         indeg = np.bincount(iv, minlength=len(nodes))
@@ -284,7 +294,8 @@ class _Network:
         if kind == "dual":
             nxt = np.where(through, out_arc[iv], -1)
             m = nxt >= 0
-            nxt[m] = np.where(names[nxt[m]] == names[m], nxt[m], -1)
+            same = _same_road(names[nxt[m]], roads[nxt[m]], names[m], roads[m])
+            nxt[m] = np.where(same, nxt[m], -1)
         else:
             ca = np.flatnonzero(self.car)
             car_degree = pd.Series(np.r_[self.src[ca], self.tgt[ca]]).value_counts()
@@ -323,6 +334,8 @@ class _Network:
         _, self.chain_c = np.unique(chain[ok][order], return_inverse=True)
         named = pd.Series(names[ok][order])
         self.names = named.groupby(self.chain_c).first().to_numpy()
+        linked = pd.Series(roads[ok][order])
+        self.roads = linked.groupby(self.chain_c).first().to_numpy(dtype=float)
         # the name of a chain: None when its arcs have no or several names
         self.all_named = named.notna().groupby(self.chain_c).all().to_numpy()
         self.n_names = named.groupby(self.chain_c).nunique().to_numpy()
@@ -341,7 +354,9 @@ class _Network:
         i, j = shapely.STRtree(lines).query(
             lines, predicate="dwithin", distance=opt.max_distance
         )
-        k = (i < j) & (self.names[i] == self.names[j])
+        k = (i < j) & _same_road(
+            self.names[i], self.roads[i], self.names[j], self.roads[j]
+        )
         i, j = i[k], j[k]
         starts = shapely.line_locate_point(lines[i], shapely.get_point(lines[j], 0))
         ends = shapely.line_locate_point(lines[i], shapely.get_point(lines[j], -1))
@@ -783,9 +798,10 @@ class _Network:
             np.abs(nd["pos"] - nd["s1"]) < 1e-6
         )
         busy = degree.reindex(nd["node"]).to_numpy() > 2
+        nd = nd.assign(end=end.to_numpy())
         nd = nd.loc[end.to_numpy() | busy].drop_duplicates(["pair", "node", "side"])
         point = self._node_points(nd["node"].to_numpy())
-        nd = nd[["pair", "node", "side"]].reset_index(drop=True)
+        nd = nd[["pair", "node", "side", "end"]].reset_index(drop=True)
         nd["mpos"] = shapely.line_locate_point(med[nd["pair"].to_numpy()], point)
 
         # merges: two way links of a junction, close nodes of the same side
@@ -796,11 +812,10 @@ class _Network:
         side_b = (
             nd.loc[nd["side"] == "B"].drop_duplicates("node").set_index("node")["pair"]
         )
-        two_way = ~df[sc.dir_vl].notna().to_numpy()
+        # links one way or both ways: a one way link crosses the reservation
         links = np.flatnonzero(
             self.car
             & ~self.ring
-            & two_way
             & (self.length <= opt.link_length)
             & np.isin(self.src, ids)
             & np.isin(self.tgt, ids)
@@ -819,7 +834,9 @@ class _Network:
         )
         bn = by["node"].to_numpy()
         edges = np.r_[
-            np.c_[self.src[links], self.tgt[links]], np.c_[bn[close], bn[close + 1]]
+            np.c_[self.src[links], self.tgt[links]],
+            np.c_[bn[close], bn[close + 1]],
+            self._ends_before_rings(nd, drop),
         ]
         # ring nodes never move nor merge
         edges = edges[~np.isin(edges, self.ring_nodes).any(axis=1)]
@@ -828,6 +845,7 @@ class _Network:
             groups = pg.node_groups(edges[:, 0], edges[:, 1])
             target.loc[groups.index] = groups.to_numpy()
         nd["target"] = target.reindex(nd["node"]).to_numpy()
+        self._ray_positions(nd, med, drop, links)
         cut = _cut_table(nd)
         cut["point"] = shapely.line_interpolate_point(
             med[cut["pair"].to_numpy()], cut["mpos"].to_numpy()
@@ -852,6 +870,8 @@ class _Network:
             )
             for side, chains, s0, s1 in (("A", pi, sa0, sa1), ("B", pj, sb0, sb1))
         ]
+        if self.kind == "eyes":
+            new = [self._two_way_eyes(*new, med_len)]
         new = pd.concat(new)
 
         # side roads: renamed to the target of their node, extended to its point;
@@ -868,17 +888,16 @@ class _Network:
         tgt[at_tgt] = mapped.reindex(self.tgt[at_tgt]).to_numpy()
         touched = np.flatnonzero(at_src | at_tgt)
         geoms = self.geo.copy()
-        if len(touched):
-            geoms[touched] = gh.extend_lines(
-                gpd.GeoSeries(self.geo[touched]),
-                start=np.where(
-                    at_src[touched], point_of.reindex(src[touched]).to_numpy(), None
-                ),
-                end=np.where(
-                    at_tgt[touched], point_of.reindex(tgt[touched]).to_numpy(), None
-                ),
-            ).to_numpy()
         loops = touched[(src[touched] == tgt[touched]) & ~self.ring[touched]]
+        moved = np.setdiff1d(touched, loops)
+        if len(moved):
+            # the end point moves to the node point: the last segment turns, no
+            # segment is added (no kink, no repeated point when it stays)
+            geoms[moved] = _move_ends(
+                self.geo[moved],
+                np.where(at_src[moved], point_of.reindex(src[moved]).to_numpy(), None),
+                np.where(at_tgt[moved], point_of.reindex(tgt[moved]).to_numpy(), None),
+            )
 
         out = df.copy()
         out[sc.source] = pd.array(src, dtype=df[sc.source].dtype)
@@ -894,6 +913,138 @@ class _Network:
             loops=len(loops),
         )
         return out
+
+    def _two_way_eyes(
+        self, a: gpd.GeoDataFrame, b: gpd.GeoDataFrame, med_len: np.ndarray
+    ) -> gpd.GeoDataFrame:
+        """One two way arc for the short eyes: the arc of side A, with the lanes of
+        both sides, the sum of the lanes and widths and the lowest speed; the
+        arcs of the other eyes unchanged"""
+        sc, opt = self.schema, self.options
+        both = [
+            d.assign(_pair=d[DUAL_COLUMN].struct.field("id").to_numpy("int64"))
+            for d in (a, b)
+        ]
+        ids = np.flatnonzero(med_len <= opt.eye_two_way) + self.id_offset
+        one = [d.loc[~d["_pair"].duplicated(keep=False)] for d in both]
+        ids = np.intersect1d(np.intersect1d(ids, one[0]["_pair"]), one[1]["_pair"])
+        if not len(ids):
+            return pd.concat([a, b])
+        ka, kb = (d.set_index("_pair", drop=False).loc[ids] for d in one)
+        merged = ka.set_axis(one[0].index[one[0]["_pair"].isin(ids)])
+        kb = kb.set_axis(merged.index)
+        ka = ka.set_axis(merged.index)
+        # the lanes of each side, from the arc that has one
+        lanes = [c for x in sc.side_lanes().values() for c in x.values()]
+        for col in [c for c in lanes if c in merged]:
+            empty = merged[col].isna()
+            merged.loc[empty, col] = kb.loc[empty, col]
+        for col in ("nombre_de_voies", "largeur_de_chaussee"):
+            if col in merged:
+                merged[col] = ka[col] + kb[col]
+        if sc.vitesse_vl in merged:
+            merged[sc.vitesse_vl] = ka[sc.vitesse_vl].where(
+                ~(kb[sc.vitesse_vl] < ka[sc.vitesse_vl]).fillna(False),
+                kb[sc.vitesse_vl],
+            )
+        for col in (sc.dir_vl, sc.dir_transit, sc.dir_velo, sc.dir_pieton):
+            if col in merged:
+                merged[col] = pd.Series(pd.NA, merged.index, dtype=ka[col].dtype)
+        merged[DUAL_COLUMN] = empty_dual_column(len(merged), merged.index)
+        rest = pd.concat([d.loc[~d["_pair"].isin(ids)] for d in both])
+        return pd.concat([rest, merged]).drop(columns="_pair")
+
+    def _ends_before_rings(self, nd: pd.DataFrame, drop: np.ndarray) -> np.ndarray:
+        """Pairs of nodes to merge: the ends of both sides of a pair at the same
+        end of the middle line (within cut_snap along it), each joined to a ring
+        node by an arc. One node, from which the two one way arcs to the ring
+        are merged into a two way arc by the merging of roundabout branches."""
+        n = len(self.src)
+        keep = np.ones(n, dtype=bool)
+        keep[drop] = False
+        keep &= ~self.ring
+        u = np.r_[self.src[keep], self.tgt[keep]]
+        v = np.r_[self.tgt[keep], self.src[keep]]
+        before_ring = np.unique(u[np.isin(v, self.ring_nodes)])
+        e = nd.loc[
+            nd["end"] & nd["node"].isin(before_ring) & ~nd["node"].isin(self.ring_nodes)
+        ]
+        m = e.loc[e["side"] == "A"].merge(
+            e.loc[e["side"] == "B"], on="pair", suffixes=("_a", "_b")
+        )
+        m = m.loc[
+            (m["node_a"] != m["node_b"])
+            & ((m["mpos_a"] - m["mpos_b"]).abs() <= self.options.cut_snap)
+        ]
+        return m[["node_a", "node_b"]].to_numpy(dtype="int64").reshape(-1, 2)
+
+    def _ray_positions(
+        self, nd: pd.DataFrame, med: np.ndarray, drop: np.ndarray, links: np.ndarray
+    ) -> None:
+        """A node met by a single side road, merged with no other node, moves
+        where the side road, continued straight, crosses the middle line, not to
+        its projection: the side road keeps its direction. Positions on the middle
+        line (mpos) changed in place; the projection is kept when the crossing is
+        missing or too far (an angle under about 20 degrees)."""
+        n = len(self.src)
+        rows = nd.loc[
+            ~nd["node"].duplicated(keep=False)
+            & (nd["target"] == nd["node"])
+            & ~np.isin(nd["node"], self.ring_nodes)
+            & ~nd["end"]
+        ]
+        if not len(rows):
+            return
+        others = np.ones(n, dtype=bool)
+        others[drop] = False
+        others[links] = False
+        ends = pd.DataFrame(
+            {
+                "node": np.r_[self.src, self.tgt],
+                "arc": np.r_[np.arange(n), np.arange(n)],
+                "start": np.r_[np.ones(n, bool), np.zeros(n, bool)],
+            }
+        )
+        ends = ends.loc[others[ends["arc"].to_numpy()]]
+        ends = ends.loc[ends["node"].isin(rows["node"])]
+        single = ends.drop_duplicates("node", keep=False).set_index("node")
+        rows = rows.loc[rows["node"].isin(single.index)]
+        if not len(rows):
+            return
+        arc = single.loc[rows["node"], "arc"].to_numpy()
+        start = single.loc[rows["node"], "start"].to_numpy()
+        lines = shapely.remove_repeated_points(self.geo[arc])
+        coords, idx = shapely.get_coordinates(lines, return_index=True)
+        first = np.flatnonzero(np.r_[True, idx[1:] != idx[:-1]])
+        last = np.r_[first[1:], len(idx)] - 1
+        p = np.where(start[:, None], coords[first], coords[last])
+        q = np.where(start[:, None], coords[first + 1], coords[last - 1])
+        d = p - q
+        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+        reach = 2 * self.options.max_distance
+        ray = shapely.linestrings(
+            np.stack([p, p + d * reach], axis=1).reshape(-1, 2),
+            indices=np.repeat(np.arange(len(p)), 2),
+        )
+        m = med[rows["pair"].to_numpy()]
+        node_pt = shapely.points(p)
+        height = shapely.distance(node_pt, m)
+        parts, owner = shapely.get_parts(
+            shapely.intersection(ray, m), return_index=True
+        )
+        xy, k = shapely.get_coordinates(parts, return_index=True)
+        owner = owner[k]
+        dist = np.hypot(*(xy - p[owner]).T)
+        best = pd.Series(dist).groupby(owner).idxmin()
+        found = np.full(len(p), -1)
+        found[best.index.to_numpy()] = best.to_numpy()
+        ok = found >= 0
+        ok[ok] = dist[found[ok]] <= 3 * height[ok] + 0.5
+        ok &= height > 0.05
+        if not ok.any():
+            return
+        cross = shapely.points(xy[found[ok]])
+        nd.loc[rows.index[ok], "mpos"] = shapely.line_locate_point(m[ok], cross)
 
     def _node_points(self, nodes: np.ndarray) -> np.ndarray:
         """Points of nodes, an end of an arc"""
@@ -977,6 +1128,30 @@ class _Network:
         return rows.set_geometry(gpd.GeoSeries(geom, index=rows.index, crs=df.crs))
 
 
+def _road_links(df: pd.DataFrame) -> np.ndarray:
+    """First named road (liens_vers_route_nommee) of each arc, NaN without one"""
+    res = np.full(len(df), np.nan)
+    col = "liens_vers_route_nommee"
+    if col not in df:
+        return res
+    links = pa.array(df[col].array, from_pandas=True)
+    values = pc.list_flatten(links).to_numpy(zero_copy_only=False)
+    parent = pc.list_parent_indices(links).to_numpy(zero_copy_only=False)
+    parent, first = np.unique(parent, return_index=True)
+    res[parent] = values[first]
+    return res
+
+
+def _same_road(name_a, road_a, name_b, road_b) -> np.ndarray:
+    """True for the arcs of the same road: the same street name, or the same
+    named road when one of them has no street name"""
+    has_a, has_b = pd.notna(name_a), pd.notna(name_b)
+    named = has_a & has_b
+    equal = np.zeros(len(named), dtype=bool)
+    equal[named] = name_a[named] == name_b[named]
+    return equal | (~named & (road_a == road_b))
+
+
 def _faces(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Polygons closed by two lines: a from V to q, then b from q' to V"""
     ca, ia = shapely.get_coordinates(a, return_index=True)
@@ -1036,6 +1211,24 @@ def _arc_at(arcs: pd.DataFrame, chain, pos) -> pd.DataFrame:
         direction="backward",
     ).sort_values("k")
     return m.reset_index(drop=True)
+
+
+def _move_ends(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """Lines with their first and / or last points replaced by the points given,
+    missing points change nothing; a point without Z keeps the Z of the line"""
+    coords, idx = shapely.get_coordinates(lines, include_z=True, return_index=True)
+    first = np.flatnonzero(np.r_[True, idx[1:] != idx[:-1]])
+    last = np.r_[first[1:], len(idx)] - 1
+    for pos, pts in ((first, start), (last, end)):
+        pts = np.asarray(pts, dtype=object)
+        has = ~shapely.is_missing(pts)
+        if has.any():
+            new = shapely.get_coordinates(pts[has], include_z=True)
+            new[:, 2] = np.where(np.isnan(new[:, 2]), coords[pos[has], 2], new[:, 2])
+            coords[pos[has]] = new
+    if np.isnan(coords[:, 2]).all():
+        coords = coords[:, :2]
+    return shapely.linestrings(coords, indices=idx)
 
 
 def _set_ends(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:

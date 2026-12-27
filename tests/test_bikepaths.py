@@ -4,7 +4,11 @@ import geopandas as gpd
 import shapely
 
 from urbanstreets import BDTopoRouteSchema
-from urbanstreets.bikepaths import BikePathOptions, _drop_short_links
+from urbanstreets.bikepaths import (
+    BikePathOptions,
+    _drop_short_links,
+    flag_lateral_sentiers,
+)
 
 SCHEMA = BDTopoRouteSchema()
 
@@ -89,3 +93,33 @@ def test_short_links_off():
     )
     assert len(df) == len(ARCS)
     assert counts["short_links"] == counts["short_dead_ends"] == 0
+
+
+def lateral(points, name, nature="Sentier", walk=True, velo=True) -> dict:
+    car = nature != "Sentier"
+    return {
+        "nature": nature,
+        SCHEMA.nature_detaillee: None,
+        SCHEMA.nom_rue: name,
+        SCHEMA.acces_vl: car,
+        SCHEMA.acces_velo: velo,
+        "geometry": shapely.LineString(points),
+    }
+
+
+def test_flag_lateral_sentiers():
+    rows = [
+        lateral([(0, 0), (100, 0)], "Rue A", nature="Route"),
+        lateral([(0, 30), (100, 30)], "Rue A"),  # same name, 30 m
+        lateral([(0, 50), (100, 50)], "Rue A"),  # too far
+        lateral([(0, 30), (100, 30)], "Rue B"),  # other name
+        lateral([(0, 10), (100, 10)], None),  # no name, 10 m
+        lateral([(0, 20), (100, 20)], None),  # no name, 20 m
+        lateral([(0, 10), (100, 10)], "Rue A", velo=False),  # closed to bikes
+        lateral([(50, 0), (50, 100)], "Rue A"),  # leaves the road
+    ]
+    df = gpd.GeoDataFrame(rows, crs=2154)
+    for col in [SCHEMA.acces_vl, SCHEMA.acces_velo]:
+        df[col] = df[col].astype("boolean")
+    found = flag_lateral_sentiers(df, SCHEMA, BikePathOptions())
+    assert list(found) == [1, 4]

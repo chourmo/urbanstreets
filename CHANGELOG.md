@@ -4,6 +4,30 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.10.0 (2026-12-27)
+
+Changes after a visual check of the merged network (R93).
+
+- **output** Sentiers along a road are bike paths (`Mixte`) and become bike
+  lanes of the road; the roads that get one are opened to walk (`sentiers`,
+  `sentier_distance`, `unnamed_distance`, `sentier_cover` of
+  `BikePathOptions`).
+- **output** A street open to cars with a bus reservation stays open to cars,
+  with a bus lane, instead of being closed and transferred as a bus way.
+- **output** Roundabout branches longer than `max_length` are merged when close
+  all along (`long_distance`, 12 m).
+- **output** Dual carriageways: unnamed carriageways use their named road; side
+  roads end on the middle line without a kink or a repeated point; one way
+  links merge junctions as two way ones; the two ends before a roundabout become
+  one node; an eye at most 40 m long (`eye_two_way`) becomes one two way arc.
+- **output** Unnamed rural loops are dropped.
+- **output** `troncons` is NA for a street made of its own `cleabs` on its whole
+  length.
+- **output** `Streets.strokes`: default `angle_threshold` of 160° instead of 0,
+  and strokes go through roundabouts (`roundabouts=True`).
+- The inspection tables have one row per `cleabs`, with `refus` and `groupe`,
+  and a second table `<step>_nouveau` with the new geometries.
+
 ## 0.9.1 (2026-12-26)
 
 - New option `BDTopoFilter(..., inspect=True)`: `inspection` keeps a table of

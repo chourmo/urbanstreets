@@ -168,7 +168,8 @@ COLUMNS = {
     },
     "troncons": {
         "description": "Tronçons BD TOPO de l'arc, dans l'ordre : {cleabs, entre: "
-        "[debut, fin]}, positions le long de l'arc de 0 à 1"
+        "[debut, fin]}, positions le long de l'arc de 0 à 1. NA quand l'arc est "
+        "fait de son seul cleabs en entier"
     },
     "adresse_gauche": {"description": _ADRESSE.format(cote="gauche")},
     "adresse_droite": {"description": _ADRESSE.format(cote="droit")},

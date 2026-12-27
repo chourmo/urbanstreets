@@ -3,6 +3,7 @@
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import shapely
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -235,7 +236,7 @@ def eye(**values) -> gpd.GeoDataFrame:
 
 def test_eye():
     df = eye()
-    out, c = merge_dual_carriageways(df, SCHEMA)
+    out, c = merge_dual_carriageways(df, SCHEMA, DualCarriagewayOptions(eye_two_way=0))
     assert c["merged"] == 0 and c["eyes_merged"] == 1
     new = middle(out)
     assert set(new["cleabs"]) == {"north", "south"}
@@ -243,6 +244,23 @@ def test_eye():
     assert np.allclose(coords[:, 1], 0)
     offset = new[DUAL_COLUMN].struct.field("decalage").astype(float)
     assert offset.nunique() == 1 and 0 < offset.iloc[0] < 8
+    assert ends_match(out)
+    assert strong_components(out) == 1
+
+
+def test_short_eye():
+    # at most eye_two_way long: one two way arc, on the middle line
+    df = eye()
+    out, c = merge_dual_carriageways(
+        df, SCHEMA, DualCarriagewayOptions(eye_two_way=200)
+    )
+    assert c["eyes_merged"] == 1 and middle(out).empty
+    mid = out.loc[out["cleabs"].isin(["north", "south"])]
+    assert len(mid) == 1 and mid[SCHEMA.dir_vl].isna().all()
+    assert np.allclose(shapely.get_coordinates(mid.geometry.iloc[0])[:, 1], 0)
+    assert len(out) == len(df) - 1
+    # the columns keep their types
+    assert (out[df.columns].dtypes == df.dtypes).all()
     assert ends_match(out)
     assert strong_components(out) == 1
 
@@ -333,3 +351,108 @@ def test_eye_between_ring_nodes():
     assert same_rings(df, out)
     assert ends_match(out)
     assert strong_components(out) == 1
+
+
+def test_oblique_side_road():
+    # a side road reaches the north carriageway at 45 degrees: it is continued
+    # straight to the middle line, no kink, no repeated point
+    df = avenue()
+    df.loc[df["cleabs"] == "side", "geometry"] = shapely.LineString(
+        [(30, 80, 1), (100, 10, 1)]
+    )
+    df.loc[df["cleabs"] == "side", [SCHEMA.source, SCHEMA.target]] = [6, 2]
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1
+    side = out.loc[out["cleabs"] == "side"].geometry.iloc[0]
+    coords = shapely.get_coordinates(side)
+    assert len(coords) == 2
+    assert np.allclose(coords[-1], (110, 0))
+    assert ends_match(out)
+    assert strong_components(out) == 1
+
+
+def test_one_way_crossing_link():
+    # a one way link of 20 m crosses the reservation at x = 100: one node, as a
+    # two way link
+    df = avenue(
+        extra=[
+            row("s1a", [(200, -10, 2), (100, -10, 1)], (4, 11), **AVENUE),
+            row("s1b", [(100, -10, 1), (0, -10, 0)], (11, 5), **AVENUE),
+            row("link", [(100, 10, 1), (100, -10, 1)], (2, 11)),
+            two_way("south", [(100, -10, 1), (100, -80, 1)], (11, 12)),
+        ]
+    )
+    df = df.loc[df["cleabs"] != "s1"]
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1 and c["junctions"] == 1
+    assert "link" not in set(out["cleabs"])
+    side = out.loc[out["cleabs"] == "side"].iloc[0]
+    south = out.loc[out["cleabs"] == "south"].iloc[0]
+    assert side[SCHEMA.source] == south[SCHEMA.source]
+    assert ends_match(out)
+
+
+def test_no_repeated_points():
+    # the roads at the ends of an eye keep their geometry: the eye nodes stay
+    df = eye()
+    out, _ = merge_dual_carriageways(df, SCHEMA)
+    for key in ["west", "east"]:
+        before = df.loc[df["cleabs"] == key].geometry.iloc[0]
+        after = out.loc[out["cleabs"] == key].geometry.iloc[0]
+        assert after.equals_exact(before, 0)
+
+
+def test_ends_before_a_ring():
+    # the avenue ends at a roundabout, each carriageway by its own one way arc:
+    # both ends become one node, and the merging of roundabout branches makes a
+    # single two way arc to the ring
+    from urbanstreets.roundabouts import merge_roundabout_branches
+
+    ring = {SCHEMA.nature_detaillee: "Rond-point"}
+    pts = {21: (220, 4, 2), 23: (240, 4, 2), 24: (240, -4, 2), 22: (220, -4, 2)}
+    order = [21, 23, 24, 22]
+    rows = [
+        row(f"ring{a}", [pts[a], pts[b]], (a, b), **ring)
+        for a, b in zip(order, order[1:] + order[:1], strict=True)
+    ]
+    rows += [
+        row("in", [(200, 10, 2), pts[21]], (3, 21)),
+        row("out", [pts[22], (200, -10, 2)], (22, 4)),
+        two_way("far", [pts[23], (300, 4, 2)], (23, 30)),
+    ]
+    df = avenue(extra=rows)
+    df = df.loc[~df["cleabs"].isin(["east_n", "east_s", "east"])]
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1
+    a = out.loc[out["cleabs"] == "in"].iloc[0]
+    b = out.loc[out["cleabs"] == "out"].iloc[0]
+    assert a[SCHEMA.source] == b[SCHEMA.target]
+    assert ends_match(out)
+    out = out.assign(
+        **{SCHEMA.position_sol: 0, SCHEMA.acces_transit: True},
+        **{SCHEMA.acces_velo: True, SCHEMA.acces_pieton: True},
+        nombre_de_voies=1,
+        largeur_de_chaussee=4.0,
+    )
+    out2, c2 = merge_roundabout_branches(out, SCHEMA)
+    assert c2["merged"] == 1
+    assert not out2["cleabs"].isin(["out"]).any()
+    assert ends_match(out2)
+    assert strong_components(out2) == 1
+
+
+def test_unnamed_on_a_named_road():
+    # the east half of the avenue has no street name: the named road joins it
+    df = avenue()
+    df.loc[df["cleabs"].isin(["n2", "s1"]), SCHEMA.nom_rue] = None
+    links = [[38], [38], [38]] + [None] * (len(df) - 3)
+    df["liens_vers_route_nommee"] = pd.array(
+        links, dtype=pd.ArrowDtype(pa.list_(pa.int64()))
+    )
+    out, c = merge_dual_carriageways(df, SCHEMA)
+    assert c["merged"] == 1
+    assert set(middle(out)["cleabs"]) == {"n1", "n2", "s1"}
+    # without the link, the unnamed arcs are left out
+    del df["liens_vers_route_nommee"]
+    _, c = merge_dual_carriageways(df, SCHEMA, DualCarriagewayOptions(eyes=False))
+    assert c["merged"] == 0

@@ -74,3 +74,11 @@ def test_no_car_mask():
     f.drop_unnamed_loops(no_car)
     # the loop at 2 is dropped, the loop at 1 has an unknown access and is kept
     assert sorted(zip(f.data[S], f.data[T], strict=True)) == [(1, 1), (1, 2), (3, 2)]
+
+
+def test_rural_loop_dropped():
+    # an unnamed rural loop is dropped even if cars can use it
+    f = make_filter([ROAD, (2, 2, None, "Libre"), (2, 2, None, "Libre")])
+    f.data["nature"] = ["Route à 1 chaussée", "Route empierrée", "Route à 1 chaussée"]
+    f.drop_unnamed_loops()
+    assert f.data["nature"].to_list() == ["Route à 1 chaussée"] * 2

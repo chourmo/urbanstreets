@@ -386,7 +386,7 @@ def test_strokes(streets):
     # node 2: arc 0 continues straight into arc 1 (180), arc 3 leaves at 135 from
     # arc 0 but arc 0 prefers arc 1; node 3: same for arcs 1, 2 and 3; node 4:
     # arcs 2 and 4 at 90
-    strokes = streets.strokes()
+    strokes = streets.strokes(angle_threshold=0)
     assert strokes.name == "stroke"
     assert list(strokes.index) == list(streets.data.index)
     assert list(strokes) == [0, 0, 0, 1, 0, 2]
@@ -397,7 +397,7 @@ def test_strokes(streets):
 
 def test_strokes_mask(streets):
     # without arc 1, arc 3 links arcs 0 and 2 at 135
-    strokes = streets.strokes(mask=streets.data.index != 1)
+    strokes = streets.strokes(angle_threshold=0, mask=streets.data.index != 1)
     assert list(strokes.index) == [0, 2, 3, 4, 5]
     assert list(strokes) == [0, 0, 0, 0, 1]
 
@@ -415,7 +415,7 @@ def test_strokes_loop_and_repeated_vertex(streets):
     ]
     streets.data = pd.concat([df, loop])
 
-    strokes = streets.strokes()
+    strokes = streets.strokes(angle_threshold=0)
     assert list(strokes.loc[[0, 1, 2, 3, 4]]) == [0, 0, 0, 1, 0]
     # node 9: arc 5 ends at 180 - 45 from both ends of the loop; ties choose the
     # first end of the loop, then the loop is linked once
@@ -476,3 +476,25 @@ def test_crossing_penalty_zones():
     s = zone_streets(walk=False)
     assert list(s.crossing_penalty(zone_size=3)) == [1, 2, 1, 1, 1]
     assert list(s.crossing_penalty(mode="velo", zone_size=3)) == [0, 1, 0, 1, 1]
+
+
+def test_strokes_through_a_roundabout():
+    # two roads facing each other across a roundabout, and a third one aside
+    df = make_data().iloc[[1] * 7].reset_index(drop=True)
+    ring = [(0, -10, 0), (10, 0, 0), (0, 10, 0), (-10, 0, 0)]
+    geoms = [shapely.LineString([ring[i], ring[(i + 1) % 4]]) for i in range(4)]
+    geoms += [
+        shapely.LineString([(10, 0, 0), (100, 0, 0)]),
+        shapely.LineString([(-10, 0, 0), (-100, 0, 0)]),
+        shapely.LineString([(0, 10, 0), (0, 100, 0)]),
+    ]
+    df["geometry"] = geoms
+    df["source"] = pd.array([1, 2, 3, 4, 2, 4, 3], dtype="int64[pyarrow]")
+    df["target"] = pd.array([2, 3, 4, 1, 5, 6, 7], dtype="int64[pyarrow]")
+    df["nature_detaillee"] = ["Rond-point"] * 4 + [None] * 3
+    strokes = Streets(df).strokes()
+    assert strokes[4] == strokes[5]
+    assert len(set(strokes[:4])) == 1
+    assert len({strokes[0], strokes[4], strokes[6]}) == 3
+    without = Streets(df).strokes(roundabouts=False)
+    assert without[4] != without[5]
