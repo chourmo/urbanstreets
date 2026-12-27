@@ -22,6 +22,10 @@ demand, the filtered network is unchanged.
 - `Streets.right_of_way`: polygons of the minimum (carriageway, bike and bus
   lanes) and maximum (facades) right-of-way, with or without overlaps.
 - Needs geometryhelpers 0.4.16.
+- `right_of_way` is faster: a single buffer for the streets of a constant
+  width.
+- Fix: `right_of_way` filled the inside of loops and left slits, holes and
+  tiny parts in the polygons.
 
 ## 0.10.0 (2026-12-27)
 

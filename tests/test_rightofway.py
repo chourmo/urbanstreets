@@ -1,11 +1,12 @@
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pyarrow as pa
-from shapely.geometry import box
+from shapely.geometry import LineString, MultiPolygon, Point, box
 from test_pipeline import SCHEMA
 from test_streets import make_data
 
-from urbanstreets.rightofway import side_widths
+from urbanstreets.rightofway import _closed, _polygonal, _without_holes, side_widths
 from urbanstreets.streets import Streets
 
 
@@ -59,3 +60,44 @@ def test_side_widths_of_a_dual_carriageway():
     first = parts[parts["arc"] == 0]
     assert set(first["side"]) == {-1}
     assert first["mini"].max() == 5.5
+
+
+def test_a_loop_is_not_filled():
+    data = make_data()
+    ring = LineString(Point(0, 500).buffer(50).exterior.coords)
+    data.loc[data.index[0], "geometry"] = ring
+    data["largeur_de_chaussee"] = 6.0
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    streets = Streets(data)
+    # a facade inside the ring on a part of it, so that widths vary
+    streets.add_facades(gpd.GeoDataFrame(geometry=[box(-5, 540, 5, 545)], crs=2154))
+
+    res = streets.right_of_way()
+
+    loop = res[res["arc"] == data.index[0]].set_index("emprise").geometry
+    for kind in ("mini", "maxi"):
+        assert not loop[kind].contains(Point(0, 500))
+    assert abs(loop["mini"].area - ring.length * 6) < 0.05 * ring.length * 6
+
+
+def test_slits_and_tiny_holes_are_removed():
+    shell = box(0, 0, 100, 10)
+    slit = box(10, 5, 90, 5.02)
+    tiny, large = box(2, 2, 2.5, 2.5), box(92, 2, 96, 6)
+    polygon = shell.difference(slit).difference(tiny).difference(large)
+    speck = box(200, 0, 200.5, 0.5)
+    geometries = np.array([MultiPolygon([polygon, speck])], dtype=object)
+
+    res = _polygonal(_closed(geometries))[0]
+
+    assert len(res.geoms) == 1 and len(res.geoms[0].interiors) == 1
+    assert abs(res.area - (1000 - 16)) < 0.1
+
+
+def test_without_holes_fills_each_part():
+    holed = box(0, 0, 10, 10).difference(box(2, 2, 4, 4))
+    geometries = np.array([MultiPolygon([holed, box(20, 0, 30, 10)])], dtype=object)
+
+    res = _without_holes(geometries)[0]
+
+    assert res.area == 200
