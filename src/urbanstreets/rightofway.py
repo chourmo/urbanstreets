@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 BIKE_WIDTHS = {"Piste": 2.0, "Bande": 1.5, "Mixte": 2.0, "Voie verte": 3.0}
 # lanes outside the carriageway when their offset is unknown
 BIKE_OUTSIDE = ("Piste", "Mixte", "Voie verte")
+# half width of the slits closed in a polygon, in metres
+SLIT = 0.05
+# smallest part or hole of a polygon, in m²
+MIN_AREA = 1.0
 
 
 def _struct(data: pd.DataFrame, column: str, fields: list[str]) -> pd.DataFrame:
@@ -216,16 +220,93 @@ def _without_overlaps(polygons: np.ndarray) -> np.ndarray:
     return res
 
 
+def _closed(geometries: np.ndarray) -> np.ndarray:
+    """Close the slits left between the pieces of a union"""
+    for distance in (SLIT, -SLIT):
+        geometries = shapely.buffer(
+            geometries, distance, join_style="mitre", mitre_limit=2
+        )
+    return geometries
+
+
+def _without_holes(geometries: np.ndarray) -> np.ndarray:
+    """Polygons or multipolygons filled, None without any area"""
+    parts, index = shapely.get_parts(geometries, return_index=True)
+    kept = (shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)
+    parts = shapely.polygons(shapely.get_exterior_ring(parts[kept]))
+    res = np.full(len(geometries), None, dtype=object)
+    keys, local = np.unique(index[kept], return_inverse=True)
+    res[keys] = shapely.multipolygons(parts, indices=local)
+    return res
+
+
 def _polygonal(geometries: np.ndarray) -> np.ndarray:
-    """Valid polygons or multipolygons of the geometries, None without any area"""
+    """Valid polygons or multipolygons of the geometries, without the parts and
+    holes smaller than MIN_AREA, None without any area"""
     parts, index = shapely.get_parts(shapely.make_valid(geometries), return_index=True)
     parts, sub = shapely.get_parts(parts, return_index=True)
     index = index[sub]
-    kept = (shapely.get_type_id(parts) == 3) & (shapely.area(parts) > 0)
+    kept = (shapely.get_type_id(parts) == 3) & (shapely.area(parts) >= MIN_AREA)
+    parts, index = parts[kept], index[kept]
+
+    # drop the small holes, the first ring of a polygon is its outline
+    rings, part = shapely.get_rings(parts, return_index=True)
+    if len(rings):
+        outline = np.r_[True, part[1:] != part[:-1]]
+        big = outline | (shapely.area(shapely.polygons(rings)) >= MIN_AREA)
+        parts = shapely.polygons(rings[big], indices=part[big])
     res = np.full(len(geometries), None, dtype=object)
-    keys, local = np.unique(index[kept], return_inverse=True)
-    res[keys] = shapely.multipolygons(parts[kept], indices=local)
+    keys, local = np.unique(index, return_inverse=True)
+    res[keys] = shapely.multipolygons(parts, indices=local)
     return res
+
+
+def _side_polygons(
+    lines: np.ndarray, parts: pd.DataFrame, width: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Arcs (row numbers) with a width and their polygon, from the parts of their
+    sides. An arc with one width on its whole length and both sides only needs
+    one buffer, the others one by part of the same width and their union"""
+    parts = parts.sort_values(["arc", "side", "start"])
+    arc, side, value = (parts[x].to_numpy() for x in ("arc", "side", width))
+    start, end = parts["start"].to_numpy(), parts["end"].to_numpy()
+
+    # merge the following parts of a side with the same width
+    new = np.ones(len(parts), dtype=bool)
+    new[1:] = (
+        (arc[1:] != arc[:-1])
+        | (side[1:] != side[:-1])
+        | (value[1:] != value[:-1])
+        | (start[1:] - end[:-1] > 1e-9)
+    )
+    first = np.flatnonzero(new)
+    end = end[np.r_[first[1:], len(parts)] - 1]
+    arc, side, value, start = arc[first], side[first], value[first], start[first]
+
+    # arcs of two whole sides of the same width
+    whole = (start <= 1e-9) & (end >= 1 - 1e-9) & (value > 0)
+    pair = np.flatnonzero((arc[1:] == arc[:-1]) & (side[1:] != side[:-1]))
+    pair = pair[whole[pair] & whole[pair + 1] & (value[pair] == value[pair + 1])]
+    pair = pair[np.bincount(arc)[arc[pair]] == 2]
+    both = shapely.buffer(lines[arc[pair]], value[pair], cap_style="flat")
+
+    rest = np.flatnonzero(~np.isin(arc, arc[pair]) & (value > 0))
+    # a one sided buffer of a whole loop fills its inside: cut loops in two
+    loop = shapely.is_closed(lines[arc[rest]])
+    loop &= (start[rest] <= 1e-9) & (end[rest] >= 1 - 1e-9)
+    rows = np.r_[rest, rest[loop]]
+    begin, stop = start[rows], end[rows]
+    stop[: len(rest)][loop] = 0.5
+    begin[len(rest) :] = 0.5
+    cut = gh.line_substrings(gpd.GeoSeries(lines[arc[rows]]), begin, stop).to_numpy()
+    pieces = shapely.buffer(cut, value[rows] * side[rows], single_sided=True)
+    kept = ~shapely.is_empty(pieces)
+    others, local = np.unique(arc[rows][kept], return_inverse=True)
+
+    arcs = np.r_[arc[pair], others]
+    polygons = np.r_[both, _union(pieces[kept], local, len(others))]
+    order = np.argsort(arcs)
+    return arcs[order], polygons[order]
 
 
 def right_of_way(
@@ -238,22 +319,15 @@ def right_of_way(
     Streets.right_of_way"""
     parts = side_widths(streets, **widths)
     data = streets.data
-    lines = gpd.GeoSeries(
-        shapely.force_2d(data.geometry.to_numpy()), crs=data.crs
-    ).iloc[parts["arc"].to_numpy()]
-    lines = gh.line_substrings(
-        lines.reset_index(drop=True),
-        parts["start"].to_numpy(),
-        parts["end"].to_numpy(),
-    ).to_numpy()
+    lines = shapely.force_2d(data.geometry.to_numpy())
 
     frames = []
     for kind in ("mini", "maxi"):
-        distance = parts[kind].to_numpy() * parts["side"].to_numpy()
-        pieces = shapely.buffer(lines, distance, single_sided=True)
-        kept = ~shapely.is_empty(pieces) & (parts[kind].to_numpy() > 0)
-        arcs, local = np.unique(parts["arc"].to_numpy()[kept], return_inverse=True)
-        polygons = _union(pieces[kept], local, len(arcs))
+        arcs, polygons = _side_polygons(lines, parts, kind)
+        polygons = _closed(polygons)
+        # holes are artefacts, except inside loops
+        filled = ~shapely.is_closed(lines[arcs])
+        polygons[filled] = _without_holes(polygons[filled])
         if not overlap:
             polygons = _without_overlaps(_polygonal(polygons))
         frame = gpd.GeoDataFrame(
