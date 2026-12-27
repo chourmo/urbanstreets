@@ -166,3 +166,41 @@ def test_junction_setback_follows_the_widest_other_street():
     assert setbacks["recul_fin"].iloc[0] == 9
     assert setbacks["recul_debut"].iloc[1] == 8
     assert setbacks["recul_debut"].iloc[0] == 0
+
+
+def test_facades_quality_of_each_side():
+    data = make_data()
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    wall = gpd.GeoDataFrame(
+        {
+            "type_obstacle": ["batiment"],
+            "origine_du_batiment": ["Cadastre"],
+            "precision_planimetrique": [3.0],
+        },
+        geometry=[box(-1, 5, 101, 8)],
+        crs=2154,
+    )
+    streets = Streets(data)
+
+    streets.add_facades(wall)
+
+    row = streets.data.iloc[0]
+    assert row["part_ouverte_gauche"] == 0 and row["part_ouverte_droite"] == 1
+    assert row["obstacle_gauche"] == "Cadastre" and row["precision_gauche"] == 3
+    assert pd.isna(row["obstacle_droite"]) and row["part_couverte"] == 0
+    res = streets.right_of_way()
+    assert res.loc[res["arc"] == data.index[0], "part_ouverte_droite"].eq(1).all()
+
+
+def test_a_street_shorter_than_its_setbacks_is_measured_in_its_middle():
+    data = make_data()
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    # both ends of street 1 are junctions, rays at 0 and 5 m fall in the setbacks
+    data.loc[data.index[1], "geometry"] = LineString([(100, 0), (108, 0)])
+    wall = gpd.GeoDataFrame(geometry=[box(99, 5, 109, 8)], crs=2154)
+    streets = Streets(data)
+
+    streets.add_facades(wall)
+
+    row = streets.data.iloc[1]
+    assert row["facade_gauche"] == 5 and row["part_ouverte_gauche"] == 0
