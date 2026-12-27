@@ -7,13 +7,26 @@ import listandstruct as las
 import pandas as pd
 import pandasgraph as pg
 import pyogrio
+import shapely
 import stringhelpers as sh
 from pandas.api.types import is_string_dtype
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.provenance import parser_provenance
 from urbanstreets.schema import BDTopoRouteSchema
-from urbanstreets.utils import column_subset, to_geoparquet_safe
+from urbanstreets.utils import PLACE_NAME, column_subset, to_geoparquet_safe
+
+# layers that bound a street, with their filter beyond the shared one; trams and
+# metros on the ground run inside streets and are not obstacles
+OBSTACLE_LAYERS = {
+    "batiment": "construction_legere = 0",
+    "troncon_de_voie_ferree": (
+        "position_par_rapport_au_sol = '0' AND nature NOT IN ('Tramway', 'Métro')"
+    ),
+    "surface_hydrographique": "position_par_rapport_au_sol = '0'",
+    "limite_terre_mer": None,
+}
+BUILDING_COLUMNS = ["origine_du_batiment", "precision_planimetrique", "hauteur"]
 
 
 class BDTopoParser(BDTopoData):
@@ -125,6 +138,89 @@ class BDTopoParser(BDTopoData):
             where=self.schema.shared_query + where,
             datetime_as_string=True,
         )
+
+    def obstacles(self, bbox: tuple | None = None) -> gpd.GeoDataFrame:
+        """Objects of the geopackage that bound the streets.
+
+        Buildings (without light constructions), railways on the ground
+        (without trams and metros), water surfaces on the ground and the coast.
+
+        Parameters
+        ----------
+        bbox : tuple, optional
+            (xmin, ymin, xmax, ymax) in the CRS of the geopackage, to read a part
+            of it only.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            ``type_obstacle`` (the layer), ``origine_du_batiment``,
+            ``precision_planimetrique``, ``hauteur`` (buildings) and the 2D
+            ``geometry``.
+        """
+        start = time.perf_counter()
+        frames = []
+        for layer, where in OBSTACLE_LAYERS.items():
+            columns = BUILDING_COLUMNS if layer == "batiment" else []
+            filters = [where] if where else []
+            # the coast has no state
+            if layer != "limite_terre_mer":
+                filters.append(self.schema.shared_query)
+            frame = gpd.read_file(
+                self.path,
+                layer=layer,
+                engine="pyogrio",
+                columns=columns,
+                where=" AND ".join(filters) or None,
+                bbox=bbox,
+            )
+            frame["type_obstacle"] = layer
+            frames.append(frame)
+            self.logger.info("obstacles: %d rows of %s", len(frame), layer)
+        data = pd.concat(frames, ignore_index=True)
+        data = data.set_geometry(
+            shapely.force_2d(data.geometry.array), crs=frames[0].crs
+        )
+        self.logger.info("obstacles: read in %.1f s", time.perf_counter() - start)
+        return data[["type_obstacle", *BUILDING_COLUMNS, "geometry"]]
+
+    def public_spaces(
+        self, bbox: tuple | None = None, min_area: float = 100.0
+    ) -> gpd.GeoDataFrame:
+        """Squares drawn as polygons in the geopackage.
+
+        The "Espace public" areas named as a square (place, square, esplanade,
+        parvis), without gardens and parks. Many squares are only drawn as a
+        symbolic 25 m² polygon, or not at all: see also Streets.facade_rays,
+        which uses the street names.
+
+        Parameters
+        ----------
+        bbox : tuple, optional
+            (xmin, ymin, xmax, ymax) in the CRS of the geopackage, to read a part
+            of it only.
+        min_area : float, default 100
+            Smaller polygons are symbolic and left out, in m².
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            ``toponyme`` and the 2D ``geometry``.
+        """
+        data = gpd.read_file(
+            self.path,
+            layer="zone_d_activite_ou_d_interet",
+            engine="pyogrio",
+            columns=["toponyme"],
+            where=f"nature = 'Espace public' AND {self.schema.shared_query}",
+            bbox=bbox,
+        )
+        named = data["toponyme"].astype("string").str.match(PLACE_NAME, case=False)
+        kept = named.fillna(False).to_numpy(bool) & (data.area > min_area).to_numpy()
+        data = data[kept].reset_index(drop=True)
+        data = data.set_geometry(shapely.force_2d(data.geometry.array), crs=data.crs)
+        self.logger.info("public spaces: %d squares", len(data))
+        return data[["toponyme", "geometry"]]
 
     def _roads_from_gpkg(
         self, rural: bool, metadata: bool, prefix: str = "TRONROUT"

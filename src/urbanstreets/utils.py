@@ -265,6 +265,9 @@ def is_changed_na(df, to_shift=1):
 # small area only decodes a few row groups
 ROW_GROUP_SIZE = 50_000
 
+# names of squares; "cours" and "allées" are wide streets, gardens are not squares
+PLACE_NAME = r"(place|placette|square|esplanade|parvis)\b"
+
 
 def to_geoparquet_safe(
     df: gpd.GeoDataFrame,
