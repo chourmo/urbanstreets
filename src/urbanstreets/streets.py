@@ -1279,8 +1279,22 @@ class Streets:
         if "position_par_rapport_au_sol" in self.data:
             level = self.data["position_par_rapport_au_sol"]
             keep &= level.fillna(0).eq(0).astype(bool)
+        return self._cast_rays(keep, obstacles, places, margin, step, length)
+
+    def _cast_rays(
+        self,
+        keep: pd.Series,
+        obstacles: gpd.GeoDataFrame,
+        places: gpd.GeoDataFrame | None,
+        margin: float,
+        step: float,
+        length: float,
+        start=0.0,
+    ) -> pd.DataFrame:
+        """The rays of facade_rays on the streets of keep, the first ones at start
+        along each street"""
         lines = self.geometry[keep]
-        rays = gh.perpendicular_rays(lines, step, length)
+        rays = gh.perpendicular_rays(lines, step, length, start)
         hits = gh.ray_distances(rays.geometry, obstacles.geometry)
         res = rays[["position", "side"]].join(hits)
         row = rays["row"].to_numpy()
@@ -1326,8 +1340,17 @@ class Streets:
         Near a junction, rays go down the crossing street: at each end of a
         street on a node of at least three streets, they are ignored over the
         half carriageway of the widest other street plus setback_margin, at most
-        40 % of the street. The next values extend to the end. These setbacks,
+        40 % of the street. The next values extend to the end, and a street left
+        without any ray gets one in its middle. These setbacks,
         in metres, are the ``recul_debut`` and ``recul_fin`` columns.
+
+        The quality of the measure is given by ``part_ouverte_gauche`` and
+        ``part_ouverte_droite`` (share of the rays of the side touching
+        nothing), ``part_couverte`` (share of the rays starting under a building
+        or on water) and, for each side, the most frequent obstacle
+        (``obstacle_gauche``, ``obstacle_droite``: the origin of a building, else
+        the layer) with its ``precision_gauche`` and ``precision_droite``, in
+        metres.
 
         Parameters
         ----------
@@ -1361,6 +1384,18 @@ class Streets:
         low = setbacks["recul_debut"].reindex(rays["arc"]).to_numpy()
         high = (size - setbacks["recul_fin"]).reindex(rays["arc"]).to_numpy()
         rays = rays[(position >= low - 1e-6) & (position <= high + 1e-6)]
+
+        # streets too short for their setbacks get one ray in their middle
+        short = measured & ~self.data.index.isin(rays["arc"])
+        if short.any():
+            middle = size.to_numpy()[short] / 2
+            keep = pd.Series(short, index=self.data.index)
+            alone = 2 * float(middle.max()) + 1
+            extra = self._cast_rays(
+                keep, obstacles, places, margin, alone, length, middle
+            )
+            rays = pd.concat([rays, extra], ignore_index=True)
+        self._set_quality(rays, obstacles)
         rays = rays.sort_values(["arc", "side", "position"], ignore_index=True)
         arc, side = rays["arc"].to_numpy(), rays["side"].to_numpy()
         place = rays["place"].fillna("").to_numpy(object)
@@ -1410,6 +1445,45 @@ class Streets:
         sub["place"] = flag.mask(flag.eq(""))
         rules["place"] = linear_rules(sub, "id", ["place"], "start", "end")
         self._set_linear(rules)
+
+    def _set_quality(self, rays: pd.DataFrame, obstacles: gpd.GeoDataFrame) -> None:
+        """Set the quality columns of add_facades from the rays kept"""
+        kind = pd.Series(pd.NA, index=obstacles.index, dtype="string")
+        if "type_obstacle" in obstacles:
+            kind = obstacles["type_obstacle"].astype("string")
+        if "origine_du_batiment" in obstacles:
+            kind = obstacles["origine_du_batiment"].astype("string").fillna(kind)
+        precision = pd.Series(np.nan, index=obstacles.index)
+        if "precision_planimetrique" in obstacles:
+            precision = pd.to_numeric(obstacles["precision_planimetrique"])
+
+        hit = rays["obstacle"].notna()
+        labels = rays.loc[hit, "obstacle"].to_numpy()
+        found = rays.loc[hit, ["arc", "side"]].assign(
+            kind=kind.reindex(labels).to_numpy(),
+            precision=precision.reindex(labels).to_numpy(dtype="float64"),
+        )
+        counts = found.value_counts(dropna=False).reset_index()
+        most = counts.drop_duplicates(["arc", "side"]).set_index(["arc", "side"])
+        opened = rays.assign(open=rays["distance"].isna())
+        opened = opened.groupby(["arc", "side"])["open"].mean()
+
+        def column(values, dtype):
+            values = values.reindex(self.data.index)
+            array = pa.array(values.to_numpy(), type=dtype, from_pandas=True)
+            return pd.arrays.ArrowExtensionArray(array)
+
+        for code, suffix in ((1, "gauche"), (-1, "droite")):
+            side = most[most.index.get_level_values("side") == code]
+            side = side.droplevel("side")
+            share = opened[opened.index.get_level_values("side") == code]
+            self.data[f"part_ouverte_{suffix}"] = column(
+                share.droplevel("side"), pa.float32()
+            )
+            self.data[f"obstacle_{suffix}"] = column(side["kind"], pa.string())
+            self.data[f"precision_{suffix}"] = column(side["precision"], pa.float32())
+        covered = rays.groupby("arc")["covered"].mean()
+        self.data["part_couverte"] = column(covered, pa.float32())
 
     def right_of_way(
         self,

@@ -126,6 +126,34 @@ COLUMNS = {
         "cause du carrefour" + _CALCULE,
         "unit": "m",
     },
+    "part_ouverte_gauche": {
+        "description": "Part des rayons à gauche qui ne touchent rien" + _CALCULE
+    },
+    "obstacle_gauche": {
+        "description": "Obstacle le plus fréquent à gauche : origine du bâtiment, "
+        "sinon couche BD TOPO" + _CALCULE
+    },
+    "precision_gauche": {
+        "description": "Précision planimétrique de l'obstacle le plus fréquent "
+        "à gauche" + _CALCULE,
+        "unit": "m",
+    },
+    "part_ouverte_droite": {
+        "description": "Part des rayons à droite qui ne touchent rien" + _CALCULE
+    },
+    "obstacle_droite": {
+        "description": "Obstacle le plus fréquent à droite : origine du bâtiment, "
+        "sinon couche BD TOPO" + _CALCULE
+    },
+    "precision_droite": {
+        "description": "Précision planimétrique de l'obstacle le plus fréquent "
+        "à droite" + _CALCULE,
+        "unit": "m",
+    },
+    "part_couverte": {
+        "description": "Part des rayons dont l'axe est sous un bâtiment ou sur "
+        "l'eau" + _CALCULE
+    },
     "place": {
         "description": "Arc dans une place, d'après le nom de voie (« nom ») ou "
         "un polygone d'espace public (« polygone »)" + _LINEAIRE

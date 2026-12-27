@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 BIKE_WIDTHS = {"Piste": 2.0, "Bande": 1.5, "Mixte": 2.0, "Voie verte": 3.0}
 # lanes outside the carriageway when their offset is unknown
 BIKE_OUTSIDE = ("Piste", "Mixte", "Voie verte")
+# columns of add_facades copied to the polygons of the streets
+QUALITY = (
+    "part_ouverte_gauche",
+    "part_ouverte_droite",
+    "obstacle_gauche",
+    "obstacle_droite",
+)
 # half width of the slits closed in a polygon, in metres
 SLIT = 0.05
 # smallest part or hole of a polygon, in m²
@@ -335,7 +342,7 @@ def right_of_way(
             geometry=_polygonal(polygons),
             crs=data.crs,
         )
-        for column in ("cleabs", "nom_voie"):
+        for column in ("cleabs", "nom_voie", *QUALITY):
             if column in data:
                 frame[column] = data[column].iloc[arcs].to_numpy()
         frames.append(frame)
