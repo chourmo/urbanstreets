@@ -12,6 +12,9 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets.columns import COLUMNS
+from urbanstreets.geometry import components
+from urbanstreets.junctions import JunctionOptions
+from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
 from urbanstreets.utils import (
     PLACE_NAME,
@@ -1235,6 +1238,62 @@ class Streets:
     # ----------------------------------------------------------------------------------
     # right-of-way
 
+    def service_roads(self) -> pd.Series:
+        """Flag the ways that only serve what is inside: parkings, private
+        accesses, inner ways.
+
+        Among the urban streets open to cars, the candidates have no name nor
+        address and an importance of 5 or 6. A cluster of candidates joining the
+        other streets at less than two nodes is a service road; the others link
+        streets. Compute it on data larger than the studied area: at the edge of
+        the data, a cluster may miss the streets it joins.
+
+        Returns
+        -------
+        pandas.Series
+            Boolean, False for all streets without nom_voie or importance.
+        """
+        res = pd.Series(False, index=self.data.index)
+        if "nom_voie" not in self.data or "importance" not in self.data:
+            return res
+        keep = self.data[self.urbain].eq(True).fillna(False).astype(bool)
+        keep &= self.is_full_acces("vl")
+        data = self.data[keep]
+        if not len(data):
+            return res
+        candidate = data["importance"].astype("string").isin(["5", "6"])
+        for name in ("nom_voie", "adresse_gauche", "adresse_droite"):
+            if name in data:
+                candidate &= data[name].isna()
+        candidate = candidate.fillna(False).to_numpy(bool)
+        codes = pd.factorize(
+            np.r_[data[self.source].to_numpy(), data[self.target].to_numpy()]
+        )[0]
+        a, b = codes[: len(data)], codes[len(data) :]
+        size = codes.max() + 1
+        group = components(a[candidate], b[candidate], size)
+        other = np.zeros(size, dtype=bool)
+        other[np.r_[a[~candidate], b[~candidate]]] = True
+        nodes = np.unique(np.r_[a[candidate], b[candidate]])
+        joins = np.bincount(group[nodes[other[nodes]]], minlength=size)
+        res.loc[data.index] = candidate & (joins[group[a]] < 2)
+        return res
+
+    def _links(self, keep: pd.Series, longest: float = 40.0) -> pd.Series:
+        """Short roads closed to cars (tramway or pedestrian sections) joining two
+        streets of keep: they are part of their junctions"""
+        if "nature" not in self.data:
+            return pd.Series(False, index=self.data.index)
+        nodes = np.r_[
+            self.data[self.source][keep].to_numpy(),
+            self.data[self.target][keep].to_numpy(),
+        ]
+        res = ~keep & self.data["nature"].astype("string").str.startswith("Route")
+        res &= self.data[self.urbain].eq(True).fillna(False).astype(bool)
+        res &= self.data[self.source].isin(nodes) & self.data[self.target].isin(nodes)
+        res &= self.geometry.length <= longest
+        return res.fillna(False).astype(bool)
+
     def facade_rays(
         self,
         obstacles: gpd.GeoDataFrame,
@@ -1242,12 +1301,14 @@ class Streets:
         length: float = 30.0,
         places: gpd.GeoDataFrame | None = None,
         margin: float = 5.0,
+        service_roads: bool = False,
     ) -> pd.DataFrame:
         """Distance from the street axis to the first obstacle, on both sides,
         every step along the urban streets open to cars.
 
         Tunnels and bridges are left out, the buildings around them do not bound
-        them. Restricted streets are kept.
+        them. Restricted streets are kept, as well as the roads of 40 m or less
+        closed to cars that join two of these streets.
 
         Parameters
         ----------
@@ -1261,6 +1322,8 @@ class Streets:
             Squares in the CRS of the streets, see BDTopoParser.public_spaces.
         margin : float, default 5
             Distance to a square under which the axis is in it, in metres.
+        service_roads : bool, default False
+            Measure the service roads too, see Streets.service_roads.
 
         Returns
         -------
@@ -1276,9 +1339,14 @@ class Streets:
         """
         keep = self.data[self.urbain].eq(True).fillna(False).astype(bool)
         keep &= self.is_full_acces("vl")
+        ground = pd.Series(True, index=self.data.index)
         if "position_par_rapport_au_sol" in self.data:
             level = self.data["position_par_rapport_au_sol"]
-            keep &= level.fillna(0).eq(0).astype(bool)
+            ground = level.fillna(0).eq(0).astype(bool)
+        keep &= ground
+        if not service_roads:
+            keep &= ~self.service_roads()
+        keep |= self._links(keep) & ground
         return self._cast_rays(keep, obstacles, places, margin, step, length)
 
     def _cast_rays(
@@ -1325,6 +1393,7 @@ class Streets:
         resolution: float = 1.0,
         margin: float = 5.0,
         setback_margin: float = 5.0,
+        service_roads: bool = False,
     ) -> None:
         """Add the distance from the axis to the facades on both sides, and the
         square flag.
@@ -1370,10 +1439,14 @@ class Streets:
             Distance to a square under which the axis is in it, in metres.
         setback_margin : float, default 5
             Added to the half carriageway of the crossing street, in metres.
+        service_roads : bool, default False
+            Measure the service roads too, see Streets.service_roads. Left out,
+            they have no facade, no right-of-way and make no junction.
         """
-        rays = self.facade_rays(obstacles, step, length, places, margin)
+        rays = self.facade_rays(obstacles, step, length, places, margin, service_roads)
         size = self.geometry.length
-        setbacks = self._junction_setbacks(size, setback_margin)
+        excluded = None if service_roads else self.service_roads()
+        setbacks = self._junction_setbacks(size, setback_margin, excluded)
         measured = self.data.index.isin(rays["arc"])
         for name in setbacks:
             values = setbacks[name].where(measured).to_numpy()
@@ -1491,6 +1564,7 @@ class Streets:
         overlap: bool = True,
         obstacles: gpd.GeoDataFrame | None = None,
         gap: float = 10.0,
+        junctions: JunctionOptions | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
         """Polygons of the minimum and maximum right-of-way of the streets
@@ -1501,40 +1575,117 @@ class Streets:
         it is the minimum.
 
         Without obstacles, the maximum is made of rectangles, from the distances
-        of add_facades. With them, it follows the facades: they are found every
-        metre and joined in their order along the street, a recess shorter than
-        gap is closed by a straight line, a facade shorter than gap alone between
-        two open parts is ignored, and the facades of following streets are
-        joined around the junctions. These polygons do not enter the obstacles,
-        except the ones over a street. Away from dense areas, the line of the
-        facades includes private gardens and car parks.
+        of add_facades, and places are the squares drawn.
+
+        With them, the maximum is cut in three kinds of polygons which do not
+        overlap:
+
+        - ``"maxi"``, the streets between the junctions, following the facades:
+          they are found every metre and joined in their order along the street,
+          a recess shorter than gap is closed, a lone facade shorter than gap is
+          ignored. Streets only following each other are measured as one, then
+          cut back into their arcs.
+        - ``"carrefour"``, the junctions, cut at the facades of the crossing
+          streets. Close junctions are grouped, see JunctionOptions.
+        - ``"place"``, the squares: roundabouts and streets named as a square, up
+          to the buildings around them, and the other squares drawn.
+
+        These polygons do not enter the obstacles, except the ones over a street.
+        Away from dense areas, the line of the facades includes private gardens
+        and car parks.
 
         Parameters
         ----------
         places : geopandas.GeoDataFrame, optional
-            Squares, added as polygons with emprise ``"place"``.
+            Squares drawn, see BDTopoParser.public_spaces.
         overlap : bool, default True
-            False to share the areas of the junctions between the streets, the
-            largest first, so that the areas can be summed by emprise; squares then
-            only keep what the maximum of the streets does not cover.
+            False to share the areas of the junctions between the rectangles, the
+            largest first, so that the areas can be summed by emprise.
         obstacles : geopandas.GeoDataFrame, optional
             The obstacles given to add_facades, to follow the facades.
         gap : float, default 10
             Length under which a recess is closed and a lone facade ignored, in
             metres. Only used with obstacles.
+        junctions : JunctionOptions, optional
+            Thresholds of the junctions. Only used with obstacles.
         **widths
             lane_width, bike_widths and bus_width, see rightofway.side_widths.
 
         Returns
         -------
         geopandas.GeoDataFrame
-            ``arc`` (index label of the street), ``emprise`` (``"mini"``,
-            ``"maxi"`` or ``"place"``), ``cleabs``, ``nom_voie`` and the
-            geometry.
+            ``emprise`` (``"mini"``, ``"maxi"``, ``"carrefour"`` or ``"place"``)
+            and the geometry. The streets also have ``arc`` (index label),
+            ``cleabs``, ``nom_voie``, the quality columns of add_facades and,
+            with obstacles, ``troncons`` (number of arcs measured together, or
+            meeting in a junction).
         """
-        return right_of_way(self, places, overlap, obstacles, gap, **widths)
+        return right_of_way(self, places, overlap, obstacles, gap, junctions, **widths)
 
-    def _junction_setbacks(self, size: pd.Series, margin: float) -> pd.DataFrame:
+    def facade_lines(
+        self,
+        obstacles: gpd.GeoDataFrame,
+        emprise: gpd.GeoDataFrame,
+        step: float = 1.0,
+        length: float = 30.0,
+        tolerance: float = 2.0,
+    ) -> gpd.GeoDataFrame:
+        """Lines of the building facades on both sides of the measured streets,
+        outside the junctions and squares.
+
+        Parameters
+        ----------
+        obstacles : geopandas.GeoDataFrame
+            The obstacles given to add_facades; only the buildings are used.
+        emprise : geopandas.GeoDataFrame
+            Result of right_of_way with these obstacles.
+        step : float, default 1
+            Distance between two measures along a street, in metres.
+        length : float, default 30
+            Farthest facade from the axis, in metres.
+        tolerance : float, default 2
+            Longest opening kept inside a segment, in metres.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            One LineString by continuous part of facade: ``arc``, ``cote``
+            (``"gauche"`` or ``"droite"``), ``debut`` and ``fin`` (positions along
+            the street), ``longueur``, ``longueur_facade`` (without the
+            openings), ``distance`` (mean from the axis), ``hauteur`` and
+            ``rapport_hauteur`` (mean of height over distance). Lengths are in
+            metres. Parts without facade have no line, as well as those of a
+            single measure.
+        """
+        return facade_lines(self, obstacles, emprise, step, length, tolerance)
+
+    def facade_metrics(
+        self, lines: gpd.GeoDataFrame, emprise: gpd.GeoDataFrame
+    ) -> pd.DataFrame:
+        """Measures of the facades of the measured streets, by side.
+
+        Parameters
+        ----------
+        lines : geopandas.GeoDataFrame
+            Result of facade_lines.
+        emprise : geopandas.GeoDataFrame
+            The right-of-way given to facade_lines.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row by street and side: ``arc``, ``cote``, ``longueur`` (outside
+            the junctions and squares), ``longueur_facade``, ``part_facade``,
+            ``distance``, ``hauteur`` and ``rapport_hauteur`` (means weighted by
+            the length of facade, NaN without any), ``nb_segments``,
+            ``plus_long_segment`` and ``continuite`` (longest segment over
+            longueur).
+        """
+        return facade_metrics(self, lines, emprise)
+
+    def _junction_setbacks(
+        self, size: pd.Series, margin: float, excluded: pd.Series | None = None
+    ) -> pd.DataFrame:
         """Length without facade measure at each end of the streets, see
         add_facades"""
         width = self.data.get("largeur_de_chaussee")
@@ -1546,7 +1697,17 @@ class Streets:
             self.data[self.source].to_numpy(dtype="int64"),
             self.data[self.target].to_numpy(dtype="int64"),
         ]
-        ends = pd.DataFrame({"node": node, "half": np.r_[half, half]})
+        counted = np.ones(n, dtype=bool)
+        if excluded is not None:
+            counted = ~excluded.to_numpy(bool)
+        half = np.where(counted, half, 0.0)
+        ends = pd.DataFrame(
+            {
+                "node": node,
+                "half": np.r_[half, half],
+                "counted": np.r_[counted, counted],
+            }
+        )
 
         # widest other street of the node: the second one for the widest
         widest = ends.sort_values(["node", "half"], ascending=[True, False])
@@ -1556,7 +1717,7 @@ class Streets:
         other = first.reindex(ends["node"]).to_numpy(copy=True)
         top = rank.sort_index().to_numpy() == 0
         other[top] = second.reindex(ends.loc[top, "node"]).to_numpy()
-        degree = ends.groupby("node")["node"].transform("size").to_numpy()
+        degree = ends.groupby("node")["counted"].transform("sum").to_numpy()
         setback = np.where(degree >= 3, other + margin, 0.0)
         cap = 0.4 * size.to_numpy()
         return pd.DataFrame(

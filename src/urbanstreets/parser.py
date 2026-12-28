@@ -139,7 +139,9 @@ class BDTopoParser(BDTopoData):
             datetime_as_string=True,
         )
 
-    def obstacles(self, bbox: tuple | None = None) -> gpd.GeoDataFrame:
+    def obstacles(
+        self, bbox: tuple | None = None, min_building_area: float = 20.0
+    ) -> gpd.GeoDataFrame:
         """Objects of the geopackage that bound the streets.
 
         Buildings (without light constructions), railways on the ground
@@ -150,6 +152,9 @@ class BDTopoParser(BDTopoData):
         bbox : tuple, optional
             (xmin, ymin, xmax, ymax) in the CRS of the geopackage, to read a part
             of it only.
+        min_building_area : float, default 20
+            Smaller buildings (kiosks, shelters) belong to the public space and
+            are left out, in m².
 
         Returns
         -------
@@ -181,6 +186,9 @@ class BDTopoParser(BDTopoData):
         data = data.set_geometry(
             shapely.force_2d(data.geometry.array), crs=frames[0].crs
         )
+        small = data["type_obstacle"].eq("batiment")
+        small &= data.geometry.area < min_building_area
+        data = data[~small].reset_index(drop=True)
         self.logger.info("obstacles: read in %.1f s", time.perf_counter() - start)
         return data[["type_obstacle", *BUILDING_COLUMNS, "geometry"]]
 

@@ -3,12 +3,17 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+import shapely
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from test_pipeline import SCHEMA
 from test_streets import make_data
 
-from urbanstreets.facadeline import _corners
-from urbanstreets.rightofway import _closed, _polygonal, _without_holes, side_widths
+from urbanstreets.chains import merge_chains, split_chains
+from urbanstreets.geometry import closed, polygonal, share, without_holes
+from urbanstreets.rightofway import (
+    side_widths,
+)
+from urbanstreets.squares import square_polygons
 from urbanstreets.streets import Streets
 
 
@@ -90,7 +95,7 @@ def test_slits_and_tiny_holes_are_removed():
     speck = box(200, 0, 200.5, 0.5)
     geometries = np.array([MultiPolygon([polygon, speck])], dtype=object)
 
-    res = _polygonal(_closed(geometries))[0]
+    res = polygonal(closed(geometries))[0]
 
     assert len(res.geoms) == 1 and len(res.geoms[0].interiors) == 1
     assert abs(res.area - (1000 - 16)) < 0.1
@@ -100,7 +105,7 @@ def test_without_holes_fills_each_part():
     holed = box(0, 0, 10, 10).difference(box(2, 2, 4, 4))
     geometries = np.array([MultiPolygon([holed, box(20, 0, 30, 10)])], dtype=object)
 
-    res = _without_holes(geometries)[0]
+    res = without_holes(geometries)[0]
 
     assert res.area == 200
 
@@ -110,6 +115,8 @@ def facade_street(obstacles: list, length: float = 100, **options):
     data = make_data()
     data.loc[data.index[0], "geometry"] = LineString([(0, 1000), (length, 1000)])
     data["largeur_de_chaussee"] = 6.0
+    # alone on its nodes, without junction at its ends
+    data.loc[data.index[0], [SCHEMA.source, SCHEMA.target]] = [1000, 1001]
     data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
     streets = Streets(data)
     shapes = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
@@ -163,25 +170,125 @@ def test_facade_line_between_overlaps_and_crs():
         streets.right_of_way(obstacles=obstacles.to_crs(4326))
 
 
-def test_corners_join_the_facades_of_two_streets():
-    # streets to the east and the north of a junction, facades at 10 m
-    ends = pd.DataFrame(
+def test_a_roundabout_makes_a_square_up_to_the_buildings():
+    angle = np.linspace(0, 2 * np.pi, 9)
+    ring = 10 * np.stack([np.cos(angle), np.sin(angle)], axis=1)
+    lines = np.array([LineString(ring[:5]), LineString(ring[4:])], dtype=object)
+    walls = np.array(
+        [box(-30, 20, 30, 25), box(-30, -25, 30, -20), box(20, -18, 25, 18)]
+        + [box(-25, -18, -20, 18)],
+        dtype=object,
+    )
+
+    [square] = square_polygons(
+        lines,
+        np.array([0, 1]),
+        np.array([1, 0]),
+        np.array([True, True]),
+        pd.Series([None, None], dtype="string"),
+        np.array([], dtype=object),
+        walls,
+    )
+
+    assert square.covers(Point(19, 0))
+    assert square.covers(Point(0, -19))
+    assert not square.intersects(box(-30, 21, 30, 24))
+
+
+def test_streets_following_each_other_are_merged():
+    lines = np.array(
+        [LineString([(0, 0), (10, 0)]), LineString([(30, 0), (10, 0)])], dtype=object
+    )
+    table = pd.DataFrame(
         {
             "arc": [0, 1],
-            "end": [0, 2],
-            "node": [5, 5],
-            "angle": [0.0, np.pi / 2],
-            "left": [True, False],
-            "x": 0.0,
-            "y": 0.0,
-            "fx": [20.0, 10.0],
-            "fy": [10.0, 20.0],
-            "wall": True,
+            "source": [1, 3],
+            "target": [2, 2],
+            1: [2.0, 3.0],
+            -1: [4.0, 5.0],
+            "left": [6.0, 7.0],
+            "right": [8.0, np.nan],
+            "half": [4.0, 5.0],
+            "wall": [6.0, 7.0],
+            "built": [6.0, np.nan],
         }
     )
 
-    arcs, shapes = _corners(ends, 30)
+    lines, table, _, ring, members = merge_chains(
+        lines, table, None, np.zeros(2, dtype=bool)
+    )
 
-    assert arcs.tolist() == [0]
-    assert shapes[0].equals(Polygon([(0, 0), (20, 10), (10, 20)]))
-    assert len(_corners(ends, 10)[0]) == 0
+    [row] = table.to_dict("records")
+    assert shapely.get_coordinates(lines[0]).tolist() == [[0, 0], [10, 0], [30, 0]]
+    # the second street is read backwards, its sides are swapped
+    assert (row["source"], row["target"], row["arc"], row["count"]) == (1, 3, 1, 2)
+    assert (row[1], row[-1], row["left"], row["right"]) == (5.0, 4.0, 6.0, 7.0)
+    assert np.isnan(row["built"])
+    assert ring.tolist() == [False]
+
+
+def test_a_merged_polygon_is_split_between_three_streets():
+    lines = [[(0, 0), (10, 0)], [(10, 0), (30, 0)], [(30, 0), (60, 0)]]
+    lines = np.array([LineString(x) for x in lines], dtype=object)
+    members = pd.DataFrame(
+        {"row": 0, "arc": [5, 7, 9], "start": [0.0, 10.0, 30.0], "line": lines}
+    )
+    merged = np.array([LineString([(0, 0), (60, 0)])], dtype=object)
+
+    res = split_chains(
+        np.array([box(0, -4, 60, 4)], dtype=object),
+        np.array([0]),
+        merged,
+        members,
+    )
+
+    areas = dict(zip(res["arc"], shapely.area(res["geometry"].to_numpy()), strict=True))
+    assert areas == pytest.approx({5: 80, 7: 160, 9: 240}, abs=0.2)
+
+
+def test_streets_do_not_overlap_and_keep_their_carriageway():
+    lines = np.array(
+        [LineString([(0, 0), (100, 0)]), LineString([(50, -5), (50, 20)])],
+        dtype=object,
+    )
+    polygons = np.array([box(0, -10, 100, 10), box(40, -8, 60, 20)], dtype=object)
+
+    long, short = share(polygons, lines, np.array([3.0, 2.0]))
+
+    assert long.intersection(short).area == pytest.approx(0, abs=1e-6)
+    assert short.covers(box(48.5, 4, 51.5, 9))
+    assert long.covers(box(10, -9, 30, 9))
+    assert long.covers(box(41, 4, 47, 9))
+
+
+def test_facade_lines_and_metrics_by_side():
+    data = make_data()
+    data.loc[data.index[0], "geometry"] = LineString([(0, 1000), (100, 1000)])
+    data.loc[data.index[0], [SCHEMA.source, SCHEMA.target]] = [1000, 1001]
+    data["largeur_de_chaussee"] = 6.0
+    data[SCHEMA.urbain] = True
+    streets = Streets(data)
+    # two buildings on the left, 20 m apart, nothing on the right
+    walls = gpd.GeoDataFrame(
+        {"hauteur": [15.0, 15.0]},
+        geometry=[box(-1, 1010, 40, 1015), box(60, 1010, 101, 1015)],
+        crs=2154,
+    )
+    streets.add_facades(walls)
+    emprise = streets.right_of_way(obstacles=walls)
+    arc = data.index[0]
+
+    lines = streets.facade_lines(walls, emprise)
+    metrics = streets.facade_metrics(lines, emprise).set_index(["arc", "cote"])
+
+    mine = lines[lines["arc"] == arc].sort_values("debut")
+    assert mine["cote"].tolist() == ["gauche", "gauche"]
+    assert mine["distance"].tolist() == pytest.approx([10, 10])
+    assert mine.geometry.length.tolist() == pytest.approx([40, 40], abs=1)
+    left, right = metrics.loc[(arc, "gauche")], metrics.loc[(arc, "droite")]
+    assert left["longueur"] == pytest.approx(100)
+    assert left["part_facade"] == pytest.approx(0.81, abs=0.02)
+    assert left["rapport_hauteur"] == pytest.approx(1.5)
+    assert left["continuite"] == pytest.approx(0.41, abs=0.02)
+    assert (right["part_facade"], right["nb_segments"]) == (0, 0)
+    assert np.isnan(right["rapport_hauteur"])

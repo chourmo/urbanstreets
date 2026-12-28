@@ -11,18 +11,22 @@ import pandas as pd
 import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
+from urbanstreets.geometry import union
+
 logger = logging.getLogger(__name__)
 
 # smallest depth of a recess, in metres
 DEPTH = 1.0
+# largest angle between two streets side by side, in degrees
+PARALLEL = 30.0
 # simplification of the polygons, in metres
 SIMPLIFY = 0.1
-# streets computed at once, to bound the memory, and blocks at the same time
-BLOCK = 1000
+# streets computed at once, to bound the memory and to share them between threads
+BLOCK = 250
 THREADS = min(8, os.cpu_count() or 1)
 
 
-def _samples(lines: np.ndarray, step: float) -> pd.DataFrame:
+def samples(lines: np.ndarray, step: float) -> pd.DataFrame:
     """Points every step or a bit less along the lines, both ends included, with
     the unit normal to the left"""
     size = shapely.length(lines)
@@ -80,32 +84,40 @@ def _isolated(wall: np.ndarray, group: np.ndarray, size: float) -> np.ndarray:
     return np.repeat(short, last - first + 1)
 
 
-def _corners(ends: pd.DataFrame, longest: float) -> tuple[np.ndarray, np.ndarray]:
-    """Triangles between a junction and the nearest facades of two following
-    streets around it: arc (row number) of the first street and geometry"""
-    arms = ends.drop_duplicates("end").sort_values(["node", "angle"])
-    node, angle = arms["node"].to_numpy(), arms["angle"].to_numpy()
-    end = arms["end"].to_numpy()
-    start = np.flatnonzero(np.r_[True, node[1:] != node[:-1]][: len(node)])
-    count = np.diff(np.r_[start, len(arms)])
-    start, count = np.repeat(start, count), np.repeat(count, count)
-    rank = np.arange(len(arms))
-    following = start + (rank - start + 1) % count
-    turn = (angle[following] - angle) % (2 * np.pi)
-    kept = (following != rank) & (turn > 0.17) & (turn < np.pi)
-    pairs = pd.DataFrame({"a": end[kept], "b": end[following][kept]})
-
-    ends = ends[ends["wall"]]
-    left = ends[ends["left"]].drop(columns=["node", "angle", "left", "wall"])
-    right = ends.loc[~ends["left"], ["end", "fx", "fy"]]
-    pairs = pairs.merge(left, left_on="a", right_on="end")
-    pairs = pairs.merge(right, left_on="b", right_on="end", suffixes=("", "_b"))
-    link = np.hypot(pairs["fx"] - pairs["fx_b"], pairs["fy"] - pairs["fy_b"])
-    pairs = pairs[link <= longest]
-    points = pairs[["x", "y", "fx", "fy", "fx_b", "fy_b"]].to_numpy("float64")
-    shape = shapely.convex_hull(shapely.multipoints(points.reshape(-1, 3, 2)))
-    flat = shapely.get_type_id(shape) == 3
-    return pairs["arc"].to_numpy()[flat], shape[flat]
+def other_streets(
+    rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, axes: dict
+) -> tuple[np.ndarray, np.ndarray]:
+    """For each ray, distance to the middle of the space left with the first street
+    side by side with its own, and distance to the first street across it; infinite
+    without one"""
+    res = np.full(len(rays), np.inf)
+    crossing = np.full(len(rays), np.inf)
+    i, j = axes["tree"].query(rays, predicate="intersects")
+    points = shapely.intersection(rays[i], axes["lines"][j])
+    single = shapely.get_type_id(points) == 0
+    i, j, points = i[single], j[single], points[single]
+    far = shapely.distance(shapely.get_point(rays[i], 0), points)
+    # closer, it is the street itself or the other way of a dual carriageway
+    kept = far > 2
+    i, j, points, far = i[kept], j[kept], points[kept], far[kept]
+    line = axes["lines"][j]
+    at = shapely.line_locate_point(line, points)
+    before = shapely.line_interpolate_point(line, np.maximum(at - 0.5, 0))
+    after = shapely.line_interpolate_point(line, at + 0.5)
+    along = shapely.get_coordinates(after) - shapely.get_coordinates(before)
+    size = np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-9)
+    across = np.abs((along * normal[i]).sum(axis=1)) / size
+    kept = across > np.cos(np.radians(PARALLEL))
+    np.minimum.at(crossing, i[~kept], far[~kept])
+    i, j, far = i[kept], j[kept], far[kept]
+    other = axes["mini"][j]
+    middle = np.where(
+        far > mini[i] + other,
+        (far + mini[i] - other) / 2,
+        far * mini[i] / (mini[i] + other),
+    )
+    np.minimum.at(res, i, middle)
+    return res, crossing
 
 
 def _side_shapes(
@@ -140,25 +152,17 @@ def _block(
     """Ends of the streets of a block, row number in table and polygons
     from the axis to the facades"""
     step, length, gap = (options[x] for x in ("step", "length", "gap"))
-    base = _samples(lines, step)
+    base = samples(lines, step)
     row, position = base["row"].to_numpy(), base["position"].to_numpy()
     axis = base[["x", "y"]].to_numpy()
     normal = base[["nx", "ny"]].to_numpy()
-    size = base["size"].to_numpy()
-    low = table["low"].to_numpy()[row]
-    high = size - table["high"].to_numpy()[row]
-    kept = (position >= low - 1e-6) & (position <= high + 1e-6)
-    # a street shorter than its setbacks is measured in its middle
-    alone = ~pd.Series(kept).groupby(row).transform("any").to_numpy()
-    middle = pd.Series(np.abs(position - size / 2))[alone]
-    kept[middle.groupby(row[alone]).idxmin().to_numpy(dtype=int)] = True
-
     square = np.zeros(len(base), dtype=bool)
     if options["places"] is not None:
         places = options["places"]
         # the parts of a street are sorted and start at 0
         key = places["arc"].to_numpy() * 2 + places["start"].to_numpy()
-        ratio = np.minimum(position / np.maximum(size, 1e-9), 1)
+        begin, full = (table[x].to_numpy()[row] for x in ("begin", "full"))
+        ratio = np.minimum((begin + position) / np.maximum(full, 1e-9), 1)
         found = np.searchsorted(key, table["arc"].to_numpy()[row] * 2 + ratio, "right")
         square = places["value"].notna().to_numpy()[found - 1]
 
@@ -172,9 +176,15 @@ def _block(
         rays = shapely.linestrings(np.stack([o, o + length * n], axis=1))
         hits = gh.ray_distances(gpd.GeoSeries(rays, crs=obstacles.crs), obstacles)
         distance = hits["distance"].fillna(2 * length).to_numpy()
+        limit, crossing = other_streets(rays, n, mini, options["axes"])
+        distance = np.minimum(distance, limit)
+        # a ray going through another street does not measure this one, unless
+        # all the rays of its street do
+        clear = crossing >= np.minimum(distance, length)
+        some = pd.Series(clear).groupby(g).transform("any").to_numpy()
 
-        # the nearest measure extends to the junctions
-        known = np.flatnonzero(kept[use])
+        # the nearest measure replaces the others
+        known = np.flatnonzero(clear | ~some)
         after = np.searchsorted(known, np.arange(len(use)))
         right = known[np.minimum(after, len(known) - 1)]
         left = known[np.maximum(after - 1, 0)]
@@ -192,25 +202,17 @@ def _block(
         first = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
         last = np.r_[first[1:], len(g)] - 1
         for number, tip in enumerate((first, last)):
-            sign = side * (1 - 2 * number)
-            measured = nearest[tip]
-            out = sign * n[tip]
             ends.append(
                 pd.DataFrame(
                     {
-                        "arc": table["arc"].to_numpy()[g[tip]],
                         "end": table["arc"].to_numpy()[g[tip]] * 2 + number,
-                        "node": table["target" if number else "source"].to_numpy()[
-                            g[tip]
-                        ],
-                        # direction of the street from the junction
-                        "angle": np.arctan2(-out[:, 0], out[:, 1]),
-                        "left": sign == 1,
+                        # side seen from this end towards the street
+                        "left": side * (1 - 2 * number) == 1,
                         "x": o[tip, 0],
                         "y": o[tip, 1],
-                        "fx": facade[measured, 0],
-                        "fy": facade[measured, 1],
-                        "wall": wall[measured],
+                        "fx": facade[tip, 0],
+                        "fy": facade[tip, 1],
+                        "wall": wall[tip],
                     }
                 )
             )
@@ -221,37 +223,43 @@ def facade_polygons(
     lines: np.ndarray,
     table: pd.DataFrame,
     obstacles: gpd.GeoSeries,
-    union,
-    places: pd.DataFrame | None = None,
+    places: pd.DataFrame | None,
+    parallel: np.ndarray,
+    parallel_mini: np.ndarray,
     step: float = 1.0,
     length: float = 30.0,
     gap: float = 10.0,
-    corner: float = 30.0,
-) -> np.ndarray:
+) -> tuple[np.ndarray, pd.DataFrame, np.ndarray]:
     """Polygons of the streets up to the line of their facades, see
     Streets.right_of_way.
 
     Parameters
     ----------
     lines : numpy.ndarray
-        2D geometry of the streets.
+        2D geometry of the streets, without their parts in the junctions.
     table : pandas.DataFrame
-        One row per line: ``arc`` (row number), ``source`` and ``target`` nodes,
-        ``low`` and ``high`` (setbacks from the junctions) and the minimum width
-        of each side, ``1`` and ``-1`` (NaN for a side without polygon).
+        One row per line: ``arc`` (number of the street), ``begin`` (length cut at
+        its start), ``full`` (length before the cuts) and the minimum width of
+        each side, ``1`` and ``-1`` (NaN for a side without polygon).
     obstacles : geopandas.GeoSeries
         What bounds the streets.
-    union : callable
-        Union of geometries by group (rightofway._union).
-    places : pandas.DataFrame, optional
+    places : pandas.DataFrame or None
         Parts of the streets with their square flag (rightofway._intervals).
+    parallel, parallel_mini : numpy.ndarray
+        Axes and half widths of the streets which may stop a facade measure.
 
     Returns
     -------
-    numpy.ndarray
-        One geometry per line, None without area.
+    tuple[numpy.ndarray, pandas.DataFrame, numpy.ndarray]
+        One geometry per line, None without area; the ends of the sides of the
+        streets; the obstacles that are not over a street.
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
+    options["axes"] = {
+        "tree": shapely.STRtree(parallel),
+        "lines": parallel,
+        "mini": parallel_mini,
+    }
     # what crosses the axis of a street is over it and does not bound it
     shapes = obstacles.to_numpy()
     solid = shapes[np.isin(shapely.get_type_id(shapes), (3, 6))]
@@ -273,6 +281,14 @@ def facade_polygons(
 
     def cut(start):
         part = slice(start, start + BLOCK)
+        # only obstacles make holes, and the inside of loops
+        rows = np.flatnonzero(~shapely.is_missing(res[part]))
+        rows = start + rows[~shapely.is_closed(lines[part][rows])]
+        pieces, index = shapely.get_parts(res[rows], return_index=True)
+        if len(pieces):
+            pieces = shapely.polygons(shapely.get_exterior_ring(pieces))
+            filled = shapely.multipolygons(pieces, indices=index)
+            res[rows] = shapely.make_valid(filled)
         i, j = tree.query(res[part], predicate="intersects")
         inside = union(solid[j], i, len(res[part]))
         i = np.flatnonzero(~shapely.is_missing(inside))
@@ -283,26 +299,8 @@ def facade_polygons(
     with ThreadPoolExecutor(THREADS) as pool:
         ends = list(pool.map(facades, starts))
 
-    owner, triangles = _corners(pd.concat(ends, ignore_index=True), corner)
-    owner = np.searchsorted(table["arc"].to_numpy(), owner)
-    added = np.unique(owner)
-    added = added[~shapely.is_missing(res[added])]
-    pieces = np.r_[res[added], triangles]
-    group = np.r_[added, owner]
-    joined = union(pieces, group, len(lines))
-    res[added] = joined[added]
-    logger.info("facade line: %d corners", len(triangles))
+    ends = pd.concat(ends, ignore_index=True)
 
     with ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(cut, starts))
-    return res
-
-
-def attached_parts(polygons: np.ndarray, lines: np.ndarray) -> np.ndarray:
-    """Polygons without the parts that an obstacle cuts from their street"""
-    parts, index = shapely.get_parts(polygons, return_index=True)
-    kept = shapely.dwithin(parts, lines[index], 0.5)
-    res = np.full(len(polygons), None, dtype=object)
-    keys, local = np.unique(index[kept], return_inverse=True)
-    res[keys] = shapely.multipolygons(parts[kept], indices=local)
-    return res
+    return res, ends, solid

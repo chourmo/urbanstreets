@@ -68,6 +68,8 @@ Using the network
       acces_pieton, dir_vl, dir_velo, dir_transit, dir_pieton, vitesse_vl,
       urbain
 
+.. autoclass:: JunctionOptions
+
 Sub-arcs with simple values
 ---------------------------
 
