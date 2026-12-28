@@ -48,9 +48,7 @@ Measures of the facades:
   length and share with a facade, distance, height, height over distance,
   number of segments and continuity.
 
-Needs geometryhelpers 0.4.16.
-
-Requires geometryhelpers 0.4.17, which provides the generic polygon operations.
+Needs geometryhelpers 0.4.17, which provides the generic polygon operations.
 
 ## 0.10.0 (2026-12-27)
 
