@@ -26,6 +26,10 @@ Reading the obstacles and measuring:
   smoothed along each street, with their changes in `lineaire`; rays near
   junctions are ignored (`recul_debut`, `recul_fin`); quality of each side
   (share of open and covered rays, most frequent obstacle and its precision).
+- the axis inside a building, over a street running under it, measures no facade,
+  instead of the next one behind the building.
+- streets are measured by blocks, with the obstacles around them only: a whole
+  region fits in the memory of a laptop.
 
 Right-of-way (`Streets.right_of_way`):
 
@@ -37,7 +41,8 @@ Right-of-way (`Streets.right_of_way`):
   do not overlap nor enter the buildings. Streets only following each other are
   measured as one, then cut back into their arcs.
 - faster: a single buffer for the streets of a constant width.
-- fix: the inside of loops was filled, slits, holes and tiny parts were left.
+- fix: the inside of loops was filled, slits, holes and tiny parts were left;
+  parts of squares under 100 m² are dropped.
 - fix: streets shorter than their junction setbacks had no facade measure.
 
 Measures of the facades:

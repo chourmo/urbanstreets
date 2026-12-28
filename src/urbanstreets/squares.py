@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import components, union
+from urbanstreets.geometry import CRUMB, components, union
 from urbanstreets.utils import PLACE_NAME
 
 # distance between the rays looking for the buildings around a square, in metres
@@ -173,7 +173,7 @@ def absorb(
     parts, index = shapely.get_parts(streets, return_index=True)
     size = shapely.area(parts)
     largest = pd.Series(size).groupby(index).transform("max").to_numpy()
-    kept = (size >= 100) | (size == largest)
+    kept = (size >= CRUMB) | (size == largest)
     keys, local = np.unique(index[kept], return_inverse=True)
     streets[keys] = shapely.multipolygons(parts[kept], indices=local)
     return squares, streets, junctions

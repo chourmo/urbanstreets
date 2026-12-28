@@ -1,0 +1,113 @@
+# Facades and right-of-way
+
+The road layer of BD TOPO gives the axis of the streets and the width of their
+carriageway, not the space between the buildings. urbanstreets measures it from
+the axis: rays go to the first building, railway or water surface on each side.
+The code blocks of this page run one after the other, in a folder with the
+geopackage and the file `streets.parquet` of
+[From the geopackage to the network](network.md).
+
+Only the urban streets open to cars, at ground level, are measured, with the
+short pedestrian or tramway sections that join them.
+
+## Read the obstacles
+
+The obstacles and the squares come from the geopackage, in a box around the
+streets:
+
+```python
+import urbanstreets as us
+
+streets = us.Streets.from_parquet("streets.parquet")
+xmin, ymin, xmax, ymax = streets.data.total_bounds
+around = (xmin - 50, ymin - 50, xmax + 50, ymax + 50)
+
+schema = us.BDTopoRouteSchema()
+parser = us.BDTopoParser("BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg", schema)
+obstacles = parser.obstacles(bbox=around)
+places = parser.public_spaces(bbox=around)
+print(obstacles["type_obstacle"].value_counts())
+```
+
+Light constructions and buildings under 20 m² are left out
+(`min_building_area`): kiosks and shelters stand in the public space.
+
+## Distance to the facades
+
+`add_facades` casts a ray every 5 m on each side, up to 30 m, and adds its
+results to the columns of `streets.data`:
+
+```python
+streets.add_facades(obstacles, places=places)
+measured = streets.data[streets.data["part_ouverte_gauche"].notna()]
+print(measured[["nom_voie", "facade_gauche", "facade_droite", "place"]])
+```
+
+- `facade_gauche`, `facade_droite`: distance from the axis to the facade, for
+  the longest part of the street; NA if this part is open. The values that change
+  along the street are in `lineaire`, see [Reading the file](reading.md);
+- `part_ouverte_gauche`, `part_ouverte_droite`: share of the rays without an
+  obstacle. Read it with the distance: a street with 0.9 on a side has almost no
+  facade there;
+- `obstacle_gauche`, `precision_gauche` (and `droite`): most frequent obstacle
+  and its precision in metres, as given by BD TOPO;
+- `part_couverte`: share of the rays that start under a building. They measure
+  nothing;
+- `recul_debut`, `recul_fin`: lengths ignored at the junctions, where rays go
+  into the crossing street;
+- `place`: `"nom"` or `"polygone"` on a square, where the distance is the one of
+  the square.
+
+Parkings, private accesses and inner ways are left out, see
+`Streets.service_roads`; `service_roads=True` measures them.
+
+The streets are measured by blocks, so the memory depends little on the size of
+the network.
+
+## Right-of-way
+
+`right_of_way` draws the polygons, with the obstacles given to `add_facades`:
+
+```python
+emprise = streets.right_of_way(places=places, obstacles=obstacles)
+print(emprise.assign(area=emprise.area).groupby("emprise")["area"].agg(["size", "sum"]))
+emprise.to_parquet("right_of_way.parquet")
+```
+
+The column `emprise` gives the kind of each polygon:
+
+- `"mini"`: the carriageway with the known bike and bus lanes, without
+  sidewalks;
+- `"maxi"`: a street up to its facades, between two junctions;
+- `"carrefour"`: a junction, or several close ones, cut at the facades of the
+  crossing streets, see `JunctionOptions`;
+- `"place"`: a square or a roundabout, up to the buildings around it.
+
+The last three do not overlap: their areas can be summed. The minimum is drawn
+under them, sum it apart.
+
+## Facade lines and measures
+
+`facade_lines` draws the facades seen from each street, outside the junctions
+and squares, and `facade_metrics` sums them up by street and side:
+
+```python
+lines = streets.facade_lines(obstacles, emprise)
+metrics = streets.facade_metrics(lines, emprise)
+print(metrics[["arc", "cote", "part_facade", "distance", "hauteur", "continuite"]])
+```
+
+`part_facade` is the share of the street with a facade, `continuite` the share
+of its longest continuous facade, and `rapport_hauteur` the height of the
+buildings over their distance to the axis, a measure of how enclosed the street
+is.
+
+## Limits
+
+- The maximum is the space between the buildings, not the public domain: along
+  detached houses it includes private gardens and car parks.
+- An open side has no facade to stop at: the maximum is the carriageway there,
+  sidewalks are missing.
+- A street under a building keeps its carriageway, drawn over the building.
+- A street is a square when its name starts as one ("Place…"), even if it
+  serves a whole housing estate.

@@ -87,7 +87,8 @@ def _hits(
         hits = gh.ray_distances(
             gpd.GeoSeries(rays, crs=buildings.crs), buildings.geometry
         )
-        distance = hits["distance"].to_numpy("float64")
+        # an axis inside a building has no facade of its own
+        distance = hits["distance"].mask(hits["covered"]).to_numpy("float64")
         found = buildings.index.get_indexer(hits["obstacle"])
         # behind another street, the building bounds that one
         limit, crossing = other_streets(rays, normal, half[owner[part]], others)
