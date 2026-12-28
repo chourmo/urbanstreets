@@ -1041,7 +1041,17 @@ class _Network:
         and offset (median distance of the points). Columns c (candidate), j
         (rank of the road in its path), k (position in the flat road arcs), arc,
         side, offset"""
-        columns = ["c", "j", "k", "arc", "side", "offset"]
+        # typed: the callers use the columns as indices, even without any row
+        empty = pd.DataFrame(
+            {
+                "c": np.empty(0, dtype=int),
+                "j": np.empty(0, dtype=int),
+                "k": np.empty(0, dtype=int),
+                "arc": np.empty(0, dtype=int),
+                "side": np.empty(0, dtype=object),
+                "offset": np.empty(0, dtype=float),
+            }
+        )
         sides = list(self.lane_cols)  # gauche, droit
         parts, owner = shapely.get_parts(
             shapely.segmentize(bike_geom, 2), return_index=True
@@ -1066,7 +1076,7 @@ class _Network:
         near = d <= opt.max_distance
         p, k, g = p[near], k[near], g[near]
         if not len(p):
-            return pd.DataFrame(columns=columns)
+            return empty
         L = shapely.length(g)
         pos = shapely.line_locate_point(g, points[p])
         p0 = shapely.line_interpolate_point(g, np.clip(pos - 1, 0, L))
@@ -1077,7 +1087,7 @@ class _Network:
         ok = np.minimum(diff, 180 - diff) <= opt.angle
         p, k, g, pos, tx, ty = p[ok], k[ok], g[ok], pos[ok], tx[ok], ty[ok]
         if not len(p):
-            return pd.DataFrame(columns=columns)
+            return empty
         # 2 m bins of each road with a point of the way
         bins = (pos // 2).astype(int)
         covered = (
