@@ -45,8 +45,8 @@ QUALITY = (
     "obstacle_gauche",
     "obstacle_droite",
 )
-# widest space for bikes and buses beside the carriageway making the junctions
-# wider, in metres
+# widest space for bikes and buses beside the carriageway, in metres: a lane
+# farther away is another space, and does not widen the streets nor the junctions
 BESIDE = 5.0
 
 
@@ -113,10 +113,11 @@ def side_widths(
     """Minimum and maximum width of each side of the measured streets.
 
     The minimum is made of what is known: half the carriageway (lane_width by
-    lane without a width), bike and bus lanes. A dual carriageway only covers
-    the side of its traffic. The maximum is the distance to the facades; where
-    nothing was touched, and in squares, it is the minimum. A facade closer than
-    the minimum wins.
+    lane without a width), and the bike and bus lanes which do not go farther
+    than BESIDE beyond it: a lane farther away is left out. A dual carriageway
+    only covers the side of its traffic. The maximum is the distance to the
+    facades; where nothing was touched, and in squares, it is the minimum. A
+    facade closer than the minimum wins.
 
     Parameters
     ----------
@@ -172,14 +173,16 @@ def side_widths(
         size = bike["type"].map(bike_widths).astype("float64").to_numpy()
         shift = bike["decalage"].astype("float64").to_numpy()
         outside = bike["type"].isin(BIKE_OUTSIDE).to_numpy()
-        from_axis = np.where(
+        cycle_edge = np.where(
             np.isnan(shift),
             np.where(outside, mini + size, np.nan),
             shift + size / 2,
         )
         bus = _struct(data, f"voie_bus_{lane}", ["decalage"])["decalage"]
-        from_axis = np.fmax(from_axis, bus.astype("float64").to_numpy() + bus_width / 2)
-        mini = np.fmax(mini, from_axis)
+        bus_edge = bus.astype("float64").to_numpy() + bus_width / 2
+        limit = mini + BESIDE
+        for edge in (cycle_edge, bus_edge):
+            mini = np.fmax(mini, np.where(edge <= limit, edge, np.nan))
 
         covered = measured & ~(is_dual & (traffic != side))
         part = _intervals(data, f"facade_{suffix}")

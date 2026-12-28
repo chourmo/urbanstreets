@@ -69,6 +69,36 @@ def test_side_widths_of_a_dual_carriageway():
     assert first["mini"].max() == 5.5
 
 
+@pytest.mark.parametrize(
+    "bike, bus, mini",
+    [
+        # 1.5 m of carriageway on the side: lanes up to 6.5 m from the axis
+        (5.0, None, 6.0),
+        (6.0, None, 1.5),
+        (None, 4.0, 5.75),
+        (None, 9.0, 1.5),
+        # a far bus lane does not remove the near bike lane
+        (4.0, 20.0, 5.0),
+    ],
+)
+def test_side_widths_leave_out_far_lanes(bike, bus, mini):
+    data = make_data()
+    fields = pa.struct([("type", pa.string()), ("decalage", pa.float64())])
+    for column, kind, offset in (
+        ("amenagement_cyclable_droit", "Piste", bike),
+        ("voie_bus_droit", "Bus", bus),
+    ):
+        lanes = [{"type": kind, "decalage": offset}] + [None] * (len(data) - 1)
+        if offset is not None:
+            data[column] = pd.arrays.ArrowExtensionArray(pa.array(lanes, type=fields))
+    streets = measured_streets(data)
+
+    parts = side_widths(streets)
+
+    right = parts[(parts["arc"] == 0) & (parts["side"] == -1)]
+    assert right["mini"].max() == mini
+
+
 def test_a_loop_is_not_filled():
     data = make_data()
     ring = LineString(Point(0, 500).buffer(50).exterior.coords)

@@ -10,12 +10,6 @@ from a BD TOPO geopackage are marked **output**.
   are now missing (NaN): the slopes count these segments as flat, instead of
   reading a cliff, and the merges no longer make altitudes from them.
 
-Fix:
-
-- the filter stopped with an `IndexError` when the dedicated ways compared with
-  the roads ran along none of them, as in some small areas (bike paths or bus
-  ways).
-
 Right-of-way between the facades, with junctions and squares, and measures of
 the facades. These are computed on demand, the filtered network is unchanged.
 
@@ -43,8 +37,8 @@ Reading the obstacles and measuring:
 
 Right-of-way (`Streets.right_of_way`):
 
-- polygons of the minimum (carriageway, bike and bus lanes) and maximum
-  (facades) right-of-way.
+- polygons of the minimum (carriageway, and the bike and bus lanes up to 5 m
+  beyond it) and maximum (facades) right-of-way.
 - with the obstacles, the maximum follows the facades and is cut in streets
   (`"maxi"`), junctions (`"carrefour"`, see `JunctionOptions`) and squares
   (`"place"`: roundabouts, streets named as a square and squares drawn), which
@@ -63,7 +57,15 @@ Measures of the facades:
   length and share with a facade, distance, height, height over distance,
   number of segments and continuity.
 
-Needs geometryhelpers 0.4.17, which provides the generic polygon operations.
+Needs geometryhelpers 0.4.19: generic polygon operations, faster rays, and\nfixes of the line matching of `Streets.match`.
+
+## 0.10.1 (2026-12-28)
+
+Fix release of 0.10.0.
+
+- the filter stopped with an `IndexError` when the dedicated ways compared with
+  the roads ran along none of them, as in some small areas (bike paths or bus
+  ways).
 
 ## 0.10.0 (2026-12-27)
 

@@ -1628,7 +1628,8 @@ class Streets:
         """Polygons of the minimum and maximum right-of-way of the streets
         measured by add_facades.
 
-        The minimum is the carriageway with the known bike and bus lanes, without
+        The minimum is the carriageway with the known bike and bus lanes beside
+        it (up to 5 m beyond it, see rightofway.side_widths), without
         sidewalks. The maximum goes to the facades; on open sides and in squares
         it is the minimum.
 
