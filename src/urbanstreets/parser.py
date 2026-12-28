@@ -4,6 +4,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import listandstruct as las
+import numpy as np
 import pandas as pd
 import pandasgraph as pg
 import pyogrio
@@ -27,6 +28,10 @@ OBSTACLE_LAYERS = {
     "limite_terre_mer": None,
 }
 BUILDING_COLUMNS = ["origine_du_batiment", "precision_planimetrique", "hauteur"]
+
+
+# BD TOPO writes -1000 where an altitude is unknown
+NO_ALTITUDE = -999.0
 
 
 class BDTopoParser(BDTopoData):
@@ -90,6 +95,7 @@ class BDTopoParser(BDTopoData):
 
         # Load routes from bdtopo
         self.data = self._roads_from_gpkg(rural, metadata)
+        self.unknown_altitudes()
 
         # Convert values
         self.fill_communes()
@@ -420,6 +426,21 @@ class BDTopoParser(BDTopoData):
         is_empty = df == ""
         is_space = df.str.isspace()
         return is_empty | is_space
+
+    def unknown_altitudes(self) -> None:
+        """Altitudes of -1000 are unknown ones ("Pas de Z"): made missing, so
+        that the slopes and the merges do not read them as heights."""
+        geoms = np.array(self.data.geometry.array, dtype=object)
+        coords = shapely.get_coordinates(geoms, include_z=True)
+        unknown = coords[:, 2] <= NO_ALTITUDE
+        if unknown.any():
+            coords[unknown, 2] = np.nan
+            self.data[self.data.geometry.name] = gpd.GeoSeries(
+                shapely.set_coordinates(geoms, coords),
+                index=self.data.index,
+                crs=self.data.crs,
+            )
+        self.logger.info("unknown_altitudes: %d vertices", int(unknown.sum()))
 
     def fill_communes(self) -> None:
         """Set the commune of the arcs without one on either side to the commune
