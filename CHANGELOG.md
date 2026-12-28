@@ -6,6 +6,10 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- **output** altitudes of -1000, the unknown ones of the BD TOPO ("Pas de Z"),
+  are now missing (NaN): the slopes count these segments as flat, instead of
+  reading a cliff, and the merges no longer make altitudes from them.
+
 Fix:
 
 - the filter stopped with an `IndexError` when the dedicated ways compared with
