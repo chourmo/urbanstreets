@@ -1489,6 +1489,8 @@ class Streets:
         self,
         places: gpd.GeoDataFrame | None = None,
         overlap: bool = True,
+        obstacles: gpd.GeoDataFrame | None = None,
+        gap: float = 10.0,
         **widths,
     ) -> gpd.GeoDataFrame:
         """Polygons of the minimum and maximum right-of-way of the streets
@@ -1498,6 +1500,15 @@ class Streets:
         sidewalks. The maximum goes to the facades; on open sides and in squares
         it is the minimum.
 
+        Without obstacles, the maximum is made of rectangles, from the distances
+        of add_facades. With them, it follows the facades: they are found every
+        metre and joined in their order along the street, a recess shorter than
+        gap is closed by a straight line, a facade shorter than gap alone between
+        two open parts is ignored, and the facades of following streets are
+        joined around the junctions. These polygons do not enter the obstacles,
+        except the ones over a street. Away from dense areas, the line of the
+        facades includes private gardens and car parks.
+
         Parameters
         ----------
         places : geopandas.GeoDataFrame, optional
@@ -1506,6 +1517,11 @@ class Streets:
             False to share the areas of the junctions between the streets, the
             largest first, so that the areas can be summed by emprise; squares then
             only keep what the maximum of the streets does not cover.
+        obstacles : geopandas.GeoDataFrame, optional
+            The obstacles given to add_facades, to follow the facades.
+        gap : float, default 10
+            Length under which a recess is closed and a lone facade ignored, in
+            metres. Only used with obstacles.
         **widths
             lane_width, bike_widths and bus_width, see rightofway.side_widths.
 
@@ -1516,7 +1532,7 @@ class Streets:
             ``"maxi"`` or ``"place"``), ``cleabs``, ``nom_voie`` and the
             geometry.
         """
-        return right_of_way(self, places, overlap, **widths)
+        return right_of_way(self, places, overlap, obstacles, gap, **widths)
 
     def _junction_setbacks(self, size: pd.Series, margin: float) -> pd.DataFrame:
         """Length without facade measure at each end of the streets, see
