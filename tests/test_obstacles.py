@@ -52,7 +52,9 @@ def test_obstacles_keep_what_bounds_a_street(tmp_path):
     layer(path, "limite_terre_mer", {"type_de_limite": ["Limite"]}, [line])
 
     parser = BDTopoParser(str(path), SCHEMA)
-    result = parser.obstacles()
+    # the house is a small building, left out by default
+    assert "batiment" not in parser.obstacles().type_obstacle.tolist()
+    result = parser.obstacles(min_building_area=0)
     assert result.type_obstacle.tolist() == [
         "batiment",
         "troncon_de_voie_ferree",
@@ -204,3 +206,38 @@ def test_a_street_shorter_than_its_setbacks_is_measured_in_its_middle():
 
     row = streets.data.iloc[1]
     assert row["facade_gauche"] == 5 and row["part_ouverte_gauche"] == 0
+
+
+def test_service_roads_hang_on_the_network_by_less_than_two_nodes():
+    data = make_data()
+    data[SCHEMA.urbain] = True
+    data["acces_vl"] = data["acces_vl"].fillna(False) | True
+    named = [True] * len(data)
+    named[-1] = False
+    data["nom_voie"] = ["rue" if x else None for x in named]
+    data["importance"] = "5"
+    streets = Streets(data)
+    # the last street, alone among the candidates, on one or two other streets
+    source, target = data[streets.source].iloc[-1], data[streets.target].iloc[-1]
+    others = data.iloc[:-1]
+    used = np.r_[others[streets.source].to_numpy(), others[streets.target].to_numpy()]
+    expected = np.isin([source, target], used).sum() < 2
+
+    assert streets.service_roads().tolist() == [False] * (len(data) - 1) + [expected]
+
+
+def test_a_short_road_closed_to_cars_between_two_streets_is_measured():
+    data = make_data()
+    data[SCHEMA.urbain] = True
+    data["nature"] = "Route à 1 chaussée"
+    streets = Streets(data)
+    source = data[streets.source]
+    target = data[streets.target]
+    closed = data.index == data.index[1]
+    nodes = np.r_[source[~closed].to_numpy(), target[~closed].to_numpy()]
+    joined = bool(source[closed].isin(nodes).all() and target[closed].isin(nodes).all())
+
+    links = streets._links(pd.Series(~closed, index=data.index), longest=1000)
+
+    assert links[closed].tolist() == [joined]
+    assert not links[~closed].any()

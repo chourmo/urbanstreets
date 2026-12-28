@@ -10,7 +10,24 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import shapely
 
-from urbanstreets.facadeline import SIMPLIFY, attached_parts, facade_polygons
+from urbanstreets.chains import merge_chains, split_chains
+from urbanstreets.facadeline import SIMPLIFY, facade_polygons
+from urbanstreets.geometry import (
+    attached_parts,
+    closed,
+    polygonal,
+    share,
+    trim_short_streets,
+    union,
+    without_holes,
+)
+from urbanstreets.junctions import (
+    JunctionOptions,
+    junction_polygons,
+    merge_overlaps,
+    plan,
+)
+from urbanstreets.squares import absorb, square_polygons
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +43,9 @@ QUALITY = (
     "obstacle_gauche",
     "obstacle_droite",
 )
-# half width of the slits closed in a polygon, in metres
-SLIT = 0.05
-# smallest part or hole of a polygon, in m²
-MIN_AREA = 1.0
+# widest space for bikes and buses beside the carriageway making the junctions
+# wider, in metres
+BESIDE = 5.0
 
 
 def _struct(data: pd.DataFrame, column: str, fields: list[str]) -> pd.DataFrame:
@@ -204,17 +220,6 @@ def side_widths(
     return pd.concat(result, ignore_index=True)
 
 
-def _union(geometries: np.ndarray, group: np.ndarray, size: int) -> np.ndarray:
-    """Union of the geometries of each group, None for a group without any"""
-    res = np.full(size, None, dtype=object)
-    if len(geometries):
-        order = np.argsort(group, kind="stable")
-        keys, local = np.unique(group[order], return_inverse=True)
-        collections = shapely.geometrycollections(geometries[order], indices=local)
-        res[keys] = shapely.buffer(collections, 0)
-    return res
-
-
 def _without_overlaps(polygons: np.ndarray) -> np.ndarray:
     """Give the area shared by polygons to the largest one"""
     rank = np.empty(len(polygons), dtype=int)
@@ -222,51 +227,10 @@ def _without_overlaps(polygons: np.ndarray) -> np.ndarray:
     tree = shapely.STRtree(polygons)
     i, j = tree.query(polygons, predicate="intersects")
     keep = rank[j] < rank[i]
-    others = _union(polygons[j[keep]], i[keep], len(polygons))
+    others = union(polygons[j[keep]], i[keep], len(polygons))
     cut = ~shapely.is_missing(others)
     res = polygons.copy()
     res[cut] = shapely.difference(polygons[cut], others[cut])
-    return res
-
-
-def _closed(geometries: np.ndarray) -> np.ndarray:
-    """Close the slits left between the pieces of a union"""
-    for distance in (SLIT, -SLIT):
-        geometries = shapely.buffer(
-            geometries, distance, join_style="mitre", mitre_limit=2
-        )
-    return geometries
-
-
-def _without_holes(geometries: np.ndarray) -> np.ndarray:
-    """Polygons or multipolygons filled, None without any area"""
-    parts, index = shapely.get_parts(geometries, return_index=True)
-    kept = (shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)
-    parts = shapely.polygons(shapely.get_exterior_ring(parts[kept]))
-    res = np.full(len(geometries), None, dtype=object)
-    keys, local = np.unique(index[kept], return_inverse=True)
-    res[keys] = shapely.multipolygons(parts, indices=local)
-    return res
-
-
-def _polygonal(geometries: np.ndarray) -> np.ndarray:
-    """Valid polygons or multipolygons of the geometries, without the parts and
-    holes smaller than MIN_AREA, None without any area"""
-    parts, index = shapely.get_parts(shapely.make_valid(geometries), return_index=True)
-    parts, sub = shapely.get_parts(parts, return_index=True)
-    index = index[sub]
-    kept = (shapely.get_type_id(parts) == 3) & (shapely.area(parts) >= MIN_AREA)
-    parts, index = parts[kept], index[kept]
-
-    # drop the small holes, the first ring of a polygon is its outline
-    rings, part = shapely.get_rings(parts, return_index=True)
-    if len(rings):
-        outline = np.r_[True, part[1:] != part[:-1]]
-        big = outline | (shapely.area(shapely.polygons(rings)) >= MIN_AREA)
-        parts = shapely.polygons(rings[big], indices=part[big])
-    res = np.full(len(geometries), None, dtype=object)
-    keys, local = np.unique(index, return_inverse=True)
-    res[keys] = shapely.multipolygons(parts, indices=local)
     return res
 
 
@@ -313,40 +277,164 @@ def _side_polygons(
     others, local = np.unique(arc[rows][kept], return_inverse=True)
 
     arcs = np.r_[arc[pair], others]
-    polygons = np.r_[both, _union(pieces[kept], local, len(others))]
+    polygons = np.r_[both, union(pieces[kept], local, len(others))]
     order = np.argsort(arcs)
     return arcs[order], polygons[order]
 
 
-def _facade_line(
-    streets,
-    lines: np.ndarray,
-    parts: pd.DataFrame,
-    obstacles: gpd.GeoDataFrame,
-    gap: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Arcs (row numbers) and their polygon up to the line of the facades"""
+def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFrame]:
+    """Lines and table of the measured streets, one row by arc (row number in
+    streets.data), see merge_chains"""
     data = streets.data
-    if obstacles.crs != data.crs:
-        raise ValueError("obstacles and streets must have the same CRS")
     table = parts.groupby(["arc", "side"])["mini"].max().unstack("side")
     table = table.reindex(columns=[1, -1]).reset_index()
     arcs = table["arc"].to_numpy()
-    for name, column in (("low", "recul_debut"), ("high", "recul_fin")):
-        table[name] = data[column].iloc[arcs].astype("float64").to_numpy()
     for name in ("source", "target"):
         column = getattr(streets, name)
         table[name] = data[column].iloc[arcs].to_numpy(dtype="int64")
-    places = None
+
+    # half width in the junctions, a bike lane far from the road does not widen
+    # the cuts
+    def numbers(column, default):
+        if column not in data:
+            return np.full(len(arcs), default)
+        return data[column].iloc[arcs].astype("float64").fillna(default).to_numpy()
+
+    lanes = np.maximum(numbers("nombre_de_voies", 1.0), 1)
+    road = numbers("largeur_de_chaussee", np.nan)
+    road = np.where(road > 0, road, 3 * lanes) / 2
+    dual = _struct(data, "double_chaussee", ["decalage"])["decalage"]
+    road += dual.astype("float64").fillna(0).to_numpy()[arcs]
+    table["half"] = np.minimum(table[[1, -1]].max(axis=1).to_numpy(), road + BESIDE)
+
+    walls = data[["facade_gauche", "facade_droite"]].iloc[arcs].astype("float64")
+    table["left"], table["right"] = walls.to_numpy().T
+    # the closest facades, the other side may be open
+    table["wall"] = walls.min(axis=1).to_numpy()
+    # only a street built on both sides has facades to reach across an opening
+    table["built"] = walls.min(axis=1, skipna=False).to_numpy()
+    table["link"] = ~streets.is_full_acces("vl").to_numpy()[arcs]
+    return shapely.force_2d(data.geometry.to_numpy())[arcs], table
+
+
+def _facade_right_of_way(
+    streets,
+    parts: pd.DataFrame,
+    obstacles: gpd.GeoDataFrame,
+    places: gpd.GeoDataFrame | None,
+    gap: float,
+    options: JunctionOptions,
+) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
+    """Streets up to their facades, junctions and squares, without overlaps.
+
+    Returns the streets (``row`` in streets.data, ``troncons`` and ``geometry``),
+    the junctions (``troncons`` and ``geometry``), the squares and the obstacles
+    that are not over a street."""
+    data = streets.data
+    if obstacles.crs != data.crs:
+        raise ValueError("obstacles and streets must have the same CRS")
+    drawn = np.array([], dtype=object)
+    if places is not None:
+        drawn = shapely.force_2d(places.geometry.to_numpy())
+    original, table = _street_table(streets, parts)
+    arcs = table["arc"].to_numpy()
+    own = table.set_index("arc")[["left", "right", "half"]]
+    ring = np.zeros(len(arcs), dtype=bool)
+    if "nature_detaillee" in data:
+        kind = data["nature_detaillee"].iloc[arcs]
+        ring = kind.eq("Rond-point").fillna(False).to_numpy(bool)
+
+    # the squares are looked for on the streets as they are
+    names = data.get("nom_voie", pd.Series(index=data.index, dtype="string"))
+    names = names.iloc[arcs].reset_index(drop=True)
+    codes = pd.factorize(np.r_[table["source"], table["target"]])[0]
+    a, b, round_ = codes[: len(arcs)], codes[len(arcs) :], ring
+
+    # streets only following each other are one, cut into junctions
+    flags = None
     if "place" in data:
-        places = _intervals(data, "place").sort_values(["arc", "start"])
-    shapes = facade_polygons(
-        lines[arcs], table, obstacles.geometry, _union, places, gap=gap
+        flags = _intervals(data, "place").sort_values(["arc", "start"])
+        rows = pd.Series(np.arange(len(arcs)), index=arcs)
+        flags = flags.assign(arc=flags["arc"].map(rows)).dropna(subset=["arc"])
+        flags = flags.astype({"arc": int})
+    lines, table, flags, ring, members = merge_chains(original, table, flags, ring)
+    table, pairs = plan(lines, table, ring, options)
+
+    # the streets between the junctions, up to their facades
+    size = shapely.length(lines)
+    out = np.flatnonzero(~table["inner"].to_numpy())
+    cut = table.iloc[out]
+    begin = cut["cut_0"].to_numpy()
+    short = gh.line_substrings(
+        gpd.GeoSeries(lines[out]),
+        begin,
+        size[out] - cut["cut_1"].to_numpy(),
+        normalized=False,
+    ).to_numpy()
+    cut = cut.assign(arc=out, begin=begin, full=size[out])
+    if flags is not None:
+        flags = flags[flags["arc"].isin(out)]
+    shapes, ends, solid = facade_polygons(
+        short,
+        cut.reset_index(drop=True),
+        obstacles.geometry,
+        flags,
+        lines,
+        table["half"].to_numpy(),
+        gap=gap,
     )
-    shapes = _polygonal(shapely.simplify(_closed(shapes), SIMPLIFY))
-    shapes = attached_parts(shapes, lines[arcs])
-    kept = ~shapely.is_missing(shapes)
-    return arcs[kept], shapes[kept]
+    shapes = polygonal(shapely.simplify(closed(shapes), SIMPLIFY))
+    facades = table[["left", "right"]].to_numpy(float)[out]
+    half = table["half"].to_numpy()[out]
+    shapes = trim_short_streets(shapes, short, facades, half)
+    shapes = attached_parts(shapes, short)
+
+    # junctions, then squares that absorb what they cover
+    groups, junctions = junction_polygons(
+        lines, table, pairs, ends, solid, shapes, options
+    )
+    squares = square_polygons(original, a, b, round_, names, drawn, solid)
+    squares, shapes, junctions = absorb(squares, shapes, short, junctions)
+    count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
+    count = count.value_counts().reindex(groups).to_numpy()
+    local, junctions = merge_overlaps(polygonal(shapely.simplify(junctions, SIMPLIFY)))
+    junctions = pd.DataFrame(
+        {
+            "troncons": pd.Series(count).groupby(local).sum().to_numpy(),
+            "geometry": polygonal(junctions),
+        }
+    )
+    shapes = polygonal(shapely.simplify(shapes, SIMPLIFY))
+    squares = polygonal(shapely.simplify(squares, SIMPLIFY))
+
+    # the merged streets are given back to their own arcs, then nothing overlaps
+    merged = np.isin(out, members["row"].to_numpy())
+    pieces = split_chains(shapes[merged], out[merged], lines, members)
+    arc = pieces["arc"].to_numpy(int)
+    back = own.loc[arc]
+    pieces = trim_short_streets(
+        pieces["geometry"].to_numpy(),
+        shapely.force_2d(data.geometry.to_numpy()[arc]),
+        back[["left", "right"]].to_numpy(float),
+        back["half"].to_numpy(),
+    )
+    count = table["count"].to_numpy()
+    chain = members.set_index("arc")["row"].reindex(arc).to_numpy(int)
+    together = np.r_[count[out][~merged], count[chain]]
+    arc = np.r_[table["arc"].to_numpy()[out][~merged], arc]
+    shapes = np.r_[shapes[~merged], polygonal(pieces)]
+    axes = shapely.force_2d(data.geometry.to_numpy()[arc])
+    shapes = polygonal(share(shapes, axes, own.loc[arc, "half"].to_numpy()))
+    # a part cut off its street does not belong to it
+    shapes = attached_parts(shapes, axes)
+    logger.info(
+        "right of way: %d streets, %d junctions, %d squares",
+        len(arc),
+        len(junctions),
+        len(squares),
+    )
+    res = pd.DataFrame({"row": arc, "troncons": together, "geometry": shapes})
+    return res, junctions, squares, solid
 
 
 def right_of_way(
@@ -355,6 +443,7 @@ def right_of_way(
     overlap: bool = True,
     obstacles: gpd.GeoDataFrame | None = None,
     gap: float = 10.0,
+    junctions: JunctionOptions | None = None,
     **widths,
 ) -> gpd.GeoDataFrame:
     """Polygons of the minimum and maximum right-of-way, see
@@ -363,45 +452,81 @@ def right_of_way(
     data = streets.data
     lines = shapely.force_2d(data.geometry.to_numpy())
 
-    frames = []
-    for kind in ("mini", "maxi"):
-        if kind == "maxi" and obstacles is not None:
-            arcs, polygons = _facade_line(streets, lines, parts, obstacles, gap)
-        else:
-            arcs, polygons = _side_polygons(lines, parts, kind)
-            polygons = _closed(polygons)
-            # holes are artefacts, except inside loops
-            filled = ~shapely.is_closed(lines[arcs])
-            polygons[filled] = _without_holes(polygons[filled])
-        if not overlap:
-            polygons = _without_overlaps(_polygonal(polygons))
-        frame = gpd.GeoDataFrame(
-            {"arc": data.index.to_numpy()[arcs], "emprise": kind},
-            geometry=_polygonal(polygons),
+    def frame(emprise, geometry, rows=None, **columns) -> gpd.GeoDataFrame:
+        res = gpd.GeoDataFrame(
+            {"emprise": [emprise] * len(geometry), **columns},
+            geometry=geometry,
             crs=data.crs,
         )
-        for column in ("cleabs", "nom_voie", *QUALITY):
-            if column in data:
-                frame[column] = data[column].iloc[arcs].to_numpy()
-        frames.append(frame)
+        if rows is None:
+            return res
+        res.insert(0, "arc", data.index.to_numpy()[rows])
+        for name in ("cleabs", "nom_voie", *QUALITY):
+            if name in data:
+                res[name] = data[name].iloc[rows].to_numpy()
+        return res
 
-    if places is not None and len(places):
+    def rectangles(kind) -> tuple[np.ndarray, np.ndarray]:
+        rows, polygons = _side_polygons(lines, parts, kind)
+        polygons = closed(polygons)
+        # holes are artefacts, except inside loops
+        filled = ~shapely.is_closed(lines[rows])
+        polygons[filled] = without_holes(polygons[filled])
+        if not overlap:
+            polygons = _without_overlaps(polygonal(polygons))
+        return rows, polygonal(polygons)
+
+    squares = np.array([], dtype=object)
+    if places is not None:
         squares = shapely.force_2d(places.geometry.to_numpy())
-        if not overlap and len(frames[1]):
-            streets_area = frames[1].geometry.to_numpy()
-            i, j = shapely.STRtree(streets_area).query(squares, predicate="intersects")
-            others = _union(streets_area[j], i, len(squares))
-            cut = ~shapely.is_missing(others)
-            squares = squares.copy()
-            squares[cut] = shapely.difference(squares[cut], others[cut])
-        frame = gpd.GeoDataFrame(
-            {"emprise": ["place"] * len(squares)},
-            geometry=_polygonal(squares),
-            crs=data.crs,
+    drawn = np.ones(len(squares), dtype=bool)
+
+    rows, polygons = rectangles("mini")
+    frames = [frame("mini", polygons, rows)]
+    if obstacles is None:
+        rows, polygons = rectangles("maxi")
+        frames.append(frame("maxi", polygons, rows))
+        covered = polygons if not overlap else []
+    else:
+        options = junctions or JunctionOptions()
+        found, crossings, found_squares, solid = _facade_right_of_way(
+            streets, parts, obstacles, places, gap, options
         )
+        frames.append(
+            frame(
+                "maxi",
+                found["geometry"].to_numpy(),
+                found["row"].to_numpy(int),
+                troncons=found["troncons"].to_numpy(),
+            )
+        )
+        frames.append(
+            frame(
+                "carrefour",
+                crossings["geometry"].to_numpy(),
+                troncons=crossings["troncons"].to_numpy(),
+            )
+        )
+        frames.append(frame("place", found_squares))
+        # the squares drawn away from the streets of a square
+        tree = shapely.STRtree(found_squares)
+        drawn[tree.query(squares, predicate="intersects")[0]] = False
+        covered = np.r_[
+            found["geometry"].to_numpy(), crossings["geometry"].to_numpy(), solid
+        ]
+
+    if drawn.any():
+        shapes = squares[drawn]
+        if len(covered):
+            i, j = shapely.STRtree(covered).query(shapes, predicate="intersects")
+            others = union(covered[j], i, len(shapes))
+            cut = ~shapely.is_missing(others)
+            shapes = shapes.copy()
+            shapes[cut] = shapely.difference(shapes[cut], others[cut])
+        res = frame("place", polygonal(shapes))
         if "toponyme" in places:
-            frame["nom_voie"] = places["toponyme"].to_numpy()
-        frames.append(frame)
+            res["nom_voie"] = places["toponyme"].to_numpy()[drawn]
+        frames.append(res)
 
     res = pd.concat(frames, ignore_index=True)
     res = res[~(res.geometry.isna() | res.geometry.is_empty)]

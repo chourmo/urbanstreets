@@ -6,32 +6,49 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
-Distance from the streets to the facades. These columns are only added on
-demand, the filtered network is unchanged.
+Right-of-way between the facades, with junctions and squares, and measures of
+the facades. These are computed on demand, the filtered network is unchanged.
+
+Reading the obstacles and measuring:
 
 - `BDTopoParser.obstacles` reads what bounds the streets: buildings (without
-  light constructions), railways on the ground (without trams and metros),
-  water surfaces and the coast, optionally in a bounding box.
+  light constructions, and of `min_building_area`, 20 m², or more), railways on
+  the ground (without trams and metros), water surfaces and the coast,
+  optionally in a bounding box.
 - `BDTopoParser.public_spaces` reads the squares drawn as polygons.
 - `Streets.facade_rays`: distance from the axis to the first obstacle on each
   side, every 5 m along urban streets open to cars, without tunnels and
-  bridges; rays of squares are flagged, from the street name or the polygons.
+  bridges, and along the roads of 40 m or less closed to cars which join them
+  (tramway or pedestrian sections).
+- `Streets.service_roads` flags parkings, private accesses and inner ways; they
+  are not measured, unless `service_roads=True`.
 - `Streets.add_facades`: columns `facade_gauche`, `facade_droite` and `place`,
   smoothed along each street, with their changes in `lineaire`; rays near
-  junctions are ignored (`recul_debut`, `recul_fin`).
-- `Streets.right_of_way`: polygons of the minimum (carriageway, bike and bus
-  lanes) and maximum (facades) right-of-way, with or without overlaps.
-- Needs geometryhelpers 0.4.16.
-- `right_of_way` is faster: a single buffer for the streets of a constant
-  width.
-- Fix: `right_of_way` filled the inside of loops and left slits, holes and
-  tiny parts in the polygons.
-- `right_of_way` follows the facades when it is given the obstacles: they are
-  joined in their order along the streets and around the junctions, instead of
-  rectangles, and the polygons do not enter the buildings.
-- `add_facades` gives the quality of each side: share of open and covered
-  rays, most frequent obstacle and its precision.
-- Fix: streets shorter than their junction setbacks had no facade measure.
+  junctions are ignored (`recul_debut`, `recul_fin`); quality of each side
+  (share of open and covered rays, most frequent obstacle and its precision).
+
+Right-of-way (`Streets.right_of_way`):
+
+- polygons of the minimum (carriageway, bike and bus lanes) and maximum
+  (facades) right-of-way.
+- with the obstacles, the maximum follows the facades and is cut in streets
+  (`"maxi"`), junctions (`"carrefour"`, see `JunctionOptions`) and squares
+  (`"place"`: roundabouts, streets named as a square and squares drawn), which
+  do not overlap nor enter the buildings. Streets only following each other are
+  measured as one, then cut back into their arcs.
+- faster: a single buffer for the streets of a constant width.
+- fix: the inside of loops was filled, slits, holes and tiny parts were left.
+- fix: streets shorter than their junction setbacks had no facade measure.
+
+Measures of the facades:
+
+- `Streets.facade_lines`: a line by continuous facade on each side, outside the
+  junctions and squares, with its distance to the axis and height.
+- `Streets.facade_metrics`: by street and side, length outside the junctions,
+  length and share with a facade, distance, height, height over distance,
+  number of segments and continuity.
+
+Needs geometryhelpers 0.4.17, which provides the generic polygon operations.
 
 ## 0.10.0 (2026-12-27)
 
