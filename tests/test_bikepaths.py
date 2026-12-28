@@ -8,6 +8,7 @@ from urbanstreets.bikepaths import (
     BikePathOptions,
     _drop_short_links,
     flag_lateral_sentiers,
+    transfer_bike_paths,
 )
 
 SCHEMA = BDTopoRouteSchema()
@@ -123,3 +124,42 @@ def test_flag_lateral_sentiers():
         df[col] = df[col].astype("boolean")
     found = flag_lateral_sentiers(df, SCHEMA, BikePathOptions())
     assert list(found) == [1, 4]
+
+
+def test_transfer_without_any_side():
+    # a way zigzagging along the road: close to it, but never within angle of it,
+    # so no road has a point of the way on a side
+    zigzag = [(x, 10 if i % 2 == 0 else -10) for i, x in enumerate(range(5, 96, 10))]
+    way = shapely.LineString([(0, 0), *zigzag, (100, 0)])
+    road = shapely.LineString([(0, 0), (100, 0)])
+    df = gpd.GeoDataFrame(
+        [
+            {
+                "cleabs": i,
+                SCHEMA.source: 0,
+                SCHEMA.target: 1,
+                SCHEMA.nature_detaillee: SCHEMA.bike_paths[0] if bike else None,
+                SCHEMA.acces_vl: not bike,
+                SCHEMA.acces_velo: True,
+                SCHEMA.acces_pieton: True,
+                SCHEMA.dir_velo: None,
+                SCHEMA.position_sol: "0",
+                "geometry": geometry,
+            }
+            for i, (geometry, bike) in enumerate([(road, False), (way, True)])
+        ],
+        crs=2154,
+    )
+    for col in [SCHEMA.acces_vl, SCHEMA.acces_velo, SCHEMA.dir_velo]:
+        df[col] = df[col].astype("boolean")
+    df[SCHEMA.dir_transit] = None
+    for columns in SCHEMA.side_lanes().values():
+        for col in columns.values():
+            df[col] = None
+
+    res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+
+    # compared with the road, then refused: nothing is transferred
+    assert counts["few_lanes"] == 1
+    assert counts["accepted"] == 0
+    assert len(res) == 2

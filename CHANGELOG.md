@@ -6,6 +6,12 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+Fix:
+
+- the filter stopped with an `IndexError` when the dedicated ways compared with
+  the roads ran along none of them, as in some small areas (bike paths or bus
+  ways).
+
 Right-of-way between the facades, with junctions and squares, and measures of
 the facades. These are computed on demand, the filtered network is unchanged.
 
