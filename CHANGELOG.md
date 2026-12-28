@@ -26,6 +26,9 @@ demand, the filtered network is unchanged.
   width.
 - Fix: `right_of_way` filled the inside of loops and left slits, holes and
   tiny parts in the polygons.
+- `right_of_way` follows the facades when it is given the obstacles: they are
+  joined in their order along the streets and around the junctions, instead of
+  rectangles, and the polygons do not enter the buildings.
 - `add_facades` gives the quality of each side: share of open and covered
   rays, most frequent obstacle and its precision.
 - Fix: streets shorter than their junction setbacks had no facade measure.

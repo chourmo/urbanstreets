@@ -10,6 +10,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import shapely
 
+from urbanstreets.facadeline import SIMPLIFY, attached_parts, facade_polygons
+
 logger = logging.getLogger(__name__)
 
 # widths of the lanes of bikes by type, in metres, existing streets rather than
@@ -316,10 +318,43 @@ def _side_polygons(
     return arcs[order], polygons[order]
 
 
+def _facade_line(
+    streets,
+    lines: np.ndarray,
+    parts: pd.DataFrame,
+    obstacles: gpd.GeoDataFrame,
+    gap: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Arcs (row numbers) and their polygon up to the line of the facades"""
+    data = streets.data
+    if obstacles.crs != data.crs:
+        raise ValueError("obstacles and streets must have the same CRS")
+    table = parts.groupby(["arc", "side"])["mini"].max().unstack("side")
+    table = table.reindex(columns=[1, -1]).reset_index()
+    arcs = table["arc"].to_numpy()
+    for name, column in (("low", "recul_debut"), ("high", "recul_fin")):
+        table[name] = data[column].iloc[arcs].astype("float64").to_numpy()
+    for name in ("source", "target"):
+        column = getattr(streets, name)
+        table[name] = data[column].iloc[arcs].to_numpy(dtype="int64")
+    places = None
+    if "place" in data:
+        places = _intervals(data, "place").sort_values(["arc", "start"])
+    shapes = facade_polygons(
+        lines[arcs], table, obstacles.geometry, _union, places, gap=gap
+    )
+    shapes = _polygonal(shapely.simplify(_closed(shapes), SIMPLIFY))
+    shapes = attached_parts(shapes, lines[arcs])
+    kept = ~shapely.is_missing(shapes)
+    return arcs[kept], shapes[kept]
+
+
 def right_of_way(
     streets,
     places: gpd.GeoDataFrame | None = None,
     overlap: bool = True,
+    obstacles: gpd.GeoDataFrame | None = None,
+    gap: float = 10.0,
     **widths,
 ) -> gpd.GeoDataFrame:
     """Polygons of the minimum and maximum right-of-way, see
@@ -330,11 +365,14 @@ def right_of_way(
 
     frames = []
     for kind in ("mini", "maxi"):
-        arcs, polygons = _side_polygons(lines, parts, kind)
-        polygons = _closed(polygons)
-        # holes are artefacts, except inside loops
-        filled = ~shapely.is_closed(lines[arcs])
-        polygons[filled] = _without_holes(polygons[filled])
+        if kind == "maxi" and obstacles is not None:
+            arcs, polygons = _facade_line(streets, lines, parts, obstacles, gap)
+        else:
+            arcs, polygons = _side_polygons(lines, parts, kind)
+            polygons = _closed(polygons)
+            # holes are artefacts, except inside loops
+            filled = ~shapely.is_closed(lines[arcs])
+            polygons[filled] = _without_holes(polygons[filled])
         if not overlap:
             polygons = _without_overlaps(_polygonal(polygons))
         frame = gpd.GeoDataFrame(
