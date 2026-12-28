@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.11.0 (2026-12-28)
 
 - **output** altitudes of -1000, the unknown ones of the BD TOPO ("Pas de Z"),
   are now missing (NaN): the slopes count these segments as flat, instead of
