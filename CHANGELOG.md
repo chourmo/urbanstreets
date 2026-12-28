@@ -4,6 +4,14 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.10.1 (2026-12-28)
+
+Fix release of 0.10.0.
+
+- the filter stopped with an `IndexError` when the dedicated ways compared with
+  the roads ran along none of them, as in some small areas (bike paths or bus
+  ways).
+
 ## 0.10.0 (2026-12-27)
 
 Changes after a visual check of the merged network (R93).
