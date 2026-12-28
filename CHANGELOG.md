@@ -50,6 +50,8 @@ Measures of the facades:
 
 Needs geometryhelpers 0.4.16.
 
+Requires geometryhelpers 0.4.17, which provides the generic polygon operations.
+
 ## 0.10.0 (2026-12-27)
 
 Changes after a visual check of the merged network (R93).

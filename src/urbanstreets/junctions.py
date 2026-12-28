@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import components, filled, union
+from urbanstreets.geometry import components, union, without_holes
 
 # largest angle between a street and its continuation, in degrees
 STRAIGHT = 30.0
@@ -314,7 +314,7 @@ def _carve(polygons: np.ndarray, layers: list) -> np.ndarray:
     """Polygons with small gaps and holes filled, without the layers"""
     for distance in (1.0, -1.0):
         polygons = shapely.buffer(polygons, distance, join_style="mitre", mitre_limit=2)
-    polygons = filled(polygons)
+    polygons = without_holes(polygons)
     for layer in layers:
         layer = layer[~shapely.is_missing(layer)]
         i, j = shapely.STRtree(layer).query(polygons, predicate="intersects")

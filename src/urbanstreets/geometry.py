@@ -1,5 +1,8 @@
-"""Vectorized operations on the polygons shared by the right-of-way modules."""
+"""Operations on the polygons shared by the right-of-way modules, on numpy arrays:
+the generic ones are those of geometryhelpers."""
 
+import geometryhelpers as gh
+import geopandas as gpd
 import numpy as np
 import shapely
 
@@ -27,58 +30,25 @@ def union(geometries: np.ndarray, group: np.ndarray, size: int) -> np.ndarray:
     """Union of the geometries of each group, None for a group without any"""
     res = np.full(size, None, dtype=object)
     if len(geometries):
-        order = np.argsort(group, kind="stable")
-        keys, local = np.unique(group[order], return_inverse=True)
-        collections = shapely.geometrycollections(geometries[order], indices=local)
-        res[keys] = shapely.buffer(collections, 0)
+        joined = gh.union_by_group(gpd.GeoSeries(geometries), group)
+        res[joined.index.to_numpy()] = joined.to_numpy()
     return res
 
 
 def closed(geometries: np.ndarray) -> np.ndarray:
     """Close the slits left between the pieces of a union"""
-    for distance in (SLIT, -SLIT):
-        geometries = shapely.buffer(
-            geometries, distance, join_style="mitre", mitre_limit=2
-        )
-    return geometries
+    return gh.close_slits(gpd.GeoSeries(geometries), 2 * SLIT).to_numpy()
 
 
 def without_holes(geometries: np.ndarray) -> np.ndarray:
     """Polygons or multipolygons filled, None without any area"""
-    parts, index = shapely.get_parts(geometries, return_index=True)
-    kept = (shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)
-    parts = shapely.polygons(shapely.get_exterior_ring(parts[kept]))
-    res = np.full(len(geometries), None, dtype=object)
-    keys, local = np.unique(index[kept], return_inverse=True)
-    res[keys] = shapely.multipolygons(parts, indices=local)
-    return res
+    return gh.clean_polygons(gpd.GeoSeries(geometries), min_hole=None).to_numpy()
 
 
 def polygonal(geometries: np.ndarray) -> np.ndarray:
-    """Valid polygons or multipolygons of the geometries, without the parts and
-    holes smaller than MIN_AREA, None without any area"""
-    parts, index = shapely.get_parts(shapely.make_valid(geometries), return_index=True)
-    parts, sub = shapely.get_parts(parts, return_index=True)
-    index = index[sub]
-    kept = (shapely.get_type_id(parts) == 3) & (shapely.area(parts) >= MIN_AREA)
-    parts, index = parts[kept], index[kept]
-
-    # drop the small holes, the first ring of a polygon is its outline
-    rings, part = shapely.get_rings(parts, return_index=True)
-    if len(rings):
-        outline = np.r_[True, part[1:] != part[:-1]]
-        big = outline | (shapely.area(shapely.polygons(rings)) >= MIN_AREA)
-        parts = shapely.polygons(rings[big], indices=part[big])
-    res = np.full(len(geometries), None, dtype=object)
-    keys, local = np.unique(index, return_inverse=True)
-    res[keys] = shapely.multipolygons(parts, indices=local)
-    return res
-
-
-def filled(polygons: np.ndarray) -> np.ndarray:
-    parts, index = shapely.get_parts(polygons, return_index=True)
-    parts = shapely.polygons(shapely.get_exterior_ring(parts))
-    return shapely.multipolygons(parts, indices=index)
+    """Valid multipolygons of the geometries, without the parts and holes smaller
+    than MIN_AREA, None without any area"""
+    return gh.clean_polygons(gpd.GeoSeries(geometries), MIN_AREA, MIN_AREA).to_numpy()
 
 
 def attached_parts(polygons: np.ndarray, lines: np.ndarray) -> np.ndarray:
@@ -115,18 +85,8 @@ def trim_short_streets(
 def share(polygons: np.ndarray, lines: np.ndarray, half: np.ndarray) -> np.ndarray:
     """Polygons without overlaps: each street keeps its own carriageway, the rest
     of a shared area goes to the longest one, as where carriageways cross"""
-    size = np.argsort(np.argsort(shapely.length(lines), kind="stable"))
-    cores = shapely.intersection(polygons, shapely.buffer(lines, half))
-    i, j = shapely.STRtree(polygons).query(polygons, predicate="intersects")
-    i, j = i[i != j], j[i != j]
-    # what each neighbour takes: all of it when longer, else its carriageway
-    longer = size[j] > size[i]
-    theirs = np.where(longer, polygons[j], cores[j])
-    mine = cores[i].copy()
-    mine[longer] = shapely.difference(cores[i[longer]], cores[j[longer]])
-    theirs = shapely.difference(theirs, mine)
-    others = union(theirs, i, len(polygons))
-    cut = ~shapely.is_missing(others)
-    res = polygons.copy()
-    res[cut] = shapely.difference(polygons[cut], others[cut])
-    return res
+    return gh.remove_overlaps(
+        gpd.GeoSeries(polygons),
+        shapely.length(lines),
+        cores=gpd.GeoSeries(shapely.buffer(lines, half)),
+    ).to_numpy()
