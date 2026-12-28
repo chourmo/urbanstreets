@@ -10,7 +10,8 @@ A network is built in two steps, from a BD TOPO geopackage: see
 :doc:`tutorials/network` and :doc:`steps`.
 
 .. autoclass:: BDTopoParser
-   :members: to_parquet, restricted_geoms, no_access_geoms
+   :members: to_parquet, restricted_geoms, no_access_geoms, obstacles,
+      public_spaces
 
 .. autoclass:: BDTopoFilter
    :members: to_parquet

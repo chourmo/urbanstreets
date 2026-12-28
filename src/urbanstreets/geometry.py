@@ -10,6 +10,8 @@ import shapely
 SLIT = 0.05
 # smallest part or hole of a polygon, in m²
 MIN_AREA = 1.0
+# smallest part kept of a square, or of a street around it, in m²
+CRUMB = 100.0
 
 
 def components(a: np.ndarray, b: np.ndarray, size: int) -> np.ndarray:

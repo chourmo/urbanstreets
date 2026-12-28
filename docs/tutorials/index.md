@@ -14,6 +14,9 @@ d'Azur. With a real geopackage, the code is the same, the counts are larger.
 - [Reading the file](reading.md): read the GeoParquet file without `Streets`, a
   part of its columns or an area, its provenance and the description of its
   columns, the values that change along an arc and the sub-arcs.
+- [Facades and right-of-way](facades.md): measure the distance from the streets
+  to the buildings, draw the right-of-way of the streets, junctions and squares,
+  and the lines and measures of the facades.
 
 The BD TOPO geopackages are published by IGN on the
 [Géoplateforme](https://geoservices.ign.fr/bdtopo), one for each department or
@@ -26,4 +29,5 @@ region, and can be downloaded with
 network
 streets
 reading
+facades
 ```

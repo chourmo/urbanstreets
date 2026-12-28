@@ -199,6 +199,28 @@ graph = streets.graph_for_mode("vl")
 - `strokes` gives a stroke id to each arc, as in COINS (Tripathy et al., 2021): arcs that continue each other at the nodes, by the angle of their end segments (at least 160° by default), share an id; strokes go through roundabouts; arcs are not merged;
 - `match` matches other lines, such as transit lines, to the streets of a mode.
 
+### Facades and right-of-way
+
+`Streets` also measures the space between the buildings, on the urban streets open to cars, with the buildings, railways, water surfaces and squares of the same geopackage:
+
+```python
+obstacles = parser.obstacles()
+places = parser.public_spaces()
+
+# distance from the axis to the facades, on each side, as columns of streets.data
+streets.add_facades(obstacles, places=places)
+
+# polygons of the carriageways ("mini"), and up to the facades of the streets
+# ("maxi"), junctions ("carrefour") and squares ("place")
+emprise = streets.right_of_way(places=places, obstacles=obstacles)
+
+# lines of the facades, and their length, distance, height and continuity by side
+lines = streets.facade_lines(obstacles, emprise)
+metrics = streets.facade_metrics(lines, emprise)
+```
+
+`bbox=(xmin, ymin, xmax, ymax)` reads the obstacles and squares of an area only. The maximum goes up to the buildings: along detached houses, it includes private gardens. See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/facades.html).
+
 ## Development
 
 The project uses [pixi](https://pixi.sh):

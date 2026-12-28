@@ -13,6 +13,8 @@ import shapely
 from urbanstreets.chains import merge_chains, split_chains
 from urbanstreets.facadeline import SIMPLIFY, facade_polygons
 from urbanstreets.geometry import (
+    CRUMB,
+    MIN_AREA,
     attached_parts,
     closed,
     polygonal,
@@ -529,5 +531,10 @@ def right_of_way(
         frames.append(res)
 
     res = pd.concat(frames, ignore_index=True)
+    # no crumbs of squares
+    square = res["emprise"].eq("place").to_numpy()
+    if square.any():
+        cleaned = gh.clean_polygons(res.geometry[square], CRUMB, MIN_AREA)
+        res.loc[square, "geometry"] = cleaned
     res = res[~(res.geometry.isna() | res.geometry.is_empty)]
     return gpd.GeoDataFrame(res.reset_index(drop=True), crs=data.crs)

@@ -175,7 +175,8 @@ def _block(
         o, n, g, mini = axis[use], side * normal[use], row[use], mini[use]
         rays = shapely.linestrings(np.stack([o, o + length * n], axis=1))
         hits = gh.ray_distances(gpd.GeoSeries(rays, crs=obstacles.crs), obstacles)
-        distance = hits["distance"].fillna(2 * length).to_numpy()
+        # from inside a building, over a street running under it, nothing is seen
+        distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
         limit, crossing = other_streets(rays, n, mini, options["axes"])
         distance = np.minimum(distance, limit)
         # a ray going through another street does not measure this one, unless
