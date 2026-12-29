@@ -82,6 +82,16 @@ the two parallel sides of the island between a street and its service lane, with
 `ecart`, the gap between them. `right_of_way` draws the squares from these
 columns, and looks for them itself when they are missing.
 
+`contre_allee` marks the service lanes themselves and the short links
+(`"Raccord"`) to their main street, with its `cleabs`, the side of it where the
+lane is and the gap between them. They stay in the network, for the routes, and
+can be left out of an analysis:
+
+```python
+print(streets.data["contre_allee"].dropna())
+strokes = streets.strokes(mask=streets.data["contre_allee"].isna())
+```
+
 ## Right-of-way
 
 `right_of_way` draws the polygons, with the obstacles given to `add_facades`:

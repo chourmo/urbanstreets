@@ -6,6 +6,9 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- `Streets.add_islands`: new column `contre_allee` {role, principale, cote, ecart},
+  the service lanes and the short links to their main street. They stay in the
+  network: `strokes(mask=streets.data["contre_allee"].isna())` leaves them out.
 - **output** `Streets.strokes`: streets continue each other through a roundabout
   above 140° instead of 160°, with the new option `roundabout_threshold`. The
   other crossings do not change; `roundabout_threshold=160` gives the former
