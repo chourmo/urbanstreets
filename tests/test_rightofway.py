@@ -434,3 +434,38 @@ def test_a_street_turning_back_is_shared_with_its_other_side():
     assert sum(area.values()) == pytest.approx(55 * 20, rel=0.01)
     assert area[1] == pytest.approx(area[3], rel=0.02)
     assert area[1] > 450
+
+
+def test_an_opening_between_two_buildings_is_closed():
+    near, far = box(-10, 1010, 30, 1020), box(60, 1016, 110, 1026)
+
+    closed_ = facade_street([near, far])
+    opened = facade_street([near, far], opening=0)
+
+    # halfway of the link, 13 m from the axis, and the carriageway without it
+    middle = box(44.5, 1000, 45.5, 1050)
+    assert closed_.intersection(middle).area == pytest.approx(13, abs=0.3)
+    assert opened.intersection(middle).area == pytest.approx(3, abs=0.1)
+
+
+def test_a_long_opening_or_facades_not_facing_each_other_stay_open():
+    middle = box(49.5, 1000, 50.5, 1050)
+
+    long = facade_street([box(-10, 1010, 20, 1020), box(80, 1010, 110, 1020)])
+    steep = facade_street([box(-10, 1005, 40, 1020), box(55, 1025, 110, 1035)])
+
+    assert long.intersection(middle).area == pytest.approx(3, abs=0.1)
+    assert steep.intersection(middle).area == pytest.approx(3, abs=0.1)
+
+
+def test_the_last_facade_is_kept_to_the_end_of_the_street():
+    short = facade_street([box(-10, 1010, 80, 1020)])
+    long = facade_street([box(-10, 1010, 50, 1020)])
+
+    end = box(94, 1000, 95, 1050)
+    assert short.intersection(end).area == pytest.approx(10, abs=0.1)
+    assert long.intersection(end).area == pytest.approx(3, abs=0.1)
+
+    # a yard at the end of the street is not stretched
+    yard = facade_street([box(-10, 1010, 60, 1020), box(60, 1025, 80, 1030)])
+    assert yard.intersection(end).area == pytest.approx(10, abs=0.1)

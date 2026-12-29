@@ -1643,6 +1643,7 @@ class Streets:
         overlap: bool = True,
         obstacles: gpd.GeoDataFrame | None = None,
         gap: float = 10.0,
+        opening: float = 50.0,
         junctions: JunctionOptions | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
@@ -1651,8 +1652,8 @@ class Streets:
 
         The minimum is the carriageway with the known bike and bus lanes beside
         it (up to 5 m beyond it, see rightofway.side_widths), without
-        sidewalks. The maximum goes to the facades; on open sides, in squares and
-        on bridges it is the minimum.
+        sidewalks. The maximum goes to the facades; on long open sides, in
+        squares and on bridges it is the minimum.
 
         Without obstacles, the maximum is made of rectangles, from the distances
         of add_facades, and places are the squares drawn.
@@ -1689,6 +1690,11 @@ class Streets:
         gap : float, default 10
             Length under which a recess is closed and a lone facade ignored, in
             metres. Only used with obstacles.
+        opening : float, default 50
+            Length under which a part without facade is closed, in metres: by a
+            straight line between two facades of the street, or by the last
+            facade kept to the end of the street, over half this length. 0 to
+            keep the carriageway there. Only used with obstacles.
         junctions : JunctionOptions, optional
             Thresholds of the junctions. Only used with obstacles.
         **widths
@@ -1703,7 +1709,9 @@ class Streets:
             with obstacles, ``troncons`` (number of arcs measured together, or
             meeting in a junction).
         """
-        return right_of_way(self, places, overlap, obstacles, gap, junctions, **widths)
+        return right_of_way(
+            self, places, overlap, obstacles, gap, opening, junctions, **widths
+        )
 
     def facade_lines(
         self,

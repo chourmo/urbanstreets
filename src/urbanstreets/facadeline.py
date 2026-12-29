@@ -84,6 +84,48 @@ def _isolated(wall: np.ndarray, group: np.ndarray, size: float) -> np.ndarray:
     return np.repeat(short, last - first + 1)
 
 
+def _bridge_openings(
+    distance: np.ndarray,
+    wall: np.ndarray,
+    group: np.ndarray,
+    step: float,
+    longest: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Distances and mask of the facades, with the openings of less than longest
+    metres closed: by a straight link between two facades of the same street, or by
+    the last facade kept to the end of the street, over half this length and no
+    farther than the usual facades of the side. A link
+    turns by less than 45 degrees from the street: farther facades do not face it"""
+    if not wall.any():
+        return distance, wall
+    new = np.r_[True, (group[1:] != group[:-1]) | (wall[1:] != wall[:-1])]
+    first = np.flatnonzero(new)
+    last = np.r_[first[1:], len(wall)] - 1
+    before, after = np.maximum(first - 1, 0), np.minimum(last + 1, len(wall) - 1)
+    size = (last - first + 1) * step
+    start = (before != first) & (group[before] == group[first])
+    end = (after != last) & (group[after] == group[last])
+    flat = np.abs(distance[after] - distance[before]) < size + step
+    link = start & end & flat & (size + step < longest)
+    tip = (start ^ end) & (size < longest / 2)
+    opened = ~wall[first]
+
+    def spread(runs):
+        return np.repeat(runs & opened, last - first + 1)
+
+    res = distance.copy()
+    place = np.arange(len(wall))
+    linked = spread(link)
+    res[linked] = np.interp(place[linked], place[wall], distance[wall])
+    # the last facade may be the far end of a yard: no farther than usual
+    usual = pd.Series(np.where(wall, distance, np.nan)).groupby(group)
+    usual = usual.transform("median").to_numpy()
+    tips = spread(tip)
+    kept = np.repeat(np.where(start, before, after), last - first + 1)
+    res[tips] = np.minimum(distance[kept], usual)[tips]
+    return res, wall | linked | tips
+
+
 def other_streets(
     rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, axes: dict
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -197,6 +239,7 @@ def _block(
         distance = _close_recesses(distance[nearest], g, int(gap / step))
         wall = distance <= length
         wall &= ~_isolated(wall, g, gap / step)
+        distance, wall = _bridge_openings(distance, wall, g, step, options["opening"])
         wall &= ~square[use]
         facade = o + np.where(wall, distance, mini)[:, None] * n
 
@@ -234,6 +277,7 @@ def facade_polygons(
     step: float = 1.0,
     length: float = 30.0,
     gap: float = 10.0,
+    opening: float = 50.0,
 ) -> tuple[np.ndarray, pd.DataFrame, np.ndarray]:
     """Polygons of the streets up to the line of their facades, see
     Streets.right_of_way.
@@ -261,6 +305,7 @@ def facade_polygons(
         streets; the obstacles that are not over a street.
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
+    options["opening"] = opening
     options["axes"] = {
         "tree": shapely.STRtree(parallel),
         "lines": parallel,
