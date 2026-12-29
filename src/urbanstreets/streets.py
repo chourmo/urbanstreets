@@ -1670,9 +1670,10 @@ class Streets:
         - ``"Place"``: a compact island of 500 to 5,000 m², at least half of its
           outline along named streets open to all; on all the streets around it.
         - ``"Contre-allée"``: the island between a street (importance 1 to 4) and
-          a lane of importance 5 of the same name running beside it, less than
-          40 m apart; on the two sides only. ecart is the median gap between
-          them, in metres.
+          a lane of importance 5 running beside it, less than 40 m apart; on the
+          two sides only. ecart is the median gap between them, in metres. The
+          lane has the name of the street, or no name: it is then beside the
+          street for 60 m or more, and may be a lay-by or the lane of a car park.
 
         A third column, ``contre_allee``, marks the service lanes and their links
         to the main street, {role, principale, cote, ecart}, NA for the other
