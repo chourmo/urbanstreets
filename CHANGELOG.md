@@ -4,6 +4,11 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- numpy (`>=2.5.1,<3`), shapely (`>=2.1.2,<3`) and pyogrio (`>=0.12,<0.14`),
+  which the package imports, are declared as dependencies.
+
 ## 0.11.0 (2026-12-28)
 
 - **output** altitudes of -1000, the unknown ones of the BD TOPO ("Pas de Z"),
