@@ -9,8 +9,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.facadeline import side_rays
-from urbanstreets.geometry import CRUMB, THREADS, components, union
+from urbanstreets.geometry import CRUMB, THREADS, components, union, without
 from urbanstreets.utils import PLACE_NAME, SYMBOL
 
 # largest share of buildings between the streets of a square, and of a "place", more
@@ -101,27 +100,6 @@ def _cores(
     return cores
 
 
-def _outward(core) -> tuple[np.ndarray, np.ndarray]:
-    """Points around a convex core and the direction leaving it at each one, with
-    a fan of directions at the corners"""
-    corners = shapely.get_coordinates(core)[:-1]
-    if not shapely.is_ccw(shapely.get_exterior_ring(core)):
-        corners = corners[::-1]
-    edges = np.roll(corners, -1, axis=0) - corners
-    angle = np.arctan2(-edges[:, 0], edges[:, 1])
-    turn = (angle - np.roll(angle, 1)) % (2 * np.pi)
-    points, angles = [], []
-    for corner, edge, after, more in zip(corners, edges, angle, turn, strict=True):
-        fan = int(np.ceil(np.degrees(more) / TURN))
-        points.append(np.tile(corner, (fan, 1)))
-        angles.append(after - more + more * np.arange(fan) / max(fan, 1))
-        along = int(np.ceil(np.hypot(*edge) / STEP)) + 1
-        points.append(corner + edge * np.linspace(0, 1, along)[:, None])
-        angles.append(np.full(along, after))
-    angles = np.concatenate(angles)
-    return np.concatenate(points), np.stack([np.cos(angles), np.sin(angles)], axis=1)
-
-
 def _up_to_buildings(
     core,
     caster: gh.RayCaster,
@@ -132,8 +110,10 @@ def _up_to_buildings(
 
     The open directions go as far as most of the built ones. With outline, the core
     is the known limit of the square: it is kept in the open directions."""
-    start, direction = _outward(core)
-    hits = caster.first(side_rays(start, direction, reach))
+    rays = gh.outward_rays(gpd.GeoSeries([core]), STEP, reach, TURN)
+    start = rays[["x", "y"]].to_numpy()
+    direction = rays[["dx", "dy"]].to_numpy() / reach
+    hits = caster.first(rays)
     distance = hits["distance"].mask(hits["covered"], 0.0).fillna(np.inf).to_numpy()
     built = distance <= reach
     if not outline and built.mean() < BUILT:
@@ -150,13 +130,8 @@ def _up_to_buildings(
 
 def _first_keeps(squares: np.ndarray) -> np.ndarray:
     """Squares without what they share with the ones before"""
-    i, j = shapely.STRtree(squares).query(squares, predicate="intersects")
-    before = j < i
-    others = union(squares[j[before]], i[before], len(squares))
-    cut = np.flatnonzero(~shapely.is_missing(others))
-    squares = squares.copy()
-    squares[cut] = shapely.difference(squares[cut], others[cut])
-    return squares
+    order = -np.arange(len(squares))
+    return gh.remove_overlaps(gpd.GeoSeries(squares), order).to_numpy()
 
 
 def _apart(squares: np.ndarray) -> np.ndarray:
@@ -244,10 +219,7 @@ def square_polygons(
             found += [x for x in polygons if x is not None]
     found = np.array(found, dtype=object)
     if parks is not None and len(parks) and len(found):
-        i, j = shapely.STRtree(parks).query(found, predicate="intersects")
-        others = union(parks[j], i, len(found))
-        cut = np.flatnonzero(~shapely.is_missing(others))
-        found[cut] = shapely.difference(found[cut], others[cut])
+        found = without(found, parks)
         found = found[~shapely.is_empty(found)]
     return _apart(found)
 
@@ -289,11 +261,7 @@ def absorb(
         polygons[i[inside]] = None
     # what is absorbed may cross another square
     squares = _first_keeps(squares)
-    for polygons in (streets, junctions):
-        i, j = shapely.STRtree(squares).query(polygons, predicate="intersects")
-        others = union(squares[j], i, len(polygons))
-        cut = np.flatnonzero(~shapely.is_missing(others))
-        polygons[cut] = shapely.difference(polygons[cut], others[cut])
+    streets, junctions = without(streets, squares), without(junctions, squares)
     # crumbs left around the squares
     parts, index = shapely.get_parts(streets, return_index=True)
     size = shapely.area(parts)

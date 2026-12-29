@@ -398,14 +398,13 @@ def _transfer_facing(
     size = arcs.length[ends["path"]]
     at = np.where(last, size, 0.0)
     inward = np.where(last, np.maximum(size - 10, 0), np.minimum(size, 10))
-    way = _move(line, at, inward)[i]
-    along = _move(
-        arcs.geo[road],
-        np.maximum(pos - 2, 0),
-        np.minimum(pos + 2, arcs.length[road]),
-    )
-    cross = np.abs(way[:, 0] * along[:, 1] - way[:, 1] * along[:, 0])
-    angle = np.degrees(np.arctan2(cross, np.abs((way * along).sum(axis=1))))
+    way = gh.line_vectors(gpd.GeoSeries(line), at, inward).iloc[i]
+    along = gh.line_vectors(gpd.GeoSeries(arcs.geo[road]), pos - 2, pos + 2)
+    angle = gh.angle_diff(
+        gh.bearing(way["dx"].to_numpy(), way["dy"].to_numpy()),
+        gh.bearing(along["dx"].to_numpy(), along["dy"].to_numpy()),
+        symmetric=True,
+    ).to_numpy()
     found = pd.DataFrame({"node": ends["node"].to_numpy()[i], "road": road, "pos": pos})
     found["distance"] = shapely.distance(arcs.geo[road], point[i])
     found = found[angle <= opt.angle].sort_values(["distance", "road"], kind="stable")
@@ -438,12 +437,6 @@ def _transfer_facing(
     counts["paths"] += counts["skip_paths"]
     counts["accepted"] += counts["skip_accepted"]
     return data, counts
-
-
-def _move(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-    """Vectors between two positions along each line"""
-    points = [shapely.line_interpolate_point(lines, x) for x in (start, end)]
-    return shapely.get_coordinates(points[1]) - shapely.get_coordinates(points[0])
 
 
 def _cut_departures(

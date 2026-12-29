@@ -19,39 +19,10 @@ logger = logging.getLogger(__name__)
 DEPTH = 1.0
 # largest angle between two streets side by side, in degrees
 PARALLEL = 30.0
-# simplification of the polygons, in metres
-SIMPLIFY = 0.1
 # lengths of the strips of a street that crosses itself in a bend, in points
 STRIPS = (64, 16, 4)
 # streets computed at once, to bound the memory and to share them between threads
 BLOCK = 250
-
-
-def samples(lines: np.ndarray, step: float) -> pd.DataFrame:
-    """Points every step or a bit less along the lines, both ends included, with
-    the unit normal to the left"""
-    size = shapely.length(lines)
-    count = np.maximum(np.ceil(size / step - 1e-9).astype(int), 1) + 1
-    row = np.repeat(np.arange(len(lines)), count)
-    rank = ranks(count)
-    position = rank * (size / (count - 1))[row]
-    line = lines[row]
-    before = shapely.line_interpolate_point(line, np.maximum(position - 0.5, 0))
-    after = shapely.line_interpolate_point(line, np.minimum(position + 0.5, size[row]))
-    xy = shapely.get_coordinates(shapely.line_interpolate_point(line, position))
-    along = shapely.get_coordinates(after) - shapely.get_coordinates(before)
-    along /= np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-9)[:, None]
-    return pd.DataFrame(
-        {
-            "row": row,
-            "position": position,
-            "size": size[row],
-            "x": xy[:, 0],
-            "y": xy[:, 1],
-            "nx": -along[:, 1],
-            "ny": along[:, 0],
-        }
-    )
 
 
 def _close_recesses(distance: np.ndarray, group: np.ndarray, size: int) -> np.ndarray:
@@ -127,13 +98,6 @@ def _bridge_openings(
     return res, wall | linked | tips
 
 
-def side_rays(points: np.ndarray, normal: np.ndarray, length: float) -> pd.DataFrame:
-    """Rays of RayCaster from points, in the direction of the unit normals"""
-    return pd.DataFrame(
-        np.hstack([points, length * normal]), columns=["x", "y", "dx", "dy"]
-    )
-
-
 def street_axes(lines: np.ndarray, half: np.ndarray) -> dict:
     """The streets of other_streets, with their half widths on the left and on the
     right in columns"""
@@ -142,7 +106,7 @@ def street_axes(lines: np.ndarray, half: np.ndarray) -> dict:
 
 
 def other_streets(
-    rays: pd.DataFrame, normal: np.ndarray, mini: np.ndarray, axes: dict
+    rays: pd.DataFrame, mini: np.ndarray, axes: dict
 ) -> tuple[np.ndarray, np.ndarray]:
     """For each ray, distance to the middle of the space left with the first street
     side by side with its own, and distance to the first street across it; infinite
@@ -155,13 +119,12 @@ def other_streets(
     found = found[found["distance"] > 2]
     i, j = found["ray"].to_numpy(int), found["obstacle"].to_numpy(int)
     far = found["distance"].to_numpy()
-    start = rays[["x", "y"]].to_numpy()[i]
-    points = shapely.points(start + far[:, None] * normal[i])
+    start, normal = rays[["x", "y"]].to_numpy(), rays[["dx", "dy"]].to_numpy()
+    normal = normal / np.hypot(normal[:, 0], normal[:, 1])[:, None]
+    points = shapely.points(start[i] + far[:, None] * normal[i])
     line = axes["lines"][j]
     at = shapely.line_locate_point(line, points)
-    before = shapely.line_interpolate_point(line, np.maximum(at - 0.5, 0))
-    after = shapely.line_interpolate_point(line, at + 0.5)
-    along = shapely.get_coordinates(after) - shapely.get_coordinates(before)
+    along = gh.line_vectors(gpd.GeoSeries(line), at - 0.5, at + 0.5).to_numpy()
     size = np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-9)
     # sine of the angle between the two streets
     across = np.abs((along * normal[i]).sum(axis=1)) / size
@@ -258,11 +221,13 @@ def _block(
     """Ends of the streets of a block, row number in table and polygons
     from the axis to the facades"""
     step, length, gap = (options[x] for x in ("step", "length", "gap"))
-    base = samples(lines, step)
-    row, position = base["row"].to_numpy(), base["position"].to_numpy()
-    axis = base[["x", "y"]].to_numpy()
-    normal = base[["nx", "ny"]].to_numpy()
-    square = np.zeros(len(base), dtype=bool)
+    both = gh.perpendicular_rays(
+        gpd.GeoSeries(lines), step, length, fit=True, tangent=1.0, geometry=False
+    )
+    # the same points on both sides
+    points = both[both["side"] == 1]
+    row, position = points["row"].to_numpy(), points["position"].to_numpy()
+    square = np.zeros(len(row), dtype=bool)
     if options["places"] is not None:
         places = options["places"]
         # the parts of a street are sorted and start at 0
@@ -278,12 +243,13 @@ def _block(
         use = np.flatnonzero(~np.isnan(mini))
         if not len(use):
             continue
-        o, n, g, mini = axis[use], side * normal[use], row[use], mini[use]
-        rays = side_rays(o, n, length)
+        rays = both[both["side"] == side].iloc[use].reset_index(drop=True)
+        o, n = rays[["x", "y"]].to_numpy(), rays[["dx", "dy"]].to_numpy() / length
+        g, mini = row[use], mini[use]
         hits = options["caster"].first(rays)
         # from inside a building, over a street running under it, nothing is seen
         distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
-        limit, crossing = other_streets(rays, n, mini, options["axes"])
+        limit, crossing = other_streets(rays, mini, options["axes"])
         distance = np.minimum(distance, limit)
         # a ray going through another street does not measure this one, unless
         # all the rays of its street do
@@ -374,7 +340,7 @@ def facade_polygons(
     solid = shapely.make_valid(solid)
     over = shapely.STRtree(solid).query(lines, predicate="intersects")[1]
     solid = np.delete(solid, np.unique(over))
-    tree = shapely.STRtree(solid)
+    tree, walls = shapely.STRtree(solid), gpd.GeoSeries(solid)
 
     res = np.full(len(lines), None, dtype=object)
 
@@ -395,9 +361,8 @@ def facade_polygons(
             filled = shapely.multipolygons(pieces, indices=index)
             res[rows] = shapely.make_valid(filled)
         i, j = tree.query(res[part], predicate="intersects")
-        inside = union(solid[j], i, len(res[part]), threads=1)
-        i = np.flatnonzero(~shapely.is_missing(inside))
-        res[start + i] = shapely.difference(res[start + i], inside[i])
+        pairs = pd.DataFrame({"row": i, "polygon": j})
+        res[part] = gh.remove_polygons(gpd.GeoSeries(res[part]), walls, pairs)
 
     # GEOS and numpy release the lock of Python; each block writes its own rows
     starts = range(0, len(lines), BLOCK)

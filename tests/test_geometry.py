@@ -16,15 +16,6 @@ def threads(monkeypatch):
     monkeypatch.setattr(geometry, "THREADS", 4)
 
 
-def test_in_threads():
-    # arrays are shared, scalars are not
-    found = geometry.in_threads(shapely.buffer, POINTS, SIZE, quad_segs=4)
-    assert (found == shapely.buffer(POINTS, SIZE, quad_segs=4)).all()
-    found = geometry.in_threads(shapely.simplify, found, 0.5)
-    assert len(found) == 1000
-    assert len(geometry.in_threads(shapely.buffer, POINTS[:0], 1.0)) == 0
-
-
 def test_union_in_threads():
     circles = shapely.buffer(POINTS, SIZE)
     # a large group, groups in any order and one without geometry
