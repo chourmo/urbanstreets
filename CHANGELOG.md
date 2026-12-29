@@ -6,6 +6,10 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- **output** `Streets.strokes`: streets continue each other through a roundabout
+  above 140° instead of 160°, with the new option `roundabout_threshold`. The
+  other crossings do not change; `roundabout_threshold=160` gives the former
+  strokes.
 - `BDTopoParser.buildings`: the built layer alone, with the columns needed (none
   for the geometry only). `obstacles` reads the layers faster, same result.
 - `Streets.right_of_way`: the maximum no longer falls back to the carriageway in

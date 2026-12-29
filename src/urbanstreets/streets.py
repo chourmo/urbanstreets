@@ -720,6 +720,7 @@ class Streets:
         angle_threshold: float = 160.0,
         mask: pd.Series | None = None,
         roundabouts: bool = True,
+        roundabout_threshold: float = 140.0,
     ) -> pd.Series:
         """Stroke of each street, as in COINS (Tripathy et al., 2021).
 
@@ -745,6 +746,9 @@ class Streets:
             Strokes go through roundabouts: the streets that meet a roundabout
             meet at one node, their angle measured from the centre of the
             roundabout; the arcs of a roundabout are a stroke of their own.
+        roundabout_threshold : float, default 140.0
+            Replaces angle_threshold at the roundabouts, where the streets are
+            seldom in line with the centre. Not used without roundabouts.
 
         Returns
         -------
@@ -814,9 +818,12 @@ class Streets:
         # links: mutual best pairs above the threshold, each pair once
         best_of = pd.Series(best["end_other"].to_numpy(), index=best["end"].to_numpy())
         mutual = best_of.reindex(best["end_other"]).to_numpy() == best["end"].to_numpy()
+        # the nodes made by _through_rings are negative
+        at_ring = ring.any() & (best["node"] < 0)
+        threshold = np.where(at_ring, roundabout_threshold, angle_threshold)
         links = best.loc[
             mutual
-            & (best["angle"] > angle_threshold).to_numpy()
+            & (best["angle"] > threshold).to_numpy()
             & (best["end"] < best["end_other"]).to_numpy()
         ]
 
