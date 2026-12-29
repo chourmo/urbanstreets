@@ -1,7 +1,6 @@
 """Right-of-way bounded by the facades, joined in their order along the streets."""
 
 import logging
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import geometryhelpers as gh
@@ -11,7 +10,7 @@ import pandas as pd
 import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
-from urbanstreets.geometry import union
+from urbanstreets.geometry import THREADS, union
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +20,10 @@ DEPTH = 1.0
 PARALLEL = 30.0
 # simplification of the polygons, in metres
 SIMPLIFY = 0.1
+# lengths of the strips of a street that crosses itself in a bend, in points
+STRIPS = (64, 16, 4)
 # streets computed at once, to bound the memory and to share them between threads
 BLOCK = 250
-THREADS = min(8, os.cpu_count() or 1)
 
 
 def samples(lines: np.ndarray, step: float) -> pd.DataFrame:
@@ -126,19 +126,52 @@ def _bridge_openings(
     return res, wall | linked | tips
 
 
+def street_axes(lines: np.ndarray, half: np.ndarray) -> dict:
+    """The streets of other_streets, with their half widths on the left and on the
+    right in columns, and a tree of their segments"""
+    xy, line = shapely.get_coordinates(lines, return_index=True)
+    inside = np.flatnonzero(line[1:] == line[:-1])
+    segments = shapely.linestrings(np.stack([xy[inside], xy[inside + 1]], axis=1))
+    tree = shapely.STRtree(segments)
+    return {
+        "lines": lines,
+        "mini": half,
+        "segments": segments,
+        "owner": line[inside],
+        "tree": tree,
+    }
+
+
 def other_streets(
-    rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, axes: dict
+    rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, own: np.ndarray, axes: dict
 ) -> tuple[np.ndarray, np.ndarray]:
     """For each ray, distance to the middle of the space left with the first street
     side by side with its own, and distance to the first street across it; infinite
-    without one. The streets of axes have a half width by side, left then right"""
+    without one. own is the street of each ray in axes, whose streets have a half
+    width by side, left then right"""
     res = np.full(len(rays), np.inf)
     crossing = np.full(len(rays), np.inf)
-    i, j = axes["tree"].query(rays, predicate="intersects")
-    points = shapely.intersection(rays[i], axes["lines"][j])
+    # a ray through one segment of a street meets it there: no need of the whole
+    # street, much longer to intersect
+    i, part = axes["tree"].query(rays, predicate="intersects")
+    j = axes["owner"][part]
+    order = np.lexsort((j, i))
+    i, j, part = i[order], j[order], part[order]
+    new = np.r_[True, (i[1:] != i[:-1]) | (j[1:] != j[:-1])][: len(i)]
+    first = np.flatnonzero(new)
+    several = np.diff(np.r_[first, len(i)]) > 1
+    i, j, part = i[first], j[first], part[first]
+    # most rays only meet their own street, where they start
+    start = shapely.get_point(rays[i], 0)
+    away = several | (own[i] != j)
+    alone = np.flatnonzero(~away)
+    away[alone] = ~shapely.dwithin(start[alone], axes["segments"][part[alone]], 1e-6)
+    i, j, part, several, start = (x[away] for x in (i, j, part, several, start))
+    other = np.where(several, axes["lines"][j], axes["segments"][part])
+    points = shapely.intersection(rays[i], other)
     single = shapely.get_type_id(points) == 0
     i, j, points = i[single], j[single], points[single]
-    far = shapely.distance(shapely.get_point(rays[i], 0), points)
+    far = shapely.distance(start[single], points)
     # closer, it is the street itself or the other way of a dual carriageway
     kept = far > 2
     i, j, points, far = i[kept], j[kept], points[kept], far[kept]
@@ -166,30 +199,75 @@ def other_streets(
     return res, crossing
 
 
+def _strips(
+    axis: np.ndarray, facade: np.ndarray, first: np.ndarray, last: np.ndarray
+) -> np.ndarray:
+    """Polygons between the axis and the facades, from the point first to the point
+    last of each one"""
+    count = last - first + 1
+    number = np.repeat(np.arange(len(first)), count)
+    rank = np.arange(len(number)) - np.repeat(np.cumsum(count) - count, count)
+    # along the axis, then back along the facades
+    points = np.concatenate(
+        [axis[np.repeat(first, count) + rank], facade[np.repeat(last, count) - rank]]
+    )
+    ring = np.r_[number, number]
+    order = np.argsort(ring, kind="stable")
+    return shapely.polygons(shapely.linearrings(points[order], indices=ring[order]))
+
+
+def _turning(axis: np.ndarray, facade: np.ndarray) -> np.ndarray:
+    """1 or -1 for the pairs of following points whose shape to the facade is convex,
+    by its direction, 0 for the others: the facade goes back or crosses the rays"""
+    corners = np.stack([axis[:-1], axis[1:], facade[1:], facade[:-1]], axis=1)
+    edge = np.roll(corners, -1, axis=1) - corners
+    after = np.roll(edge, -1, axis=1)
+    turn = edge[..., 0] * after[..., 1] - edge[..., 1] * after[..., 0]
+    return (turn > 0).all(axis=1).astype(int) - (turn < 0).all(axis=1)
+
+
 def _side_shapes(
     axis: np.ndarray, facade: np.ndarray, group: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Group and polygon between the axis and the facades, one by group, or one by
-    pair of points where it crosses itself (inside of a bend)"""
+    """Group and polygons between the axis and the facades: one by group, or shorter
+    and shorter strips where it crosses itself (inside of a bend), down to the
+    pairs of points. A strip is the union of its pairs of points: all of them are
+    convex and turn the same way"""
     first = np.flatnonzero(np.r_[True, group[1:] != group[:-1]])
-    count = np.diff(np.r_[first, len(group)])
-    number = np.repeat(np.arange(len(first)), count)
-    # along the axis, then back along the facades
-    back = np.repeat(2 * first + count - 1, count) - np.arange(len(group))
-    points = np.concatenate([axis, facade[back]])
-    order = np.argsort(np.r_[number, number], kind="stable")
-    rings = shapely.linearrings(points[order], indices=np.sort(np.r_[number, number]))
-    whole = shapely.polygons(rings)
-    valid = shapely.is_valid(whole)
+    last = np.r_[first[1:], len(group)] - 1
+    polygons = _strips(axis, facade, first, last)
+    valid = shapely.is_valid(polygons)
+    owner, shapes = [group[first[valid]]], [polygons[valid]]
+    first, last = first[~valid], last[~valid]
 
-    i = np.flatnonzero((group[1:] == group[:-1]) & ~valid[number[:-1]])
+    # number of convex pairs before each point, in each direction
+    turning = _turning(axis, facade)
+    along, against = (np.r_[0, np.cumsum(turning == way)] for way in (1, -1))
+    for size in STRIPS:
+        count = np.ceil((last - first) / size).astype(int)
+        strip = np.repeat(np.arange(len(first)), count)
+        rank = np.arange(len(strip)) - np.repeat(np.cumsum(count) - count, count)
+        first, last = first[strip] + rank * size, last[strip]
+        last = np.minimum(first + size, last)
+        whole = along[last] - along[first] == last - first
+        whole |= against[last] - against[first] == last - first
+        whole = np.flatnonzero(whole)
+        polygons = _strips(axis, facade, first[whole], last[whole])
+        valid = shapely.is_valid(polygons)
+        owner.append(group[first[whole[valid]]])
+        shapes.append(polygons[valid])
+        left = np.ones(len(first), dtype=bool)
+        left[whole[valid]] = False
+        first, last = first[left], last[left]
+
+    count = last - first
+    i = np.repeat(first - np.cumsum(count) + count, count) + np.arange(count.sum())
     corners = np.stack([axis[i], axis[i + 1], facade[i + 1], facade[i]], axis=1)
     pieces = shapely.convex_hull(shapely.multipoints(corners))
     flat = shapely.get_type_id(pieces) == 3
-    return (
-        np.r_[group[first][valid], group[i][flat]],
-        np.r_[whole[valid], pieces[flat]],
-    )
+    owner.append(group[i][flat])
+    shapes.append(pieces[flat])
+    return np.concatenate(owner), np.concatenate(shapes)
 
 
 def _block(
@@ -223,7 +301,9 @@ def _block(
         hits = gh.ray_distances(gpd.GeoSeries(rays, crs=obstacles.crs), obstacles)
         # from inside a building, over a street running under it, nothing is seen
         distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
-        limit, crossing = other_streets(rays, n, mini, options["axes"])
+        limit, crossing = other_streets(
+            rays, n, mini, table["arc"].to_numpy()[g], options["axes"]
+        )
         distance = np.minimum(distance, limit)
         # a ray going through another street does not measure this one, unless
         # all the rays of its street do
@@ -306,11 +386,7 @@ def facade_polygons(
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
     options["opening"] = opening
-    options["axes"] = {
-        "tree": shapely.STRtree(parallel),
-        "lines": parallel,
-        "mini": parallel_mini,
-    }
+    options["axes"] = street_axes(parallel, parallel_mini)
     # what crosses the axis of a street is over it and does not bound it
     shapes = obstacles.to_numpy()
     solid = shapes[np.isin(shapely.get_type_id(shapes), (3, 6))]
@@ -327,7 +403,7 @@ def facade_polygons(
         near = around.query(lines[part], predicate="dwithin", distance=length + 1)[1]
         near = obstacles.iloc[np.unique(near)]
         found, rows, pieces = _block(lines[part], table.iloc[part], near, options)
-        res[part] = union(pieces, rows, len(lines[part]))
+        res[part] = union(pieces, rows, len(lines[part]), threads=1)
         return found
 
     def cut(start):
@@ -341,7 +417,7 @@ def facade_polygons(
             filled = shapely.multipolygons(pieces, indices=index)
             res[rows] = shapely.make_valid(filled)
         i, j = tree.query(res[part], predicate="intersects")
-        inside = union(solid[j], i, len(res[part]))
+        inside = union(solid[j], i, len(res[part]), threads=1)
         i = np.flatnonzero(~shapely.is_missing(inside))
         res[start + i] = shapely.difference(res[start + i], inside[i])
 

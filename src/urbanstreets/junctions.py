@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import components, union, without_holes
+from urbanstreets.geometry import components, in_threads, union, without_holes
 
 # largest angle between a street and its continuation, in degrees
 STRAIGHT = 30.0
@@ -313,14 +313,16 @@ def merge_overlaps(
 def _carve(polygons: np.ndarray, layers: list) -> np.ndarray:
     """Polygons with small gaps and holes filled, without the layers"""
     for distance in (1.0, -1.0):
-        polygons = shapely.buffer(polygons, distance, join_style="mitre", mitre_limit=2)
+        polygons = in_threads(
+            shapely.buffer, polygons, distance, join_style="mitre", mitre_limit=2
+        )
     polygons = without_holes(polygons)
     for layer in layers:
         layer = layer[~shapely.is_missing(layer)]
         i, j = shapely.STRtree(layer).query(polygons, predicate="intersects")
         others = union(layer[j], i, len(polygons))
         cut = ~shapely.is_missing(others)
-        polygons[cut] = shapely.difference(polygons[cut], others[cut])
+        polygons[cut] = in_threads(shapely.difference, polygons[cut], others[cut])
     # the largest part is the junction
     parts, index = shapely.get_parts(polygons, return_index=True)
     order = np.lexsort((-shapely.area(parts), index))

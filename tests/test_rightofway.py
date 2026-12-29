@@ -9,7 +9,7 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import merge_chains, split_chains
-from urbanstreets.facadeline import other_streets
+from urbanstreets.facadeline import _side_shapes, other_streets, street_axes
 from urbanstreets.geometry import closed, polygonal, share, without_holes
 from urbanstreets.rightofway import (
     side_widths,
@@ -437,8 +437,10 @@ def test_a_street_side_by_side_limits_the_measure_and_a_crossing_one_does_not():
     def limits(line, sides=(2.0, 2.0)):
         lines = np.array([LineString(line)], dtype=object)
         sides = np.array([sides])
-        axes = {"tree": shapely.STRtree(lines), "lines": lines, "mini": sides}
-        limit, crossing = other_streets(rays, normal, mini, axes)
+        # not the street of the ray
+        own = np.array([-1])
+        axes = street_axes(lines, sides)
+        limit, crossing = other_streets(rays, normal, mini, own, axes)
         return limit[0], crossing[0]
 
     assert limits([(0, 10), (100, 10)]) == (5.0, np.inf)
@@ -598,3 +600,26 @@ def test_a_square_stops_at_a_main_street_beside_it():
     assert beside.bounds[3] == pytest.approx(9)
     # the street of the square itself
     assert found(LineString([(-10, 0), (10, 0)])).bounds[3] > 15
+
+
+def test_a_bend_crossing_itself_covers_the_same_area_with_few_pieces():
+    # the inside of a U-turn of 10 m radius with facades 15 m away, a facade going
+    # back beside a straight part
+    angle = np.linspace(0, np.pi, 32)
+    bend = np.stack([100 + 10 * np.sin(angle), 10 - 10 * np.cos(angle)], axis=1)
+    x = np.arange(100.0)
+    axis = np.r_[np.c_[x, 0 * x], bend, np.c_[x[::-1], 0 * x + 20]]
+    to_centre = np.c_[-np.sin(angle), np.cos(angle)]
+    facade = (
+        axis + 15 * np.r_[np.c_[0 * x, 0 * x + 1], to_centre, np.c_[0 * x, 0 * x - 1]]
+    )
+    facade[40, 0] -= 5
+    group = np.zeros(len(axis), dtype=int)
+
+    owner, shapes = _side_shapes(axis, facade, group)
+    corners = np.stack([axis[:-1], axis[1:], facade[1:], facade[:-1]], axis=1)
+    pairs = shapely.union_all(shapely.convex_hull(shapely.multipoints(corners)))
+    covered = shapely.union_all(shapes)
+    assert (owner == 0).all()
+    assert len(shapes) < len(corners) / 2
+    assert shapely.area(shapely.symmetric_difference(covered, pairs)) < 1e-6
