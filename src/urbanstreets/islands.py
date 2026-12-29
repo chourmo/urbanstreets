@@ -6,6 +6,7 @@ import pandas as pd
 import pyarrow as pa
 import shapely
 
+from urbanstreets.geometry import components
 from urbanstreets.thresholds import PARALLEL_DISTANCE
 from urbanstreets.utils import PLACE_NAME
 
@@ -43,6 +44,12 @@ SPREAD = 5.0
 SAMPLES = np.linspace(0.15, 0.85, 8)
 # importance of the main street and of its service lane
 MAIN, LANE = 4, 5
+# a service lane runs beside its main street: largest angle between them, in
+# degrees, measured every STEP metres, and smallest share of its length so
+BESIDE_ANGLE, STEP, BESIDE = 10.0, 2.0, 0.4
+# without a name it may be a car park or a lay-by: a larger share, and a smallest
+# length beside the main street, in metres, with the lanes it continues
+UNNAMED_BESIDE, UNNAMED_LENGTH = 0.5, 60.0
 
 
 def _sides(lines: np.ndarray, pairs: pd.DataFrame, outline: np.ndarray) -> pd.DataFrame:
@@ -66,12 +73,12 @@ def _sides(lines: np.ndarray, pairs: pd.DataFrame, outline: np.ndarray) -> pd.Da
 
 def _parallel(sides: pd.DataFrame) -> pd.DataFrame:
     """Pairs of parallel sides of an island, with the median gap between them: the
-    sides of one name, or one with a name and one without"""
+    sides of one name, or one of them without a name"""
     sides = sides.reset_index(drop=True).rename_axis("side").reset_index()
     pairs = sides.merge(sides, on="face", suffixes=("_0", "_1"))
     name_0, name_1 = pairs["name_0"], pairs["name_1"]
     # the other pairs are not used: not measured
-    wanted = ((name_0 == name_1) & (name_0 != "")) | ((name_0 == "") != (name_1 == ""))
+    wanted = (name_0 == name_1) | (name_0 == "") | (name_1 == "")
     pairs = pairs[(pairs["side_0"] < pairs["side_1"]) & wanted].reset_index(drop=True)
     first, second = pairs["geometry_0"].to_numpy(), pairs["geometry_1"].to_numpy()
     longer = (pairs["length_0"] > pairs["length_1"]).to_numpy()
@@ -88,6 +95,68 @@ def _parallel(sides: pd.DataFrame) -> pd.DataFrame:
     pairs["ecart"] = np.median(gaps, axis=0)
     kept = (pairs["ecart"] <= PARALLEL_DISTANCE) & (gaps.std(axis=0) <= SPREAD)
     return pairs[kept]
+
+
+def _beside(lanes: np.ndarray, mains: np.ndarray) -> np.ndarray:
+    """Length of the longest stretch of each lane that runs beside its main street,
+    both arrays aligned: same direction, not beyond the ends of the main street.
+    The arms of a junction, that only leave the main street, have none."""
+    count = np.maximum((shapely.length(lanes) / STEP).astype(int), 1)
+    pair = np.repeat(np.arange(len(lanes)), count)
+    first = np.repeat(np.cumsum(count) - count, count)
+    along = (np.arange(len(pair)) - first + 0.5) * STEP
+    lanes, mains = lanes[pair], mains[pair]
+    across = shapely.line_locate_point(
+        mains, shapely.line_interpolate_point(lanes, along)
+    )
+
+    def direction(lines, at):
+        ends = [
+            shapely.get_coordinates(
+                shapely.line_interpolate_point(lines, np.maximum(at + move, 0))
+            )
+            for move in (-STEP, STEP)
+        ]
+        return ends[1] - ends[0]
+
+    one, two = direction(lanes, along), direction(mains, across)
+    cross = np.abs(one[:, 0] * two[:, 1] - one[:, 1] * two[:, 0])
+    angle = np.degrees(np.arctan2(cross, np.abs((one * two).sum(axis=1))))
+    good = (angle <= BESIDE_ANGLE) & (across > 0)
+    good &= across < shapely.length(mains) - 1e-6
+    # the runs of good positions, a new one at each lane
+    run = np.cumsum(np.r_[True, (np.diff(pair) != 0) | (np.diff(good) != 0)])
+    runs = pd.DataFrame({"pair": pair[good], "run": run[good]})
+    longest = runs.value_counts().groupby("pair").max() * STEP
+    return longest.reindex(range(len(count)), fill_value=0.0).to_numpy(float)
+
+
+def _service_lanes(twins: pd.DataFrame) -> pd.Series:
+    """True for the pairs of sides that are a main street and its service lane, of
+    the same name or without a name, really beside each other"""
+    high = twins[["importance_0", "importance_1"]].min(axis=1)
+    low = twins[["importance_0", "importance_1"]].max(axis=1)
+    pairs = twins[(high <= MAIN) & (low == LANE)]
+    second = (pairs["importance_1"] == LANE).to_numpy()
+    lane = np.where(second, pairs["geometry_1"], pairs["geometry_0"])
+    main = np.where(second, pairs["geometry_0"], pairs["geometry_1"])
+    name = np.where(second, pairs["name_1"], pairs["name_0"])
+    street = np.where(second, pairs["name_0"], pairs["name_1"])
+    beside, length = _beside(lane, main), shapely.length(lane)
+    named = (name != "") & (name == street) & (beside >= BESIDE * length)
+
+    # without a name, the length is that of all the lanes following each other
+    unnamed = np.flatnonzero((name == "") & (beside >= UNNAMED_BESIDE * length))
+    found = named.copy()
+    if len(unnamed):
+        ends = shapely.get_coordinates(
+            [shapely.get_point(lane[unnamed], end) for end in (0, -1)]
+        ).round(2)
+        node = np.unique(ends, axis=0, return_inverse=True)[1].reshape(2, -1)
+        group = components(node[0], node[1], node.max() + 1)[node[0]]
+        total = np.bincount(group, weights=beside[unnamed])[group]
+        found[unnamed] = total >= UNNAMED_LENGTH
+    return pd.Series(found, pairs.index).reindex(twins.index, fill_value=False)
 
 
 def _on_left(lines: np.ndarray, faces: np.ndarray) -> np.ndarray:
@@ -161,9 +230,11 @@ def find_islands(
     twins = _parallel(sides)
     high = twins[["importance_0", "importance_1"]].min(axis=1)
     low = twins[["importance_0", "importance_1"]].max(axis=1)
-    same = twins["name_0"] == twins["name_1"]
-    lane = same & (high <= MAIN) & (low == LANE)
+    same = (twins["name_0"] == twins["name_1"]) & (twins["name_0"] != "")
+    lane = _service_lanes(twins)
+    # not squares either: the other pairs of a street and a lane of this name
     # parallel carriageways and unnamed service lanes are not squares
+    beside = same & (high <= MAIN) & (low == LANE)
     carriageways = same & (high == low) & twins["oneway_0"] & twins["oneway_1"]
     anonymous = (twins["name_0"] == "") != (twins["name_1"] == "")
     anonymous &= (high <= MAIN) & (low == LANE)
@@ -184,7 +255,9 @@ def find_islands(
     square = named["name"].str.match(PLACE_NAME, case=False).fillna(False)
     square = np.isin(np.arange(len(faces)), named.loc[square.astype(bool), "face"])
     place &= (count > 1) | square
-    place[twins.loc[lane | carriageways | anonymous, "face"].to_numpy()] = False
+    place[twins.loc[lane | beside | carriageways | anonymous, "face"].to_numpy()] = (
+        False
+    )
 
     rows = [pairs.loc[place[face], ["face", "line"]].assign(type=PLACE, ecart=np.nan)]
     lanes = twins[lane].sort_values("ecart").drop_duplicates("face")
@@ -265,6 +338,13 @@ def service_lanes(
     pairs["far"] = shapely.distance(middle, lines[pairs["line_main"].to_numpy()])
     pairs = pairs.sort_values(["line", "far"], kind="stable")
     rows = pairs.drop_duplicates("line").assign(role=SERVICE_LANE)
+    # the short ends of the lane that join the main street, seen as its side too
+    short, near = lines[rows["line"].to_numpy()], lines[rows["line_main"].to_numpy()]
+    gaps = [shapely.distance(shapely.get_point(short, end), near) for end in (0, -1)]
+    size = shapely.length(short)
+    ends = (size <= PARALLEL_DISTANCE) & (np.minimum(*gaps) < 1e-3)
+    ends &= np.abs(gaps[0] - gaps[1]) > size / 2
+    rows.loc[ends, "role"] = LINK
 
     # the links: an end on a lane, the other on a main street of the same island
     names = names.astype("string").fillna("").to_numpy(str)
