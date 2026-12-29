@@ -6,12 +6,19 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- `BDTopoParser.buildings`: the built layer alone, with the columns needed (none
+  for the geometry only). `obstacles` reads the layers faster, same result.
 - `Streets.right_of_way`: the maximum no longer falls back to the carriageway in
   an opening between two buildings. A part without facade shorter than `opening`
   (50 m by default) is closed by a straight line between the facades around it,
   and the last facade, no farther than the usual ones, is kept to the end of the
   street over half this length.
   `opening=0` gives the former polygons.
+- `Streets.add_islands`: columns `ilot_gauche` and `ilot_droit` {id, type, ecart},
+  the islands without obstacle enclosed by streets, squares (`Place`) or between a
+  street and its service lane (`Contre-allée`). The streets are not changed.
+- `Streets.right_of_way`: an island that is a square makes a `place`, instead of
+  junctions and pieces of streets.
 
 ## 0.12.0 (2026-12-29)
 

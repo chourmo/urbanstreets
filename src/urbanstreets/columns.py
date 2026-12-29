@@ -31,6 +31,13 @@ _AMENAGEMENT = (
     "les deux sens, avec decalage, la distance médiane de la piste à la voie (m), "
     "NA pour les aménagements de la BD TOPO"
 )
+_ILOT = (
+    "Îlot sans obstacle du côté {cote} de la géométrie (Streets.add_islands), NA "
+    "sans îlot, sinon {{id, type, ecart}} : id commun aux rues autour de l'îlot ; "
+    "type Place (sur toutes les rues autour) ou Contre-allée (sur les deux côtés "
+    "parallèles) ; ecart, la distance médiane entre ces deux côtés (m), NA pour "
+    "une place"
+)
 _VOIE_BUS = (
     "Voie réservée aux bus du côté {cote} de la géométrie, NA sans voie, sinon "
     "{{type, sens, decalage}} : une voie réservée aux bus (fermée aux voitures) "
@@ -211,6 +218,8 @@ COLUMNS = {
         "l'autre), decalage de la chaussée par rapport à la ligne médiane (m, "
         "distance médiane)"
     },
+    "ilot_gauche": {"description": _ILOT.format(cote="gauche")},
+    "ilot_droit": {"description": _ILOT.format(cote="droit")},
     "lineaire": {
         "description": "Détail des valeurs qui changent le long de l'arc, NA si "
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "

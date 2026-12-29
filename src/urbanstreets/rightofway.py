@@ -23,6 +23,7 @@ from urbanstreets.geometry import (
     union,
     without_holes,
 )
+from urbanstreets.islands import ISLAND_COLUMNS, square_cores
 from urbanstreets.junctions import (
     JunctionOptions,
     junction_polygons,
@@ -405,7 +406,14 @@ def _facade_right_of_way(
     groups, junctions = junction_polygons(
         lines, table, pairs, ends, solid, shapes, options
     )
-    squares = square_polygons(original, a, b, round_, names, drawn, solid)
+    # the islands of add_islands, found here when it was not called
+    if all(x in data for x in ISLAND_COLUMNS):
+        columns = [data[x] for x in ISLAND_COLUMNS]
+    else:
+        found = streets._island_columns(obstacles.geometry.to_numpy())
+        columns = [pd.Series(x) for x in found]
+    islands = square_cores(data.geometry.to_numpy(), *columns)
+    squares = square_polygons(original, a, b, round_, names, drawn, solid, islands)
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
     count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
     count = count.value_counts().reindex(groups).to_numpy()

@@ -1,5 +1,5 @@
-"""Squares: one polygon around a roundabout or the streets named as a square,
-up to the buildings around it."""
+"""Squares: one polygon around a roundabout, the streets named as a square or an
+island that is a square, up to the buildings around it."""
 
 import numpy as np
 import pandas as pd
@@ -110,12 +110,13 @@ def square_polygons(
     names: pd.Series,
     drawn: np.ndarray,
     solid: np.ndarray,
+    islands: list | None = None,
 ) -> np.ndarray:
     """Polygons of the squares, without the buildings. Squares that overlap are
-    merged."""
+    merged. islands are the convex cores of the islands that are squares."""
     tree = shapely.STRtree(solid)
     found = []
-    for core in _cores(lines, a, b, ring, names, drawn):
+    for core in _cores(lines, a, b, ring, names, drawn) + (islands or []):
         polygon = _up_to_buildings(core, solid, tree)
         if polygon is None:
             continue
