@@ -96,6 +96,60 @@ def test_no_service_lane(options):
     assert service_lane(**options) == [[None] * 4, [None] * 4]
 
 
+def lane_streets(**columns) -> Streets:
+    """A main street along y = 0, its lane at y = 10 with two links, one of them the
+    end of a street that crosses the lane, and a street going away"""
+    data = make_data().iloc[:6].copy()
+    lines = [
+        [(0, 0), (100, 0)],
+        [(100, 0), (100, 10)],
+        [(100, 10), (0, 10)],
+        [(0, 10), (0, 0)],
+        [(0, 10), (0, 60)],
+        [(100, 0), (150, 0)],
+    ]
+    data["geometry"] = gpd.GeoSeries(map(LineString, lines), data.index, 2154)
+    data[SCHEMA.source] = [1, 2, 3, 4, 4, 2]
+    data[SCHEMA.target] = [2, 3, 4, 1, 5, 6]
+    data[SCHEMA.acces_vl] = pd.array([True] * 6, dtype="boolean")
+    data["cleabs"] = [10, 11, 12, 13, 14, 15]
+    data["importance"] = [3, 5, 5, 5, 5, 3]
+    data["nom_voie"] = pd.array(["A", None, "A", "B", "B", "A"], dtype="string")
+    streets = Streets(data.assign(**columns))
+    streets.add_islands(gpd.GeoDataFrame(geometry=[box(0, 90, 1, 91)], crs=2154))
+    return streets
+
+
+def test_the_lane_and_its_links_are_marked():
+    column = lane_streets().data["contre_allee"]
+
+    # not the main street, nor the end of the street B
+    assert column.notna().tolist() == [False, True, True, False, False, False]
+    values = column.dropna().struct.explode()
+    assert values["role"].tolist() == ["Raccord", "Contre-allée"]
+    assert values["principale"].tolist() == [10, 10]
+    # the lane is on the left of the main street
+    assert values["cote"].tolist() == ["gauche", "gauche"]
+    assert values["ecart"].tolist() == pytest.approx([10, 10])
+
+
+def test_no_lane_to_mark(tmp_path):
+    streets = lane_streets(importance=3)
+    assert streets.data["contre_allee"].isna().all()
+    streets.to_parquet(tmp_path / "s.parquet")
+    assert (
+        Streets.from_parquet(tmp_path / "s.parquet").data["contre_allee"].isna().all()
+    )
+
+
+def test_the_lanes_are_read_back(tmp_path):
+    streets = lane_streets()
+    streets.to_parquet(tmp_path / "s.parquet")
+    read = Streets.from_parquet(tmp_path / "s.parquet").data["contre_allee"]
+    values = read.dropna().struct.explode()
+    assert sorted(values["role"]) == ["Contre-allée", "Raccord"]
+
+
 def square_streets() -> tuple[Streets, gpd.GeoDataFrame]:
     """Four streets around an empty square, with their facades measured, and the
     buildings around them"""

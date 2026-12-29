@@ -220,6 +220,14 @@ COLUMNS = {
     },
     "ilot_gauche": {"description": _ILOT.format(cote="gauche")},
     "ilot_droit": {"description": _ILOT.format(cote="droit")},
+    "contre_allee": {
+        "description": "Contre-allée, NA pour les autres voies, sinon {role, "
+        "principale, cote, ecart} : role Contre-allée, ou Raccord pour une voie "
+        "d'au plus 40 m qui la relie à la voie principale ; principale est le "
+        "cleabs de la voie principale, cote le côté de celle-ci (gauche ou droite "
+        "de sa géométrie) où se trouve la contre-allée, ecart l'écart médian entre "
+        "les deux axes (m)" + _CALCULE
+    },
     "lineaire": {
         "description": "Détail des valeurs qui changent le long de l'arc, NA si "
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "

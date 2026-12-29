@@ -15,7 +15,13 @@ import shapely
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.geometry import components
-from urbanstreets.islands import ISLAND_COLUMNS, ISLAND_TYPE, find_islands
+from urbanstreets.islands import (
+    ISLAND_COLUMNS,
+    ISLAND_TYPE,
+    LANE_COLUMN,
+    find_islands,
+    service_lanes,
+)
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
@@ -1668,8 +1674,16 @@ class Streets:
           40 m apart; on the two sides only. ecart is the median gap between
           them, in metres.
 
-        The streets are not changed. right_of_way draws the squares from these
-        columns.
+        A third column, ``contre_allee``, marks the service lanes and their links
+        to the main street, {role, principale, cote, ecart}, NA for the other
+        streets. role is ``"Contre-allée"``, or ``"Raccord"`` for a street of
+        40 m or less between the lane and the main street, without another name.
+        principale is the cleabs of the main street, if known, cote its side where
+        the lane is (``"gauche"`` or ``"droite"``) and ecart the gap between them.
+        The main street itself is NA: it is found by its cleabs.
+
+        The streets are not changed, the lanes stay in the routes. right_of_way
+        draws the squares from the first two columns.
 
         Parameters
         ----------
@@ -1681,27 +1695,41 @@ class Streets:
         columns = self._island_columns(obstacles.geometry.to_numpy())
         for name, column in zip(ISLAND_COLUMNS, columns, strict=True):
             self.data[name] = column
+        self.data[LANE_COLUMN] = service_lanes(
+            self.geometry.to_numpy(),
+            self.data[self.source].to_numpy("int64"),
+            self.data[self.target].to_numpy("int64"),
+            self._column("nom_voie"),
+            self._importance(),
+            self.is_full_acces("vl").to_numpy(bool),
+            self.data.get("cleabs"),
+            *(self.data[name] for name in ISLAND_COLUMNS),
+        )
         count = pd.concat(
             [self.data[name].struct.field("type") for name in ISLAND_COLUMNS]
         )
         logging.getLogger(__name__).info(
-            "add_islands: sides of streets %s", dict(count.value_counts())
+            "add_islands: sides of streets %s, service lanes and links %s",
+            dict(count.value_counts()),
+            dict(self.data[LANE_COLUMN].struct.field("role").value_counts()),
         )
+
+    def _column(self, name: str) -> pd.Series:
+        """A column as text, missing values when it is not there"""
+        empty = pd.Series(pd.NA, index=self.data.index, dtype="string")
+        return self.data.get(name, empty).astype("string")
+
+    def _importance(self) -> np.ndarray:
+        """Importance of the streets, 1 the highest, 6 when unknown: a service lane
+        is found only with it"""
+        values = pd.to_numeric(self._column("importance"), errors="coerce")
+        return values.fillna(6).to_numpy(float)
 
     def _island_columns(self, obstacles: np.ndarray) -> list:
         """The columns of add_islands, in the order of the rows"""
-        names = self.data.get(
-            "nom_voie", pd.Series(index=self.data.index, dtype="string")
-        ).astype("string")
+        names = self._column("nom_voie")
         streets = self.is_full_acces("vl").to_numpy(bool) | names.notna().to_numpy()
         rows = np.flatnonzero(streets)
-        # 1 the highest; without it, no service lane is found
-        importance = self.data.get(
-            "importance", pd.Series(index=self.data.index, dtype="string")
-        )
-        importance = pd.to_numeric(importance.astype("string"), errors="coerce").fillna(
-            6
-        )
         direction = self.data[self.dir_vl]
         oneway = direction.notna()
         if self.bidi is not None:
@@ -1712,7 +1740,7 @@ class Streets:
         found = find_islands(
             self.geometry.to_numpy()[rows],
             names.iloc[rows],
-            importance.to_numpy()[rows],
+            self._importance()[rows],
             oneway.to_numpy(bool)[rows],
             public[rows],
             self._level().eq(0).to_numpy(bool)[rows],

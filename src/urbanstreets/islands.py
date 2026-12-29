@@ -16,6 +16,17 @@ ISLAND_TYPE = pa.struct(
 )
 # columns of the islands on the left and on the right of the geometry
 ISLAND_COLUMNS = ("ilot_gauche", "ilot_droit")
+# a service lane, or the short link between it and its main street
+LINK = "Raccord"
+LANE_COLUMN = "contre_allee"
+LANE_TYPE = pa.struct(
+    [
+        ("role", pa.string()),
+        ("principale", pa.int64()),
+        ("cote", pa.string()),
+        ("ecart", pa.float64()),
+    ]
+)
 
 # area of the islands that make a square, in m²: a smaller one only guides the
 # traffic of a junction, a larger one is a park or a field
@@ -211,6 +222,102 @@ def find_islands(
             )
         )
     return columns
+
+
+def service_lanes(
+    lines: np.ndarray,
+    source: np.ndarray,
+    target: np.ndarray,
+    names: pd.Series,
+    importance: np.ndarray,
+    cars: np.ndarray,
+    cleabs: pd.Series | None,
+    left,
+    right,
+) -> pd.arrays.ArrowExtensionArray:
+    """The service lanes and their links to the main street, from the two island
+    columns: struct {role, principale, cote, ecart}, NA for the other lines.
+
+    principale is the cleabs of the nearest main street of the island, cote its
+    side where the lane is, ecart the gap between them. cars are the lines open to
+    cars, the only ones that may be a link."""
+    lines = shapely.force_2d(lines)
+    found = []
+    for column, side in ((left, "gauche"), (right, "droite")):
+        values = pa.array(column.array, ISLAND_TYPE)
+        lane = pd.Series(values.field("type").to_pandas()).eq(SERVICE_LANE)
+        lane = lane.fillna(False).to_numpy(bool)
+        at = np.flatnonzero(lane & values.is_valid().to_numpy(False))
+        table = pd.DataFrame({"line": at, "side": side})
+        table["id"] = values.field("id").to_pandas().to_numpy()[at]
+        table["ecart"] = values.field("ecart").to_pandas().to_numpy()[at]
+        found.append(table)
+    found = pd.concat(found, ignore_index=True).astype({"id": "int64"})
+    low = importance[found["line"].to_numpy()] >= LANE
+    lanes, mains = found[low].drop(columns="side"), found[~low]
+    if not len(lanes):
+        return pd.arrays.ArrowExtensionArray(pa.nulls(len(lines), LANE_TYPE))
+
+    pairs = lanes.merge(mains[["line", "side", "id"]], on="id", suffixes=("", "_main"))
+    middle = shapely.line_interpolate_point(
+        lines[pairs["line"].to_numpy()], 0.5, normalized=True
+    )
+    pairs["far"] = shapely.distance(middle, lines[pairs["line_main"].to_numpy()])
+    pairs = pairs.sort_values(["line", "far"], kind="stable")
+    rows = pairs.drop_duplicates("line").assign(role=SERVICE_LANE)
+
+    # the links: an end on a lane, the other on a main street of the same island
+    names = names.astype("string").fillna("").to_numpy(str)
+    other = cars & (shapely.length(lines) <= PARALLEL_DISTANCE)
+    other[found["line"].to_numpy()] = False
+    links = np.flatnonzero(other)
+    ends = pd.DataFrame(
+        {
+            "link": np.r_[links, links],
+            "node": np.r_[source[links], target[links]],
+            "opposite": np.r_[target[links], source[links]],
+        }
+    )
+
+    def nodes(table: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+        at = table["line"].to_numpy()
+        both = pd.concat([table[columns]] * 2, ignore_index=True)
+        return both.assign(node=np.r_[source[at], target[at]]).drop_duplicates()
+
+    links = ends.merge(nodes(lanes, ["line", "id", "ecart"]), on="node")
+    links = links.merge(
+        nodes(mains, ["line", "side", "id"]),
+        left_on=["opposite", "id"],
+        right_on=["node", "id"],
+        suffixes=("", "_main"),
+    )
+    # a link with another name is the end of the street that crosses the lane
+    name = names[links["link"].to_numpy()]
+    links = links[(name == "") | (name == names[links["line_main"].to_numpy()])]
+    # several main streets may meet at the end of the link: first that of the lane
+    main = rows.set_index("line")["line_main"].reindex(links["line"]).to_numpy()
+    links["other"] = links["line_main"].to_numpy() != main
+    links = links.drop(columns="line").rename(columns={"link": "line"})
+    links = links.sort_values(["line", "other", "ecart", "line_main"], kind="stable")
+    rows = pd.concat([rows, links.drop_duplicates("line").assign(role=LINK)])
+
+    rows = rows.set_index("line")
+    main = pd.Series(pd.NA, rows.index, dtype="Int64")
+    if cleabs is not None:
+        main[:] = cleabs.iloc[rows["line_main"].to_numpy()].astype("Int64").array
+    rows = rows.assign(main=main).reindex(range(len(lines)))
+    return pd.arrays.ArrowExtensionArray(
+        pa.StructArray.from_arrays(
+            [
+                pa.array(rows["role"], pa.string(), from_pandas=True),
+                pa.array(rows["main"], pa.int64(), from_pandas=True),
+                pa.array(rows["side"], pa.string(), from_pandas=True),
+                pa.array(rows["ecart"], pa.float64(), from_pandas=True),
+            ],
+            fields=list(LANE_TYPE),
+            mask=pa.array(rows["role"].isna().to_numpy()),
+        )
+    )
 
 
 def square_cores(lines: np.ndarray, left, right) -> list:
