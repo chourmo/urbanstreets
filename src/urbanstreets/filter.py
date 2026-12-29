@@ -985,6 +985,14 @@ class BDTopoFilter(BDTopoData):
             options.short_detour,
             len(self.data),
         )
+        self.logger.info(
+            "bike_paths: %d of %d paths between the points of the roads facing the "
+            "bike paths left, %d roads cut; %d sentiers left not bike paths",
+            c["facing_accepted"],
+            c["facing_paths"],
+            c["road_cuts"],
+            c.get("sentiers_left", 0),
+        )
         if c["dropped_cleabs"]:
             self.logger.debug(
                 "bike_paths: dropped cleabs %s",
@@ -996,7 +1004,7 @@ class BDTopoFilter(BDTopoData):
                 ", ".join(str(x) for x in c["short_cleabs"]),
             )
         short = c["short_links"] + c["short_dead_ends"]
-        added = c["arcs_added"] + c["departure_cuts"]
+        added = c["arcs_added"] + c["departure_cuts"] + c["road_cuts"]
         assert len(self.data) == before - c["arcs_dropped"] + added - short
 
     def transfer_bus_ways(self, options: BikePathOptions) -> None:

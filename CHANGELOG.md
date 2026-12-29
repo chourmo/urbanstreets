@@ -6,6 +6,14 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- **output** Bike paths: those of BD TOPO that leave a road between two of its
+  nodes, or end on a side road, are transferred too. The road is cut at the point
+  facing their nodes, 20 m away at most. New options `facing` and
+  `facing_distance`; `facing=False` turns it off.
+- **output** Bike paths: the sentiers along a road that are not transferred get
+  their detailed nature back, instead of staying `Mixte`.
+- **output** Bike paths and bus ways: a path that is the only link to a road is
+  kept, the road was cut off from the network.
 - **output** Roundabout branches: two branches on the same bridge are merged (they
   were refused as soon as an arc was off the ground), and so are the wide splitter
   islands, longer or wider than the limits, when the branches leave the road side

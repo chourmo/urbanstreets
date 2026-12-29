@@ -28,6 +28,12 @@ from urbanstreets.thresholds import (
     PARALLEL_DISTANCE,
 )
 
+# columns of the sentiers compared as bike paths, during the transfer
+FLAGGED, ORIGINAL = "_sentier_lateral", "_nature_detaillee"
+# counts of the last pass added to those of the other passes
+SUMMED = ["arcs_dropped", "connectors_dropped", "km_dropped", "dropped_cleabs"]
+SUMMED += ["lanes", "lanes_kept", "two_way", "reconnected", "split", "arcs_added"]
+
 
 @dataclass
 class BikePathOptions:
@@ -75,12 +81,21 @@ class BikePathOptions:
         least this length, in metres, then leaves it over at least this length,
         is cut where it leaves the road: the part along the road can be
         transferred alone; 0 for no cut.
+    facing : bool, default True
+        After the other passes, the bike paths left are compared again, between
+        the points of the roads facing their nodes: a bike path often leaves a
+        road between two of its nodes, or ends on a side road. The road is cut
+        there, for the bike lane to stop with the bike path. Not for the sentiers.
+    facing_distance : float, default 20
+        Largest distance in meters between a node and the point of the road facing
+        it: farther, the bike path is often on its own route.
     sentiers : bool, default True
         Sentiers that run along a road are bike paths (nature_detaillee set to
         ``Mixte``), and transferred as such: closed to cars, open to bikes, and
         within sentier_distance of a road of the same name, or, without name,
         within unnamed_distance of a road, over sentier_cover of their length.
-        The roads that get one are opened to walk.
+        The roads that get one are opened to walk; the sentiers that are not
+        transferred get their detailed nature back.
     sentier_distance : float, default 40.0
         Distance in metres of a named sentier to the road of the same name.
     unnamed_distance : float, default 15.0
@@ -100,6 +115,8 @@ class BikePathOptions:
     short_length: float = MIN_LENGTH
     short_detour: float = 30.0
     departure_length: float = MIN_LENGTH
+    facing: bool = True
+    facing_distance: float = 20
     sentiers: bool = True
     sentier_distance: float = PARALLEL_DISTANCE
     unnamed_distance: float = 15.0
@@ -196,7 +213,9 @@ def transfer_bike_paths(
     path runs along at least ``path_cover`` of its length (``angle``,
     ``cover``). Then, for k up to ``skip``, the paths that run past k entries
     and have a bike path not transferred yet are compared the same way: a bike
-    path refused alone is often transferred with its neighbour.
+    path refused alone is often transferred with its neighbour. At last, with
+    ``facing``, the bike paths left (not the sentiers) are compared the same way
+    between the points of the roads facing their nodes, where the roads are cut.
 
     The bike paths of the kept paths are dropped, with the connectors left
     without bike path. Each road of a kept path that the bike path runs along
@@ -238,12 +257,16 @@ def transfer_bike_paths(
     """
     opt = options or BikePathOptions()
     flagged = 0
+    nature = schema.nature_detaillee
     if kind == "bike" and opt.sentiers:
         lateral = flag_lateral_sentiers(df, schema, opt)
         flagged = len(lateral)
         if flagged:
             df = df.copy()
-            df.loc[df.index[lateral], schema.nature_detaillee] = schema.bike_paths[1]
+            # their detailed nature is given back to the sentiers left
+            df[FLAGGED] = np.isin(np.arange(len(df)), lateral)
+            df[ORIGINAL] = df[nature]
+            df.loc[df.index[lateral], nature] = schema.bike_paths[1]
     df, departures, cuts = _cut_departures(df, schema, opt, kind)
     net = _Network(df, schema, kind)
     net.departures = departures
@@ -256,24 +279,62 @@ def transfer_bike_paths(
     if not net.dedicated.any():
         return df, counts | _empty_counts()
     counts["departures"] = len(departures)
+    data, found = _transfer(df, net, opt, cuts, opt.skip, inspect)
+    counts |= found
+    counts |= {"facing_paths": 0, "facing_accepted": 0, "road_cuts": 0}
+    if kind == "bike" and opt.facing:
+        data, found = _transfer_facing(data, schema, opt, inspect)
+        counts["facing_paths"] = found.pop("paths", 0)
+        counts["facing_accepted"] = found.pop("accepted", 0)
+        counts["road_cuts"] = found.pop("cuts", 0)
+        for key in SUMMED:
+            counts[key] = counts[key] + found.get(key, type(counts[key])())
+        if inspect and "candidates" in found:
+            tables = [counts["candidates"], found["candidates"]]
+            counts["candidates"] = pd.concat(tables, ignore_index=True)
+    if kind == "bike":
+        data, short = _drop_short_links(data, schema, opt)
+        counts |= short
+    else:
+        counts |= {"short_links": 0, "short_dead_ends": 0, "short_cleabs": []}
+    if flagged:
+        left = data.index[data[FLAGGED].to_numpy(bool)]
+        data.loc[left, nature] = data.loc[left, ORIGINAL]
+        data = data.drop(columns=[FLAGGED, ORIGINAL])
+        counts["sentiers_left"] = len(left)
+    return data, counts
 
+
+def _transfer(
+    df: gpd.GeoDataFrame,
+    net: "_Network",
+    opt: BikePathOptions,
+    cuts: dict | None,
+    skip: int,
+    inspect: bool,
+    first_pass: int = 0,
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """Compare the paths between the entries of net and transfer the similar ones;
+    cuts are the arcs cut before, joined again when no part is transferred"""
+    schema = net.schema
+    counts = {}
     net.max_distance = opt.max_distance
     entry_of, link_len, connectors = net.entries(opt.snap)
-    candidates = net.candidate_paths(entry_of, link_len, connectors, opt.skip)
+    candidates = net.candidate_paths(entry_of, link_len, connectors, skip)
     first = candidates.loc[candidates["inside"] == 0].reset_index(drop=True)
     counts["paths"] = len(first)
     accepted, refused, lanes = net.compare(first, opt)
     counts |= refused
-    records = [net.candidates(first, 0)] if inspect else None
+    records = [net.candidates(first, first_pass)] if inspect else None
     counts["skip_paths"] = counts["skip_accepted"] = 0
-    for k in range(1, opt.skip + 1):
+    for k in range(1, skip + 1):
         done = set(np.concatenate([b for b, _ in accepted] or [[]]).tolist())
         later = candidates.loc[candidates["inside"] == k]
         new = [not done.issuperset(arcs) for arcs in later["arcs"]]
         later = later.loc[new].reset_index(drop=True)
         more, _, more_lanes = net.compare(later, opt)
         if inspect:
-            records.append(net.candidates(later, k))
+            records.append(net.candidates(later, first_pass + k))
         counts["skip_paths"] += len(later)
         counts["skip_accepted"] += len(more)
         accepted, lanes = accepted + more, lanes + more_lanes
@@ -296,19 +357,94 @@ def transfer_bike_paths(
     )
     counts |= reconnected
     removed = df.index[drop].union(split)
-    # cut arcs with no part transferred are joined again
-    joined, parts, kept_cuts = _join_unused_cuts(
-        data, schema, cuts, removed, road_parts
+    # cut arcs with no part transferred, nor on a similar path (a new lane, open
+    # to walk), are joined again
+    roads = [np.asarray(r, dtype="int64") for _, r in accepted]
+    changed = df.index[np.unique(np.concatenate(roads or [[]])).astype(int)]
+    joined, parts, counts["departure_cuts"] = _join_unused_cuts(
+        data, schema, cuts, removed, road_parts, changed
     )
-    counts["departure_cuts"] = kept_cuts
     # one copy of the frame for all the changes
     data = pd.concat([data.drop(index=removed.union(parts)), road_parts, joined])
-    if kind == "bike":
-        data, short = _drop_short_links(data, schema, opt)
-        counts |= short
-    else:
-        counts |= {"short_links": 0, "short_dead_ends": 0, "short_cleabs": []}
     return data, counts
+
+
+def _transfer_facing(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, opt: BikePathOptions, inspect: bool
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """Compare again the bike paths left, but the sentiers, between the points of
+    the roads facing the ends of their arcs: at each node, the nearest road within
+    facing_distance that runs along the bike path (angle), cut there unless one of its
+    ends is closer than snap. The node of a side road faces the road too"""
+    dedicated, target = _dedicated_masks(df, schema, "bike")
+    if FLAGGED in df:
+        dedicated &= ~df[FLAGGED].to_numpy(bool)
+    paths, roads = np.flatnonzero(dedicated), np.flatnonzero(target)
+    if not len(paths) or not len(roads):
+        return df, {}
+    arcs = _Arcs(df, schema)
+    node = np.r_[arcs.src[paths], arcs.tgt[paths]]
+    ends = pd.DataFrame({"node": node, "path": np.r_[paths, paths]})
+    ends["end"] = np.repeat([0, -1], len(paths))
+    line, last = arcs.geo[ends["path"]], (ends["end"] == -1).to_numpy()
+    point = shapely.get_point(line, ends["end"].to_numpy())
+    i, j = shapely.STRtree(arcs.geo[roads]).query(
+        point, predicate="dwithin", distance=opt.facing_distance
+    )
+    if not len(i):
+        return df, {}
+    road = roads[j]
+    pos = shapely.line_locate_point(arcs.geo[road], point[i])
+    # directions of the road there, and of the 10 m of the bike path at this end
+    size = arcs.length[ends["path"]]
+    at = np.where(last, size, 0.0)
+    inward = np.where(last, np.maximum(size - 10, 0), np.minimum(size, 10))
+    way = _move(line, at, inward)[i]
+    along = _move(
+        arcs.geo[road],
+        np.maximum(pos - 2, 0),
+        np.minimum(pos + 2, arcs.length[road]),
+    )
+    cross = np.abs(way[:, 0] * along[:, 1] - way[:, 1] * along[:, 0])
+    angle = np.degrees(np.arctan2(cross, np.abs((way * along).sum(axis=1))))
+    found = pd.DataFrame({"node": ends["node"].to_numpy()[i], "road": road, "pos": pos})
+    found["distance"] = shapely.distance(arcs.geo[road], point[i])
+    found = found[angle <= opt.angle].sort_values(["distance", "road"], kind="stable")
+    found = found.drop_duplicates("node").sort_values(["road", "pos"], kind="stable")
+    if found.empty:
+        return df, {}
+
+    # an end of the road, else a cut, the same one for the points closer than snap
+    road, pos = found["road"].to_numpy(), found["pos"].to_numpy()
+    at_src = pos <= opt.snap
+    at_tgt = ~at_src & (arcs.length[road] - pos <= opt.snap)
+    facing = np.where(at_src, arcs.src[road], arcs.tgt[road])
+    cut = np.flatnonzero(~at_src & ~at_tgt)
+    cuts = None
+    if len(cut):
+        # sorted by road and position: a new cut on another road, or farther
+        # than snap from the previous point
+        start = np.r_[True, np.diff(road[cut]) != 0]
+        start[1:] |= np.diff(pos[cut]) > opt.snap
+        arc, where = road[cut][start], pos[cut][start]
+        new = int(max(arcs.src.max(), arcs.tgt.max())) + 1 + np.arange(len(arc))
+        facing[cut] = new[np.cumsum(start) - 1]
+        df, cuts = _split_arcs(df, schema, arc, where, new)
+    net = _Network(df, schema)
+    if FLAGGED in df:
+        net.dedicated &= ~df[FLAGGED].to_numpy(bool)
+    net.facing = pd.Series(facing, index=found["node"].to_numpy(), dtype="int64")
+    data, counts = _transfer(df, net, opt, cuts, 1, inspect, opt.skip + 1)
+    counts["cuts"] = counts.pop("departure_cuts")
+    counts["paths"] += counts["skip_paths"]
+    counts["accepted"] += counts["skip_accepted"]
+    return data, counts
+
+
+def _move(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """Vectors between two positions along each line"""
+    points = [shapely.line_interpolate_point(lines, x) for x in (start, end)]
+    return shapely.get_coordinates(points[1]) - shapely.get_coordinates(points[0])
 
 
 def _cut_departures(
@@ -481,11 +617,12 @@ def _join_unused_cuts(
     cuts: dict | None,
     removed: pd.Index,
     added: gpd.GeoDataFrame,
+    changed: pd.Index,
 ) -> tuple:
-    """Join again the parts of a cut arc when they are all kept (not in removed)
-    and their cut nodes meet no other arc (in data without removed, with added);
-    returns the joined rows, the labels of their parts and the number of cuts
-    kept"""
+    """Join again the parts of a cut arc when they are all kept (not in removed),
+    without change (not in changed), and their cut nodes meet no other arc (in
+    data without removed, with added); returns the joined rows, the labels of
+    their parts and the number of cuts kept"""
     none = (data.iloc[:0], data.index[:0])
     if cuts is None or not len(cuts["parts"]):
         return *none, 0
@@ -499,7 +636,7 @@ def _join_unused_cuts(
             added[sc.target],
         ]
     ).value_counts()
-    removed_set = set(removed.tolist())
+    removed_set = set(removed.tolist()) | set(changed.tolist())
     join = np.array(
         [
             not any(p in removed_set for p in parts)
@@ -628,6 +765,9 @@ def _empty_counts() -> dict:
         "short_cleabs": [],
         "departures": 0,
         "departure_cuts": 0,
+        "facing_paths": 0,
+        "facing_accepted": 0,
+        "road_cuts": 0,
     }
 
 
@@ -746,6 +886,13 @@ class _Network:
         entry = pd.concat([entry, pd.Series(c["r"].to_numpy(), index=c["p"])])
         link = pd.concat([link, pd.Series(c["len"].to_numpy(), index=c["p"])])
 
+        # points of the roads facing the nodes of the bike paths left, before the
+        # road nodes: a bike path often ends on a side road
+        facing = getattr(self, "facing", pd.Series(dtype="int64"))
+        entry = pd.concat([entry[~entry.index.isin(facing.index)], facing])
+        link = link[~link.index.isin(facing.index)]
+        link = pd.concat([link, pd.Series(0.0, index=facing.index)])
+
         # free bike path ends close to a road node
         paths = np.setdiff1d(ded, connectors)
         degree = pd.Series(np.concatenate([self.src[paths], self.tgt[paths]]))
@@ -853,8 +1000,29 @@ class _Network:
             },
             columns=columns,
         )
-        res = res.sort_values("length", kind="stable")
+        res = res.loc[~self._only_link(res)].sort_values("length", kind="stable")
         return res.drop_duplicates(["inside", "u", "v"]).reset_index(drop=True)
+
+    def _only_link(self, paths: pd.DataFrame) -> np.ndarray:
+        """Paths that meet a road joined to the roads of their ends by bike paths
+        only: without them, this road would leave the network"""
+        if paths.empty:
+            return np.zeros(0, dtype=bool)
+        rest = np.flatnonzero(~self.dedicated)
+        part = pg.PandasGraph(
+            pd.Series(self.src[rest]), pd.Series(self.tgt[rest]), directed=False
+        ).components()
+        arcs = paths["arcs"].tolist()
+        path = np.repeat(np.arange(len(arcs)), [len(a) for a in arcs])
+        arcs = np.concatenate(arcs).astype(int)
+        path, node = np.r_[path, path], np.r_[self.src[arcs], self.tgt[arcs]]
+        on_road = np.isin(node, self.road_nodes)
+        path, node = path[on_road], node[on_road]
+        other = (
+            part.reindex(node).to_numpy()
+            != (part.reindex(paths["u"].to_numpy()).to_numpy()[path])
+        )
+        return np.bincount(path[other], minlength=len(paths)) > 0
 
     # ------------------------------------------------------------------------------
     # comparison
