@@ -2,6 +2,7 @@ import logging
 
 from . import inspection
 from .filter import BDTopoFilter
+from .ground import Ground
 from .junctions import JunctionOptions
 from .logs import LOGGER, report
 from .parser import BDTopoParser
@@ -13,6 +14,7 @@ __all__ = [
     "BDTopoFilter",
     "BDTopoParser",
     "BDTopoRouteSchema",
+    "Ground",
     "JunctionOptions",
     "Streets",
     "inspection",

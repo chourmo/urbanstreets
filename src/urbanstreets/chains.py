@@ -155,6 +155,34 @@ def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
     return shapely.intersection(polygon, areas)
 
 
+def member_limits(
+    limits: pd.DataFrame, arcs: np.ndarray, lines: np.ndarray, members: pd.DataFrame
+) -> pd.DataFrame:
+    """The limits of facade_polygons given back to the streets the rows are made of.
+
+    arcs are the street of each row, lines and members come from join_streets. Adds
+    ``arc``, and turns ``side`` for a street read backwards."""
+    row = limits["row"].to_numpy(int)
+    arc, side = arcs[row], limits["side"].to_numpy()
+    if len(members):
+        # the members are sorted by row then start: a single increasing key
+        parts = members.sort_values(["row", "start"])
+        owner, start = parts["row"].to_numpy(int), parts["start"].to_numpy(float)
+        line = parts["line"].to_numpy()
+        at = shapely.line_interpolate_point(lines[owner], start)
+        gap = [shapely.distance(at, shapely.get_point(line, end)) for end in (0, -1)]
+        back = gap[0] > gap[1]
+        size = max(start.max(), limits["position"].max()) + 1
+        found = np.searchsorted(
+            owner * size + start, row * size + limits["position"].to_numpy(), "right"
+        )
+        found = np.maximum(found - 1, 0)
+        mine = owner[found] == row
+        arc = np.where(mine, parts["arc"].to_numpy(int)[found], arc)
+        side = np.where(mine & back[found], -side, side)
+    return limits.assign(arc=arc, side=side)
+
+
 def split_streets(
     polygons: np.ndarray,
     rows: np.ndarray,

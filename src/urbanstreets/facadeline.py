@@ -11,6 +11,7 @@ import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
 from urbanstreets.geometry import THREADS, union
+from urbanstreets.ground import MINIMUM, Ground, ground_limits
 from urbanstreets.utils import ranks
 
 logger = logging.getLogger(__name__)
@@ -217,9 +218,9 @@ def _side_shapes(
 
 def _block(
     lines: np.ndarray, table: pd.DataFrame, options: dict
-) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
-    """Ends of the streets of a block, row number in table and polygons
-    from the axis to the facades"""
+) -> tuple[pd.DataFrame, pd.DataFrame | None, np.ndarray, np.ndarray]:
+    """Ends of the streets of a block, limits read with the ground, row number in
+    table and polygons from the axis to the facades"""
     step, length, gap = (options[x] for x in ("step", "length", "gap"))
     both = gh.perpendicular_rays(
         gpd.GeoSeries(lines), step, length, fit=True, tangent=1.0, geometry=False
@@ -237,7 +238,7 @@ def _block(
         found = np.searchsorted(key, table["arc"].to_numpy()[row] * 2 + ratio, "right")
         square = places["value"].notna().to_numpy()[found - 1]
 
-    ends, rows, shapes = [], [], []
+    ends, limits, rows, shapes = [], [], [], []
     for side in (1, -1):
         mini = table[side].to_numpy()[row]
         use = np.flatnonzero(~np.isnan(mini))
@@ -267,7 +268,28 @@ def _block(
         wall &= ~_isolated(wall, g, gap / step)
         distance, wall = _bridge_openings(distance, wall, g, step, options["opening"])
         wall &= ~square[use]
-        facade = o + np.where(wall, distance, mini)[:, None] * n
+        limit = np.where(wall, distance, mini)
+        if options["ground"] is not None:
+            ring = table["ring"].to_numpy()[g]
+            limit, source = ground_limits(
+                *(o, n, g, mini, distance, wall, square[use] | ring, step),
+                *(options["ground"], options["crs"]),
+            )
+            # a limit read in an image bounds the junctions as a facade does
+            wall = wall | (source != MINIMUM)
+            limits.append(
+                pd.DataFrame(
+                    {
+                        "row": table["arc"].to_numpy()[g],
+                        "side": side,
+                        "position": table["begin"].to_numpy()[g] + position[use],
+                        "limit": limit,
+                        "source": source,
+                        "square": square[use],
+                    }
+                )
+            )
+        facade = o + limit[:, None] * n
 
         owner, shape = _side_shapes(o, facade, g)
         rows.append(owner)
@@ -290,7 +312,8 @@ def _block(
                     }
                 )
             )
-    return pd.concat(ends), np.concatenate(rows), np.concatenate(shapes)
+    limits = pd.concat(limits) if limits else None
+    return pd.concat(ends), limits, np.concatenate(rows), np.concatenate(shapes)
 
 
 def facade_polygons(
@@ -304,7 +327,8 @@ def facade_polygons(
     length: float = 30.0,
     gap: float = 10.0,
     opening: float = 50.0,
-) -> tuple[np.ndarray, pd.DataFrame, np.ndarray]:
+    ground: Ground | None = None,
+) -> tuple[np.ndarray, pd.DataFrame, np.ndarray, pd.DataFrame | None]:
     """Polygons of the streets up to the line of their facades, see
     Streets.right_of_way.
 
@@ -315,7 +339,8 @@ def facade_polygons(
     table : pandas.DataFrame
         One row per line: ``arc`` (number of the street), ``begin`` (length cut at
         its start), ``full`` (length before the cuts) and the minimum width of
-        each side, ``1`` and ``-1`` (NaN for a side without polygon).
+        each side, ``1`` and ``-1`` (NaN for a side without polygon); with ground,
+        ``ring`` too, True for the roundabouts, which do not use it.
     obstacles : geopandas.GeoSeries
         What bounds the streets.
     places : pandas.DataFrame or None
@@ -323,15 +348,19 @@ def facade_polygons(
     parallel, parallel_mini : numpy.ndarray
         Axes of the streets which may stop a facade measure, and their half
         widths, left and right in columns.
+    ground : Ground, optional
+        Images that bound the sides without regular facades.
 
     Returns
     -------
-    tuple[numpy.ndarray, pandas.DataFrame, numpy.ndarray]
+    tuple
         One geometry per line, None without area; the ends of the sides of the
-        streets; the obstacles that are not over a street.
+        streets; the obstacles that are not over a street; and with ground, the
+        limits: ``row`` (arc in table), ``side``, ``position``, ``limit``,
+        ``source`` (see ground_limits) and ``square``.
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
-    options["opening"] = opening
+    options |= {"opening": opening, "ground": ground, "crs": obstacles.crs}
     options["axes"] = street_axes(parallel, parallel_mini)
     options["caster"] = gh.RayCaster(obstacles)
     # what crosses the axis of a street is over it and does not bound it
@@ -346,9 +375,9 @@ def facade_polygons(
 
     def facades(start):
         part = slice(start, start + BLOCK)
-        found, rows, pieces = _block(lines[part], table.iloc[part], options)
+        found, limits, rows, pieces = _block(lines[part], table.iloc[part], options)
         res[part] = union(pieces, rows, len(lines[part]), threads=1)
-        return found
+        return found, limits
 
     def cut(start):
         part = slice(start, start + BLOCK)
@@ -367,10 +396,13 @@ def facade_polygons(
     # GEOS and numpy release the lock of Python; each block writes its own rows
     starts = range(0, len(lines), BLOCK)
     with ThreadPoolExecutor(THREADS) as pool:
-        ends = list(pool.map(facades, starts))
+        found = list(pool.map(facades, starts))
 
-    ends = pd.concat(ends, ignore_index=True)
+    ends = pd.concat([x for x, _ in found], ignore_index=True)
+    limits = None
+    if ground is not None:
+        limits = pd.concat([x for _, x in found if x is not None], ignore_index=True)
 
     with ThreadPoolExecutor(THREADS) as pool:
         list(pool.map(cut, starts))
-    return res, ends, solid
+    return res, ends, solid, limits
