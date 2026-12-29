@@ -12,8 +12,9 @@ while the node reached has two arcs open to cars. A pair is merged when V is
 joined to the ring by exactly one entry and one exit and nothing else, V has an
 approach road open both ways (a triangle) or several other roads (a junction),
 no other road meets the ring between b and a, the longest branch and the
-distance between the branches are small enough, both branches have the same
-access and level. Approach roads one way only are left for the merging of dual
+distance between the branches are small enough or the branches leave V side by
+side, both branches have the same access and the same levels, such as a bridge
+under both. Approach roads one way only are left for the merging of dual
 carriageways.
 """
 
@@ -44,9 +45,18 @@ class RoundaboutOptions:
     long_distance : float, default 12.0
         Maximum mean distance, in metres, between the branches of a pair longer
         than max_length: separate roads that only meet at V are refused. 0 to
-        refuse every pair longer than max_length.
+        refuse every pair longer than max_length, but the wide ones.
     max_distance : float, default 40.0
         Maximum Hausdorff distance, in metres, between the two branches.
+    wide_angle : float, default 40.0
+        Largest angle at V, in degrees, between the branches of a pair above the
+        limits of long_distance or max_distance that is merged all the same: a
+        wide splitter island. The branches of a loop, around a car park or a
+        housing estate, leave V in other directions. 0 to refuse them all.
+    wide_mean : float, default 20.0
+        Maximum mean distance, in metres, between the branches of such a pair.
+    wide_distance : float, default 60.0
+        Maximum Hausdorff distance, in metres, between them.
     snap : float, default 3.0
         A new node closer than this distance, in metres, to an existing node
         of the same line is replaced by this node: the point of the ring where
@@ -59,6 +69,9 @@ class RoundaboutOptions:
     max_length: float = 100.0
     max_distance: float = PARALLEL_DISTANCE
     long_distance: float = 12.0
+    wide_angle: float = 40.0
+    wide_mean: float = 20.0
+    wide_distance: float = 60.0
     snap: float = NODE_SNAP
     max_arcs: int = 20
 
@@ -373,12 +386,22 @@ class _Network:
         entry = self.branch_lines(pairs["branch_e"].to_numpy())
         exit_ = self.branch_lines(pairs["branch_x"].to_numpy())
         long = np.maximum(pairs["len_e"], pairs["len_x"]) > options.max_length
-        refuse(long & (_mean_distance(entry, exit_) > options.long_distance), "length")
+        mean = _mean_distance(entry, exit_)
+        gap = shapely.hausdorff_distance(entry, exit_)
+        # wide splitter islands: the branches leave V side by side
+        wide = (_angle(entry, exit_) <= options.wide_angle) & (
+            mean <= options.wide_mean
+        )
+        wide &= gap <= options.wide_distance
+        refuse(long & (mean > options.long_distance) & ~wide, "length")
 
-        # same level and access along both branches
+        # same levels and access along both branches
         arcs = self.pair_arcs(pairs)
         level = self.df[sc.position_sol].to_numpy(dtype="float64", na_value=0)
-        bad = pd.Series(level[arcs["arc"]] != 0).groupby(arcs["pair"].to_numpy()).any()
+        levels = pd.crosstab(
+            [arcs["pair"].to_numpy(), level[arcs["arc"]]], arcs["side"].to_numpy()
+        )
+        bad = levels.eq(0).any(axis=1).groupby(level=0).any()
         refuse(bad.reindex(pairs.index, fill_value=False).to_numpy(), "level")
         access = [sc.acces_vl, sc.acces_transit, sc.acces_velo, sc.acces_pieton]
         values = self.df[access].iloc[arcs["arc"].to_numpy()].astype("string")
@@ -386,8 +409,7 @@ class _Network:
         differ = values.groupby(arcs["pair"].to_numpy()).nunique() > 1
         refuse(differ.reindex(pairs.index, fill_value=False).to_numpy(), "access")
 
-        gap = shapely.hausdorff_distance(entry, exit_)
-        refuse(gap > options.max_distance, "gap")
+        refuse((gap > options.max_distance) & ~wide, "gap")
 
         # the middle line of the branches, from V, and where it meets the ring
         median = gh.median_line(
@@ -843,6 +865,14 @@ class _Network:
                 dtype=df[col].dtype,
             )
 
+        # level of the longest part of the branches
+        level = df[sc.position_sol].iloc[a].reset_index(drop=True)
+        part = pd.DataFrame({"pair": pair, "level": level, "length": self.length[a]})
+        part = part.groupby(["pair", "level"], dropna=False)["length"].sum()
+        part = part.reset_index().sort_values("length", kind="stable")
+        part = part.drop_duplicates("pair", keep="last").set_index("pair")["level"]
+        out[sc.position_sol] = part.reindex(range(m)).to_numpy()
+
         # lowest speed of the branches
         speed = df[sc.vitesse_vl].iloc[a].reset_index(drop=True)
         out[sc.vitesse_vl] = speed.groupby(pair).min().reindex(range(m)).to_numpy()
@@ -914,6 +944,20 @@ def _mean_distance(a: np.ndarray, b: np.ndarray, n: int = 20) -> np.ndarray:
         )
         res += shapely.distance(points, to[:, None]).mean(axis=1)
     return res / 2
+
+
+def _angle(a: np.ndarray, b: np.ndarray, reach: float = 15.0) -> np.ndarray:
+    """Angle in degrees between the starts of the lines a and b, in the direction
+    of the point reach metres away, or of the middle of a short line"""
+    move = []
+    for lines in (a, b):
+        far = np.minimum(reach, shapely.length(lines) / 2)
+        start = shapely.get_coordinates(shapely.get_point(lines, 0))
+        end = shapely.get_coordinates(shapely.line_interpolate_point(lines, far))
+        move.append(end - start)
+    one, two = move
+    cross = np.abs(one[:, 0] * two[:, 1] - one[:, 1] * two[:, 0])
+    return np.degrees(np.arctan2(cross, (one * two).sum(axis=1)))
 
 
 def _replace_last(lines: np.ndarray, points: np.ndarray) -> np.ndarray:

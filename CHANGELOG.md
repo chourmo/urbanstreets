@@ -6,6 +6,11 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- **output** Roundabout branches: two branches on the same bridge are merged (they
+  were refused as soon as an arc was off the ground), and so are the wide splitter
+  islands, longer or wider than the limits, when the branches leave the road side
+  by side. New options `wide_angle`, `wide_mean` and `wide_distance`;
+  `wide_angle=0` keeps `max_length` and `max_distance` strict.
 - `Streets.add_islands`: new column `contre_allee` {role, principale, cote, ecart},
   the service lanes and the short links to their main street. They stay in the
   network: `strokes(mask=streets.data["contre_allee"].isna())` leaves them out.
