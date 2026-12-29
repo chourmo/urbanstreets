@@ -33,13 +33,13 @@ They are explained in [Facades and right-of-way](tutorials/facades.md) and [Roun
 
 **Merged arcs.** An arc is often made of several BD TOPO arcs, listed in `troncons`. A column keeps one value for the whole arc: the value of the longest part, or `True` if it is true on a part of it. `lineaire` has the details, see [Reading the file](tutorials/reading.md#values-along-an-arc). `restriction` keeps the smallest height, weight, width and length allowed along the arc.
 
-**Ids.** `cleabs` is a BD TOPO id, to join other data. It is unique in the parser and without the merging steps, not in the network: these steps cut some BD TOPO arcs at a new node, and each part keeps the `cleabs` of the arc. On R93, 9,034 of the 703,852 arcs share theirs with another part, never with an arc drawn over them:
+**Ids.** `cleabs` is a unique id of the arc in the network, and nearly always a BD TOPO id. The merging steps cut some BD TOPO arcs at a new node, so that several arcs hold a part of the same one. An arc is named, in this order, by:
 
-- 5,036 are parts of a roundabout ring, cut nearly always where the merged entry and exit now meet it (`roundabouts`);
-- 3,548 are parts of a road merged with its other carriageway, or of an arc cut where the merged section starts or ends (`dual_carriageways`);
-- 450 are other arcs, such as roads cut where a bike path or a bus way now meets them (`bike_paths`, `bus_ways`).
+1. the smallest `cleabs` of its BD TOPO arcs that are not cut between several arcs;
+2. when it is only made of parts, the smallest `cleabs` of which it has the longest part among such arcs;
+3. a negative number (-1, -2…) when no `cleabs` is left: 2,374 of the 703,852 arcs of R93, half of them shorter than 12 m. These numbers change with each run of the filter.
 
-Use the index of the GeoDataFrame to tell the arcs apart.
+To join data of BD TOPO, use `troncons`, which lists all the BD TOPO arcs of an arc and is always filled for the negative numbers. The sub-arcs of `split_linear` keep the `cleabs` of their arc: it is not unique there.
 
 **Speeds.** `vitesse_moyenne_vl` is at least 10 km/h on every street open to cars or buses. Restricted and bus only streets have no speed in BD TOPO: they get the one of its rules (by nature, importance and urban area).
 

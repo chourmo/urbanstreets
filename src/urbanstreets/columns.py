@@ -63,8 +63,10 @@ _NETWORK = {
         "petite d'un arc fusionné"
     },
     "cleabs": {
-        "description": "Le plus petit cleabs des tronçons BD TOPO de l'arc ; les "
-        "parties d'un tronçon coupé par une fusion ont le même"
+        "description": "Identifiant unique de l'arc : le cleabs d'un de ses tronçons "
+        "BD TOPO, le plus petit qui n'est pas coupé entre plusieurs arcs ; un nombre "
+        "négatif pour un morceau de tronçon dont le cleabs nomme un autre arc, avec "
+        "ses tronçons dans troncons"
     },
     "commune_gauche": {
         "description": "Code INSEE de la commune à gauche de l'arc",

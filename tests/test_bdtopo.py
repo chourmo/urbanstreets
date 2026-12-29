@@ -2,7 +2,7 @@
 
 Run with `pixi run test-bdtopo`, with the path of a BDTopo geopackage
 in the URBANSTREETS_BDTOPO environment variable. A whole region takes about
-20 seconds.
+a minute.
 """
 
 import os
@@ -49,23 +49,6 @@ def endpoints(geometry, index: int) -> np.ndarray:
     return np.c_[shapely.get_x(points), shapely.get_y(points)]
 
 
-@pytest.fixture(scope="session")
-def node_coords(parsed) -> pd.DataFrame:
-    """Node coordinates: first point of the arcs leaving it, last point of those
-    reaching it."""
-    nodes = pd.concat(
-        [
-            pd.DataFrame(endpoints(parsed.geometry, 0), columns=["x", "y"]).assign(
-                node=parsed[S].to_numpy()
-            ),
-            pd.DataFrame(endpoints(parsed.geometry, -1), columns=["x", "y"]).assign(
-                node=parsed[T].to_numpy()
-            ),
-        ]
-    )
-    return nodes.groupby("node")[["x", "y"]].first()
-
-
 def test_geometries(filtered):
     assert len(filtered) > 0
     assert (filtered.geom_type == "LineString").all()
@@ -73,11 +56,21 @@ def test_geometries(filtered):
     assert filtered.geometry.is_valid.all()
 
 
-def test_lines_join_their_nodes(filtered, node_coords):
-    start = endpoints(filtered.geometry, 0) - node_coords.loc[filtered[S]].to_numpy()
-    end = endpoints(filtered.geometry, -1) - node_coords.loc[filtered[T]].to_numpy()
-    assert (np.hypot(*start.T) <= TOLERANCE).all()
-    assert (np.hypot(*end.T) <= TOLERANCE).all()
+def test_lines_join_their_nodes(filtered):
+    """Every end of the lines of a node is at the same place: the merging steps
+    move the nodes of the parser and add new ones"""
+    points = np.r_[endpoints(filtered.geometry, 0), endpoints(filtered.geometry, -1)]
+    nodes = np.r_[filtered[S].to_numpy(), filtered[T].to_numpy()]
+    groups = pd.DataFrame(points, columns=["x", "y"]).groupby(nodes)
+    spread = (groups.max() - groups.min()).to_numpy()
+    assert (np.hypot(*spread.T) <= TOLERANCE).all()
+
+
+def test_unique_cleabs(filtered, parsed):
+    cleabs = filtered["cleabs"]
+    assert cleabs.is_unique and cleabs.notna().all()
+    assert filtered.loc[cleabs.lt(0), SCHEMA.troncons].notna().all()
+    assert cleabs[cleabs.gt(0)].isin(parsed["cleabs"]).all()
 
 
 def test_length_matches_geometry(filtered):

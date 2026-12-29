@@ -19,6 +19,7 @@ from urbanstreets.bikepaths import (
     log_bus_ways,
     transfer_bike_paths,
 )
+from urbanstreets.cleabs import unique_cleabs
 from urbanstreets.columns import COLUMNS
 from urbanstreets.dualcarriageways import (
     DUAL_COLUMN,
@@ -298,11 +299,13 @@ class BDTopoFilter(BDTopoData):
             self.data = self.bike_lanes(self.data)
             self.data[self.schema.troncons] = self.single_troncons(self.data)
 
-        self.data[self.schema.troncons] = self.compact_troncons(self.data)
-
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
         self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
+
+        # the parts of the BD TOPO arcs cut by the merging steps share a cleabs
+        self.set_unique_cleabs()
+        self.data[self.schema.troncons] = self.compact_troncons(self.data)
 
         # add attributes to dataframe
         self.update_dataframe_attrs()
@@ -1330,6 +1333,20 @@ class BDTopoFilter(BDTopoData):
                 names=list(cols),
                 mask=to_arrow(df[first].isna()),
             )
+        )
+
+    def set_unique_cleabs(self) -> None:
+        """One cleabs for each arc, see unique_cleabs"""
+        before = self.data["cleabs"]
+        self.data["cleabs"] = unique_cleabs(
+            before, self.data[self.schema.troncons], self.data.geometry.length
+        )
+        self.logger.info(
+            "unique_cleabs: %d arcs shared their cleabs, %d changed, %d without any "
+            "left get a negative number",
+            int(before.duplicated(keep=False).sum()),
+            changed(before, self.data["cleabs"]),
+            int(self.data["cleabs"].lt(0).sum()),
         )
 
     def single_troncons(self, df: pd.DataFrame) -> pd.arrays.ArrowExtensionArray:
