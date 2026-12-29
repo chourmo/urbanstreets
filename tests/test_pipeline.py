@@ -60,7 +60,7 @@ from urbanstreets import (
     inspection,
     split_linear,
 )
-from urbanstreets.utils import from_geoparquet_safe, to_geoparquet_safe
+from urbanstreets.utils import from_geoparquet_safe, to_arrow, to_geoparquet_safe
 
 SCHEMA = BDTopoRouteSchema()
 S, T = SCHEMA.source, SCHEMA.target
@@ -455,10 +455,14 @@ def key_cleabs(key: str) -> int:
 
 
 def kept(df: pd.DataFrame) -> set[str]:
-    """Keys of the arcs of ARCS in df, a merged arc giving the key of its smallest
-    cleabs"""
+    """Keys of the arcs of ARCS in df, a merged arc giving the key of its cleabs, a
+    part without a cleabs of its own the one of its first BD TOPO arc"""
     keys = {cleabs(i): a[0] for i, a in enumerate(ARCS)}
-    return {keys[c] for c in df["cleabs"]}
+    own = df["cleabs"].tolist()
+    if min(own, default=0) < 0:
+        lists = to_arrow(df[SCHEMA.troncons].array).to_pylist()
+        own = [t[0]["cleabs"] if c < 0 else c for c, t in zip(own, lists, strict=True)]
+    return {keys[c] for c in own}
 
 
 def values(s: pd.Series) -> list:
@@ -731,7 +735,8 @@ def test_merge(filtered, unmerged):
         {"cleabs": key_cleabs("avenue_cd"), "entre": [0.5, 1.0]},
     ]
     assert pd.isna(arc(filtered, "avenue_ab")[SCHEMA.troncons])
-    assert unmerged[SCHEMA.troncons].isna().all()
+    # without a merge, only the part of a cut arc without a cleabs has troncons
+    assert (unmerged[SCHEMA.troncons].notna() == unmerged["cleabs"].lt(0)).all()
 
     # not merged across communes
     assert {"avenue_de", "next_commune"} <= kept(filtered)
@@ -836,7 +841,7 @@ def test_provenance(filtered, parsed, streets_file):
     prov = filtered.attrs["provenance"]
     assert ph.validate(prov) == []
     assert prov["producer"]["name"] == "urbanstreets"
-    assert prov["producer"]["format_version"] == "0.6"
+    assert prov["producer"]["format_version"] == "0.7"
     software = prov["software"]
     assert set(software) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
     # the file name only, never its folder; the test name is not an IGN name
@@ -1060,7 +1065,12 @@ def test_times_cache_the_lengths(streets_file):
 
 
 def rows(df: pd.DataFrame, key: str) -> pd.DataFrame:
-    return df.loc[df["cleabs"] == key_cleabs(key)]
+    """The rows made of an arc of ARCS, or of a part of it cut by a merging step"""
+    own = df["cleabs"] == key_cleabs(key)
+    part = df["cleabs"].lt(0) & df[SCHEMA.troncons].map(
+        lambda x: key_cleabs(key) in {t["cleabs"] for t in x}, na_action="ignore"
+    ).eq(True)
+    return df.loc[own | part]
 
 
 def test_bike_paths(unmerged):
@@ -1096,7 +1106,11 @@ def test_bike_paths_merged(filtered):
     canal = rows(filtered, "canal")
     assert len(canal) == 2
     assert (canal[SCHEMA.longueur] == 150).all()
-    assert (canal["cleabs"] == key_cleabs("canal")).all()
+    # equal lengths: the first one keeps the cleabs, the other gets a number
+    assert canal["cleabs"].tolist() == [key_cleabs("canal"), -1]
+    assert pd.isna(canal[SCHEMA.troncons].iloc[0])
+    whole = [{"cleabs": key_cleabs("canal"), "entre": [0.0, 1.0]}]
+    assert canal[SCHEMA.troncons].iloc[1] == whole
 
 
 def test_bike_paths_off(cache):

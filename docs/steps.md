@@ -51,10 +51,11 @@ Zones smaller than 1 ha are ignored.
 | `roundabouts_2` | Again, for the branches left at the ends of the carriageways (with `roundabouts=True` and `dual_carriageways=True`) | 1,251 of 1,348 pairs merged |
 | `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune, BAN street id, and section and side of dual carriageway are the same, with the details of the other values in `lineaire` | 968,571 arcs merged into 704,794 |
 | `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 942 arcs |
+| `unique_cleabs` | One `cleabs` for each arc, when the steps above cut a BD TOPO arc between several arcs | 9,034 arcs shared theirs; 8,036 changed, 2,374 of them to a negative number |
 
 The network of R93 has 703,852 arcs. The parser took about 6 s and the filter about 39 s, measured once on a laptop.
 
-The merging steps cut some BD TOPO arcs at a new node, and the parts keep the same `cleabs`, see [Columns](columns.md#how-to-read-them). [Roundabouts, squares and service lanes](tutorials/special.md) shows how to find their results in the network.
+The merging steps cut some BD TOPO arcs at a new node; `unique_cleabs` then gives each arc its own id, see [Columns](columns.md#how-to-read-them). [Roundabouts, squares and service lanes](tutorials/special.md) shows how to find their results in the network.
 
 ## Bike paths along a road
 

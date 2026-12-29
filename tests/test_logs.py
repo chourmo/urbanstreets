@@ -36,6 +36,7 @@ FILTER_STEPS = [
     "unique_dir_for_no_acces",
     "bike_paths",
     "merge_arcs",
+    "unique_cleabs",
     "BDTopoFilter",
 ]
 

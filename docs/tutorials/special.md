@@ -140,7 +140,7 @@ buildings. `contre_allee` marks the lanes, and the short links to the main
 street, `{role, principale, cote, ecart}`:
 
 - `role`: `"Contre-allée"`, or `"Raccord"` for a link of 40 m or less;
-- `principale`: `cleabs` of the main street, NA if unknown;
+- `principale`: `cleabs` of the main street in the network, NA if unknown;
 - `cote`: side of the main street where the lane is, `"gauche"` or `"droite"`;
 - `ecart`: distance between the two axes, in metres.
 

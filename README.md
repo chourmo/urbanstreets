@@ -103,7 +103,7 @@ The [tutorial on roundabouts, squares and service lanes](https://chourmo.github.
 
 The file carries the provenance block of [provenancehelpers](https://github.com/chourmo/provenancehelpers), in the `provenance` key of its Parquet metadata (read back in `df.attrs["provenance"]` by `from_geoparquet_safe`):
 
-- `producer`: `urbanstreets`, its version and the version of the file format (`format_version`, `"0.6"`); `software`: the versions of urbanstreets, pandasgraph, geometryhelpers, stringhelpers and listandstruct; `created`: the time of the filter (UTC);
+- `producer`: `urbanstreets`, its version and the version of the file format (`format_version`, `"0.7"`); `software`: the versions of urbanstreets, pandasgraph, geometryhelpers, stringhelpers and listandstruct; `created`: the time of the filter (UTC);
 - `sources`: the name of the BD TOPO geopackage (`file`, never its folder), its `edition` date when the name follows the IGN naming (`BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg`), and `modified`, the last change of the `troncon_de_route` layer in the geopackage;
 - `steps`: `parser` and `filter` with their time and parameters, `schema` being the fields of the schema that differ from the default `BDTopoRouteSchema()`; then the steps applied to the file afterwards, as `split_linear`.
 

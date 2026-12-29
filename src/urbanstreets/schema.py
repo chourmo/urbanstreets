@@ -552,7 +552,8 @@ class BDTopoRouteSchema:
     adresse_numbers: str = "numeros"
 
     # BDTopo arcs of each arc: a list of {cleabs, entre: [debut, fin]}, in order
-    # along the arc; cleabs is the smallest one, an id of the arc
+    # along the arc; the cleabs of the arc is one of them, or a negative number, see
+    # unique_cleabs
     troncons: str = "troncons"
 
     # ----------------------------------------------------------------------------------
