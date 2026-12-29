@@ -67,73 +67,73 @@ def merge_chains(
     if not chains:
         return lines, table, flags, ring, pd.DataFrame(columns=MEMBERS)
 
-    member = np.zeros(n, dtype=bool)
-    rows, parts, members = [], [], []
-    for number, chain in enumerate(chains):
-        index = np.array([row for row, _ in chain])
-        back = np.array([reverse for _, reverse in chain])
-        member[index] = True
-        offset = np.r_[0, np.cumsum(size[index])]
-        members.append(
-            pd.DataFrame(
-                {
-                    "row": number,
-                    "arc": table["arc"].to_numpy()[index],
-                    "start": offset[:-1],
-                    "line": lines[index],
-                }
-            )
-        )
-        old = table.iloc[index]
-        row = table.iloc[index[np.argmax(size[index])]].copy()
-        for a, b in ((1, -1), ("left", "right")):
-            x, y = old[a].to_numpy(float), old[b].to_numpy(float)
-            reduce = np.fmax.reduce if a == 1 else np.fmin.reduce
-            row[a] = reduce(np.where(back, y, x))
-            row[b] = reduce(np.where(back, x, y))
-        row["source"] = old["target" if back[0] else "source"].iloc[0]
-        row["target"] = old["source" if back[-1] else "target"].iloc[-1]
-        row["half"] = old["half"].max()
-        row["wall"] = old["wall"].min()
-        row["built"] = old["built"].to_numpy(float).min()
-        if "link" in old:
-            row["link"] = old["link"].all()
-        row["count"] = len(chain)
-        rows.append(row)
-        if flags is not None:
-            for place, (r, reverse) in enumerate(chain):
-                part = flags[flags["arc"] == r]
-                start, end = part["start"], part["end"]
-                if reverse:
-                    start, end = 1 - end, 1 - start
-                parts.append(
-                    part.assign(
-                        arc=number,
-                        start=(offset[place] + start * size[r]) / offset[-1],
-                        end=(offset[place] + end * size[r]) / offset[-1],
-                    )
-                )
-
-    kept = np.flatnonzero(~member)
-    res = pd.concat([table.iloc[kept], pd.DataFrame(rows)], ignore_index=True)
-    res = res.astype(table.dtypes.to_dict())
-    if flags is not None:
-        number = np.full(n, -1)
-        number[kept] = np.arange(len(kept))
-        single = flags.assign(arc=number[flags["arc"].to_numpy(int)])
-        parts = [x.assign(arc=x["arc"] + len(kept)) for x in parts]
-        flags = pd.concat([single[single["arc"] >= 0], *parts], ignore_index=True)
-        flags = flags.sort_values(["arc", "start"])
-    joined = [row for chain in chains for row, _ in chain]
-    new_lines = gh.join_lines(
-        gpd.GeoSeries(lines[joined]),
-        np.repeat(np.arange(len(chains)), [len(chain) for chain in chains]),
-        reverse=[reverse for chain in chains for _, reverse in chain],
+    # the streets of the chains, in their order; first is the first one of each
+    index = np.array([row for chain in chains for row, _ in chain])
+    back = np.array([reverse for chain in chains for _, reverse in chain])
+    count = np.array([len(chain) for chain in chains])
+    first = np.cumsum(count) - count
+    number = np.repeat(np.arange(len(chains)), count)
+    parts = np.split(size[index], first[1:])
+    start = np.concatenate([np.r_[0, np.cumsum(x)[:-1]] for x in parts])
+    whole = np.array([np.cumsum(x)[-1] for x in parts])
+    kept = np.setdiff1d(np.arange(n), index)
+    members = pd.DataFrame(
+        {
+            "row": number + len(kept),
+            "arc": table["arc"].to_numpy()[index],
+            "start": start,
+            "line": lines[index],
+        }
     )
+
+    # the values of the longest street, then those of all of them
+    old = table.iloc[index]
+    rows = table.iloc[index[first + [int(np.argmax(x)) for x in parts]]].copy()
+    for a, b, reduce in ((1, -1, np.fmax), ("left", "right", np.fmin)):
+        x, y = old[a].to_numpy(float), old[b].to_numpy(float)
+        rows[a] = reduce.reduceat(np.where(back, y, x), first)
+        rows[b] = reduce.reduceat(np.where(back, x, y), first)
+    last = first + count - 1
+    source, target = old["source"].to_numpy(), old["target"].to_numpy()
+    rows["source"] = np.where(back[first], target[first], source[first])
+    rows["target"] = np.where(back[last], source[last], target[last])
+    rows["half"] = np.fmax.reduceat(old["half"].to_numpy(float), first)
+    rows["wall"] = np.fmin.reduceat(old["wall"].to_numpy(float), first)
+    # not known when a street is open on one side
+    rows["built"] = np.minimum.reduceat(old["built"].to_numpy(float), first)
+    if "link" in old:
+        rows["link"] = np.logical_and.reduceat(old["link"].to_numpy(bool), first)
+    rows["count"] = count
+    res = pd.concat([table.iloc[kept], rows], ignore_index=True)
+    res = res.astype(table.dtypes.to_dict())
+
+    if flags is not None:
+        place = np.full(n, -1)
+        place[kept] = np.arange(len(kept))
+        arc = flags["arc"].to_numpy(int)
+        single = flags.assign(arc=place[arc])[place[arc] >= 0]
+        # position along the chain, in its direction
+        place[:] = -1
+        place[index] = np.arange(len(index))
+        found = np.flatnonzero(place[arc] >= 0)
+        found = found[np.argsort(place[arc[found]], kind="stable")]
+        at, part = place[arc[found]], flags.iloc[found]
+        low, high = part["start"].to_numpy(float), part["end"].to_numpy(float)
+        low, high = (
+            np.where(back[at], 1 - high, low),
+            np.where(back[at], 1 - low, high),
+        )
+        long, total = size[index][at], whole[number[at]]
+        part = part.assign(
+            arc=number[at] + len(kept),
+            start=(start[at] + low * long) / total,
+            end=(start[at] + high * long) / total,
+        )
+        flags = pd.concat([single, part], ignore_index=True)
+        flags = flags.sort_values(["arc", "start"])
+    new_lines = gh.join_lines(gpd.GeoSeries(lines[index]), number, reverse=back)
     lines = np.r_[lines[kept], new_lines.to_numpy()]
     ring = np.r_[ring[kept], np.zeros(len(chains), dtype=bool)]
-    members = pd.concat(members, ignore_index=True)
-    members["row"] += len(kept)
     return lines, res, flags, ring, members
 
 

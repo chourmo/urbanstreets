@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.facadeline import other_streets, samples
+from urbanstreets.facadeline import other_streets, samples, street_axes
 from urbanstreets.geometry import union
 
 # names of the sides, 1 is the left of the geometry
@@ -78,8 +78,7 @@ def _hits(
     if width is not None:
         half = width.astype("float64").fillna(3).to_numpy() / 2
     half = half[outside.index]
-    sides = np.stack([half, half], axis=1)
-    others = {"tree": shapely.STRtree(axes), "lines": axes, "mini": sides}
+    others = street_axes(axes, np.stack([half, half], axis=1))
 
     xy = points[["x", "y"]].to_numpy()
     frames = []
@@ -93,7 +92,9 @@ def _hits(
         distance = hits["distance"].mask(hits["covered"]).to_numpy("float64")
         found = buildings.index.get_indexer(hits["obstacle"])
         # behind another street, the building bounds that one
-        limit, crossing = other_streets(rays, normal, half[owner[part]], others)
+        limit, crossing = other_streets(
+            rays, normal, half[owner[part]], owner[part], others
+        )
         seen = distance <= np.minimum(np.minimum(limit, crossing), length)
         facade = xy + np.where(seen, distance, 0)[:, None] * normal
         frames.append(

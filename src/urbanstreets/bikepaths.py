@@ -19,7 +19,7 @@ import pandasgraph as pg
 import pyarrow as pa
 import shapely
 
-from urbanstreets import inspection
+from urbanstreets import geometry, inspection
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -470,9 +470,7 @@ def _cut_departures(
     pos = np.minimum(pos, net.length[ded][arc])
     points = shapely.line_interpolate_point(net.geo[ded][arc], pos)
     tree = shapely.STRtree(net.geo[roads])
-    hit, _ = tree.query(points, predicate="dwithin", distance=opt.max_distance)
-    near = np.zeros(len(points), dtype=bool)
-    near[hit] = True
+    near = geometry.near(points, tree, opt.max_distance)
 
     # runs of samples of each arc with the same state
     new_run = np.r_[True, (arc[1:] != arc[:-1]) | (near[1:] != near[:-1])]
@@ -1296,16 +1294,11 @@ class _Network:
     def _compute_near_roads(self, distance: float) -> np.ndarray:
         target = np.flatnonzero(self.target)
         tree = shapely.STRtree(self.geo[self.dedicated])
-        near = tree.query(self.geo[target], predicate="dwithin", distance=distance)
-        near = target[np.unique(near[0])]
+        near = target[geometry.near(self.geo[target], tree, distance)]
         coords, arc = shapely.get_coordinates(
             shapely.segmentize(self.geo[near], 5), return_index=True
         )
-        found = tree.query(
-            shapely.points(coords), predicate="dwithin", distance=distance
-        )
-        far = np.ones(len(coords), bool)
-        far[found[0]] = False
+        far = ~geometry.near(shapely.points(coords), tree, distance)
         return near[np.bincount(arc[far], minlength=len(near)) == 0]
 
     def removed_arcs(

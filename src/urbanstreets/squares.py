@@ -1,11 +1,13 @@
 """Squares: one polygon around a roundabout, the streets named as a square or an
 island that is a square, up to the buildings around it."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import CRUMB, components, union
+from urbanstreets.geometry import CRUMB, THREADS, components, union
 from urbanstreets.utils import PLACE_NAME, SYMBOL
 
 # largest share of buildings between the streets of a square, and of a "place", more
@@ -201,43 +203,45 @@ def square_polygons(
     axis = shapely.STRtree(axes)
     symbol = shapely.area(drawn) < SYMBOL
     cores = _cores(lines, a, b, ring, names, drawn, solid, tree) + (islands or [])
-    # the squares drawn, then the symbols, where no square was found before
-    for starts, reach, outline in (
-        (cores, REACH, False),
-        (shapely.convex_hull(drawn[~symbol]), REACH, True),
-        (drawn[symbol], SYMBOL_REACH, False),
-    ):
-        before = shapely.STRtree(found)
-        for core in starts:
-            if len(before.query(core, predicate="intersects")):
-                continue
-            polygon = _up_to_buildings(core, solid, tree, reach, outline)
-            if polygon is None and starts is cores:
-                beside = drawn[~symbol & shapely.dwithin(drawn, core, MARGIN)]
-                if len(beside):
-                    core = shapely.convex_hull(
-                        shapely.geometrycollections([core, *beside])
-                    )
-                    polygon = _up_to_buildings(core, solid, tree, reach)
-            if polygon is None:
-                continue
-            beside = axis.query(polygon, predicate="intersects")
-            within = shapely.length(shapely.intersection(axes[beside], core))
-            beside = beside[within < 0.5 * shapely.length(axes[beside])]
+
+    def square(core, reach, outline, beside_drawn):
+        """The polygon of a core, None without one"""
+        polygon = _up_to_buildings(core, solid, tree, reach, outline)
+        if polygon is None and beside_drawn:
+            beside = drawn[~symbol & shapely.dwithin(drawn, core, MARGIN)]
             if len(beside):
-                taken = shapely.union_all(roads[beside])
-                parts = shapely.get_parts(shapely.difference(polygon, taken))
-                if not len(parts):
-                    continue
-                inside = shapely.area(shapely.intersection(parts, core))
-                polygon = parts[np.argmax(inside)]
-            near = tree.query(polygon, predicate="intersects")
-            if len(near):
-                polygon = shapely.difference(polygon, shapely.union_all(solid[near]))
-            parts = shapely.get_parts(polygon)
-            parts = parts[shapely.get_type_id(parts) == 3]
-            if len(parts):
-                found.append(parts[np.argmax(shapely.area(parts))])
+                core = shapely.convex_hull(shapely.geometrycollections([core, *beside]))
+                polygon = _up_to_buildings(core, solid, tree, reach)
+        if polygon is None:
+            return None
+        beside = axis.query(polygon, predicate="intersects")
+        within = shapely.length(shapely.intersection(axes[beside], core))
+        beside = beside[within < 0.5 * shapely.length(axes[beside])]
+        if len(beside):
+            taken = shapely.union_all(roads[beside])
+            parts = shapely.get_parts(shapely.difference(polygon, taken))
+            if not len(parts):
+                return None
+            inside = shapely.area(shapely.intersection(parts, core))
+            polygon = parts[np.argmax(inside)]
+        near = tree.query(polygon, predicate="intersects")
+        if len(near):
+            polygon = shapely.difference(polygon, shapely.union_all(solid[near]))
+        parts = shapely.get_parts(polygon)
+        parts = parts[shapely.get_type_id(parts) == 3]
+        return parts[np.argmax(shapely.area(parts))] if len(parts) else None
+
+    # the squares drawn, then the symbols, where no square was found before
+    with ThreadPoolExecutor(THREADS) as pool:
+        for starts, *options in (
+            (cores, REACH, False, True),
+            (shapely.convex_hull(drawn[~symbol]), REACH, True, False),
+            (drawn[symbol], SYMBOL_REACH, False, False),
+        ):
+            before = shapely.STRtree(found)
+            new = [x for x in starts if not len(before.query(x, "intersects"))]
+            polygons = pool.map(lambda x, options=options: square(x, *options), new)
+            found += [x for x in polygons if x is not None]
     found = np.array(found, dtype=object)
     if parks is not None and len(parks) and len(found):
         i, j = shapely.STRtree(parks).query(found, predicate="intersects")

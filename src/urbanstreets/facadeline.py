@@ -1,7 +1,6 @@
 """Right-of-way bounded by the facades, joined in their order along the streets."""
 
 import logging
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import geometryhelpers as gh
@@ -11,7 +10,7 @@ import pandas as pd
 import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
-from urbanstreets.geometry import union
+from urbanstreets.geometry import THREADS, union
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +22,6 @@ PARALLEL = 30.0
 SIMPLIFY = 0.1
 # streets computed at once, to bound the memory and to share them between threads
 BLOCK = 250
-THREADS = min(8, os.cpu_count() or 1)
 
 
 def samples(lines: np.ndarray, step: float) -> pd.DataFrame:
@@ -126,19 +124,52 @@ def _bridge_openings(
     return res, wall | linked | tips
 
 
+def street_axes(lines: np.ndarray, half: np.ndarray) -> dict:
+    """The streets of other_streets, with their half widths on the left and on the
+    right in columns, and a tree of their segments"""
+    xy, line = shapely.get_coordinates(lines, return_index=True)
+    inside = np.flatnonzero(line[1:] == line[:-1])
+    segments = shapely.linestrings(np.stack([xy[inside], xy[inside + 1]], axis=1))
+    tree = shapely.STRtree(segments)
+    return {
+        "lines": lines,
+        "mini": half,
+        "segments": segments,
+        "owner": line[inside],
+        "tree": tree,
+    }
+
+
 def other_streets(
-    rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, axes: dict
+    rays: np.ndarray, normal: np.ndarray, mini: np.ndarray, own: np.ndarray, axes: dict
 ) -> tuple[np.ndarray, np.ndarray]:
     """For each ray, distance to the middle of the space left with the first street
     side by side with its own, and distance to the first street across it; infinite
-    without one. The streets of axes have a half width by side, left then right"""
+    without one. own is the street of each ray in axes, whose streets have a half
+    width by side, left then right"""
     res = np.full(len(rays), np.inf)
     crossing = np.full(len(rays), np.inf)
-    i, j = axes["tree"].query(rays, predicate="intersects")
-    points = shapely.intersection(rays[i], axes["lines"][j])
+    # a ray through one segment of a street meets it there: no need of the whole
+    # street, much longer to intersect
+    i, part = axes["tree"].query(rays, predicate="intersects")
+    j = axes["owner"][part]
+    order = np.lexsort((j, i))
+    i, j, part = i[order], j[order], part[order]
+    new = np.r_[True, (i[1:] != i[:-1]) | (j[1:] != j[:-1])][: len(i)]
+    first = np.flatnonzero(new)
+    several = np.diff(np.r_[first, len(i)]) > 1
+    i, j, part = i[first], j[first], part[first]
+    # most rays only meet their own street, where they start
+    start = shapely.get_point(rays[i], 0)
+    away = several | (own[i] != j)
+    alone = np.flatnonzero(~away)
+    away[alone] = ~shapely.dwithin(start[alone], axes["segments"][part[alone]], 1e-6)
+    i, j, part, several, start = (x[away] for x in (i, j, part, several, start))
+    other = np.where(several, axes["lines"][j], axes["segments"][part])
+    points = shapely.intersection(rays[i], other)
     single = shapely.get_type_id(points) == 0
     i, j, points = i[single], j[single], points[single]
-    far = shapely.distance(shapely.get_point(rays[i], 0), points)
+    far = shapely.distance(start[single], points)
     # closer, it is the street itself or the other way of a dual carriageway
     kept = far > 2
     i, j, points, far = i[kept], j[kept], points[kept], far[kept]
@@ -223,7 +254,9 @@ def _block(
         hits = gh.ray_distances(gpd.GeoSeries(rays, crs=obstacles.crs), obstacles)
         # from inside a building, over a street running under it, nothing is seen
         distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
-        limit, crossing = other_streets(rays, n, mini, options["axes"])
+        limit, crossing = other_streets(
+            rays, n, mini, table["arc"].to_numpy()[g], options["axes"]
+        )
         distance = np.minimum(distance, limit)
         # a ray going through another street does not measure this one, unless
         # all the rays of its street do
@@ -306,11 +339,7 @@ def facade_polygons(
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
     options["opening"] = opening
-    options["axes"] = {
-        "tree": shapely.STRtree(parallel),
-        "lines": parallel,
-        "mini": parallel_mini,
-    }
+    options["axes"] = street_axes(parallel, parallel_mini)
     # what crosses the axis of a street is over it and does not bound it
     shapes = obstacles.to_numpy()
     solid = shapes[np.isin(shapely.get_type_id(shapes), (3, 6))]
@@ -327,7 +356,7 @@ def facade_polygons(
         near = around.query(lines[part], predicate="dwithin", distance=length + 1)[1]
         near = obstacles.iloc[np.unique(near)]
         found, rows, pieces = _block(lines[part], table.iloc[part], near, options)
-        res[part] = union(pieces, rows, len(lines[part]))
+        res[part] = union(pieces, rows, len(lines[part]), threads=1)
         return found
 
     def cut(start):
@@ -341,7 +370,7 @@ def facade_polygons(
             filled = shapely.multipolygons(pieces, indices=index)
             res[rows] = shapely.make_valid(filled)
         i, j = tree.query(res[part], predicate="intersects")
-        inside = union(solid[j], i, len(res[part]))
+        inside = union(solid[j], i, len(res[part]), threads=1)
         i = np.flatnonzero(~shapely.is_missing(inside))
         res[start + i] = shapely.difference(res[start + i], inside[i])
 

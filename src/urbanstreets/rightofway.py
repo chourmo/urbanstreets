@@ -17,6 +17,7 @@ from urbanstreets.geometry import (
     MIN_AREA,
     attached_parts,
     closed,
+    in_threads,
     polygonal,
     share,
     trim_short_streets,
@@ -398,7 +399,7 @@ def _facade_right_of_way(
         gap=gap,
         opening=opening,
     )
-    shapes = polygonal(shapely.simplify(closed(shapes), SIMPLIFY))
+    shapes = polygonal(in_threads(shapely.simplify, closed(shapes), SIMPLIFY))
     facades = table[["left", "right"]].to_numpy(float)[out]
     half = table["half"].to_numpy()[out]
     shapes = trim_short_streets(shapes, short, facades, half)
@@ -421,8 +422,10 @@ def _facade_right_of_way(
         main = pd.to_numeric(importance, errors="coerce").le(MAIN_STREET)
         main = main.fillna(False).to_numpy(bool) & ~ring
         taken = shapely.buffer(lines, table["half"].to_numpy(float), cap_style="flat")
-        taken[out] = shapely.union(
-            taken[out], np.where(shapely.is_missing(shapes), taken[out], shapes)
+        taken[out] = in_threads(
+            shapely.union,
+            taken[out],
+            np.where(shapely.is_missing(shapes), taken[out], shapes),
         )
         main = lines[main], taken[main]
     islands = square_cores(data.geometry.to_numpy(), *columns)
@@ -432,15 +435,17 @@ def _facade_right_of_way(
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
     count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
     count = count.value_counts().reindex(groups).to_numpy()
-    local, junctions = merge_overlaps(polygonal(shapely.simplify(junctions, SIMPLIFY)))
+    local, junctions = merge_overlaps(
+        polygonal(in_threads(shapely.simplify, junctions, SIMPLIFY))
+    )
     junctions = pd.DataFrame(
         {
             "troncons": pd.Series(count).groupby(local).sum().to_numpy(),
             "geometry": polygonal(junctions),
         }
     )
-    shapes = polygonal(shapely.simplify(shapes, SIMPLIFY))
-    squares = polygonal(shapely.simplify(squares, SIMPLIFY))
+    shapes = polygonal(in_threads(shapely.simplify, shapes, SIMPLIFY))
+    squares = polygonal(in_threads(shapely.simplify, squares, SIMPLIFY))
 
     # the merged streets are given back to their own arcs, then nothing overlaps
     merged = np.isin(out, members["row"].to_numpy())
