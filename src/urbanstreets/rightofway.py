@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import shapely
 
-from urbanstreets.chains import join_streets, split_streets
+from urbanstreets.chains import join_streets, member_limits, split_streets
 from urbanstreets.facadeline import facade_polygons
 from urbanstreets.facades import links
 from urbanstreets.geometry import (
@@ -27,6 +27,7 @@ from urbanstreets.geometry import (
     without,
     without_holes,
 )
+from urbanstreets.ground import IMAGE, MINIMUM, Ground
 from urbanstreets.islands import ISLAND_COLUMNS, island_columns, square_cores
 from urbanstreets.junctions import (
     JunctionOptions,
@@ -319,6 +320,27 @@ def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFram
     return shapely.force_2d(data.geometry.to_numpy())[arcs], table
 
 
+def _farther(facades: np.ndarray, limits: pd.DataFrame, key: str, rows) -> np.ndarray:
+    """Facades on the left and on the right of some streets, or the farthest limit
+    read in the images"""
+    found = limits[limits["source"] == IMAGE]
+    found = found.groupby([key, "side"])["limit"].max().unstack("side")
+    found = found.reindex(index=rows, columns=[1, -1])
+    return np.fmax(facades, found.to_numpy(float))
+
+
+def _limit_quality(limits: pd.DataFrame) -> pd.DataFrame:
+    """Quality columns of the streets measured with images, by arc"""
+    limits = limits[~limits["square"]]
+    groups = limits.groupby(["arc", "side"])["source"]
+    res = {}
+    for name, value in (("image", IMAGE), ("defaut", MINIMUM)):
+        part = groups.agg(lambda x, value=value: (x == value).mean()).unstack("side")
+        for side, suffix in ((1, "gauche"), (-1, "droite")):
+            res[f"part_{name}_{suffix}"] = part.get(side)
+    return pd.DataFrame(res)
+
+
 def _facade_right_of_way(
     streets,
     parts: pd.DataFrame,
@@ -328,10 +350,12 @@ def _facade_right_of_way(
     gap: float,
     opening: float,
     options: JunctionOptions,
-) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
+    ground: Ground | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray, np.ndarray]:
     """Streets up to their facades, junctions and squares, without overlaps.
 
-    Returns the streets (``row`` in streets.data, ``troncons`` and ``geometry``),
+    Returns the streets (``row`` in streets.data, ``troncons``, ``geometry`` and,
+    with ground, the columns of _limit_quality),
     the junctions (``troncons`` and ``geometry``), the squares and the obstacles
     that are not over a street."""
     data = streets.data
@@ -381,19 +405,23 @@ def _facade_right_of_way(
     # a side without polygon is known by the other one
     sides = table[[1, -1]].to_numpy(float)
     sides = np.where(np.isnan(sides), table[["half"]].to_numpy(float), sides)
-    shapes, ends, solid = facade_polygons(
+    shapes, ends, solid, limits = facade_polygons(
         short,
-        cut.reset_index(drop=True),
+        cut.assign(ring=ring[out]).reset_index(drop=True),
         obstacles.geometry,
         flags,
         lines,
         sides,
         gap=gap,
         opening=opening,
+        ground=ground,
     )
     shapes = polygonal(simplified(closed(shapes)))
     facades = table[["left", "right"]].to_numpy(float)[out]
     half = table["half"].to_numpy()[out]
+    if limits is not None:
+        facades = _farther(facades, limits, "row", out)
+        limits = member_limits(limits, table["arc"].to_numpy(int), lines, members)
     shapes = trim_short_streets(shapes, short, facades, half)
     shapes = attached_parts(shapes, short)
 
@@ -443,10 +471,13 @@ def _facade_right_of_way(
     pieces = split_streets(shapes[merged], out[merged], lines, members)
     arc = pieces["arc"].to_numpy(int)
     back = own.loc[arc]
+    walls = back[["left", "right"]].to_numpy(float)
+    if limits is not None:
+        walls = _farther(walls, limits, "arc", arc)
     pieces = trim_short_streets(
         pieces["geometry"].to_numpy(),
         shapely.force_2d(data.geometry.to_numpy()[arc]),
-        back[["left", "right"]].to_numpy(float),
+        walls,
         back["half"].to_numpy(),
     )
     count = table["count"].to_numpy()
@@ -465,6 +496,8 @@ def _facade_right_of_way(
         len(squares),
     )
     res = pd.DataFrame({"row": arc, "troncons": together, "geometry": shapes})
+    if limits is not None:
+        res = res.join(_limit_quality(limits), on="row")
     return res, junctions, squares, solid
 
 
@@ -504,10 +537,13 @@ def right_of_way(
     gap: float = 10.0,
     opening: float = 50.0,
     junctions: JunctionOptions | None = None,
+    ground: Ground | None = None,
     **widths,
 ) -> gpd.GeoDataFrame:
     """Polygons of the minimum and maximum right-of-way, see
     Streets.right_of_way"""
+    if ground is not None and obstacles is None:
+        raise ValueError("ground needs the obstacles given to add_facades")
     parts = side_widths(streets, **widths)
     places, parks = split_places(places)
     data = streets.data
@@ -553,9 +589,17 @@ def right_of_way(
         covered = polygons if not overlap else []
     else:
         options = junctions or JunctionOptions()
-        ground = parts[~high[parts["arc"].to_numpy(int)]]
+        below = parts[~high[parts["arc"].to_numpy(int)]]
         found, crossings, found_squares, solid = _facade_right_of_way(
-            streets, ground, obstacles, places, parks, gap, opening, options
+            streets,
+            below,
+            obstacles,
+            places,
+            parks,
+            gap,
+            opening,
+            options,
+            ground,
         )
         covered = [found["geometry"].to_numpy(), crossings["geometry"].to_numpy()]
         covered = np.concatenate([*covered, solid])
@@ -567,12 +611,13 @@ def right_of_way(
             decks = _bridge_polygons(streets, bridges, decks, others)
             decks = pd.DataFrame({"row": bridges, "troncons": 1, "geometry": decks})
             found = pd.concat([found, decks], ignore_index=True)
+        others = found.drop(columns=["row", "geometry"])
         frames.append(
             frame(
-                "maxi",
+                "maxi" if ground is None else "reelle",
                 found["geometry"].to_numpy(),
                 found["row"].to_numpy(int),
-                troncons=found["troncons"].to_numpy(),
+                **{name: others[name].to_numpy() for name in others},
             )
         )
         frames.append(

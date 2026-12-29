@@ -101,6 +101,43 @@ The column `emprise` gives the kind of each polygon:
 The last three do not overlap: their areas can be summed. The minimum is drawn
 under them, sum it apart.
 
+## Real right-of-way, with images
+
+Between the buildings, the maximum may include gardens and car parks, and an open
+side has no facade. A land cover made from an orthophoto tells where the ground of
+the street ends. [rasterhelpers](https://github.com/chourmo/rasterhelpers) writes it
+once with a segmentation model, and reads it:
+
+```py
+import rasterhelpers as rh
+from urbanstreets import Ground
+
+photo = rh.RasterSeries.from_folder("orthophoto/", bands=["r", "g", "b"])
+model = rh.Model.from_json("land_cover.json")
+around = streets.data.buffer(30)
+cover = photo.segment_to_folder(model, "land_cover/", around)
+
+# positions of the paved and bare ground in model.classes
+classes = [model.classes.index(name) for name in ("impervious", "bare")]
+real = streets.right_of_way(
+    places=places, obstacles=obstacles, ground=Ground(cover, classes)
+)
+```
+
+`around` keeps the model close to the streets. With several images,
+`Ground([best, other], classes)` reads the next one where the first has no data.
+
+The streets are `"reelle"` instead of `"maxi"`. A side keeps its facades where they
+are regular, about 100 m at a time: most of the rays touch one, at the same distance,
+at most 8 m behind the end of the ground. Else the limit is read in the images,
+between the minimum and the facades. `part_image_gauche` and `part_image_droite` give
+the share of each side read in the images, `part_defaut_gauche` and
+`part_defaut_droite` the share without facade nor image, left at the minimum: check
+these streets first.
+
+The images are not used for roundabouts, squares and bridges. Trees over the sidewalks
+hide the ground, and a car park beside a street looks like the street.
+
 ## Facade lines and measures
 
 `facade_lines` draws the facades seen from each street, outside the junctions
@@ -122,7 +159,7 @@ is.
 - The maximum is the space between the buildings, not the public domain: along
   detached houses it includes private gardens and car parks.
 - An open side has no facade to stop at: the maximum is the carriageway there,
-  sidewalks are missing.
+  sidewalks are missing. Images give a better limit, see above.
 - A street under a building keeps its carriageway, drawn over the building.
 - A street is a square by its name ("Place…", "Cours…"), even in a housing estate
   if it is open to all. A "cours" with traffic, a private "square" and streets

@@ -4,6 +4,16 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Not released
+
+- `Streets.right_of_way(ground=Ground(images, classes))`: the real right-of-way,
+  sidewalks included. A side keeps its facades where they are regular and not set
+  back behind gardens, else it stops at the end of the ground in images of the land
+  cover, such as those written by `RasterSeries.segment_to_folder` of rasterhelpers
+  (not a dependency). The streets are named `"reelle"` instead of `"maxi"`, and
+  `part_image_*` and `part_defaut_*` give the share of each side bounded by the
+  images and by nothing. The roundabouts, squares and bridges do not use the images.
+
 ## 0.13.0 (2026-12-29)
 
 ### Network

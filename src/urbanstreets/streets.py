@@ -10,6 +10,7 @@ import pandasgraph as pg
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.facades import add_facades, facade_rays, service_roads
+from urbanstreets.ground import Ground
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
@@ -1147,6 +1148,7 @@ class Streets:
         gap: float = 10.0,
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
+        ground: Ground | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
         """Polygons of the minimum and maximum right-of-way of the streets
@@ -1182,6 +1184,11 @@ class Streets:
         Away from dense areas, the line of the facades includes private gardens
         and car parks.
 
+        With ground, the images of the land cover bound the sides of the streets
+        whose facades are missing, irregular or set back: the polygons are the
+        ``"reelle"`` right-of-way, sidewalks included, instead of the
+        ``"maxi"``. The roundabouts and squares do not use them.
+
         Parameters
         ----------
         places : geopandas.GeoDataFrame, optional
@@ -1202,20 +1209,26 @@ class Streets:
             keep the carriageway there. Only used with obstacles.
         junctions : JunctionOptions, optional
             Thresholds of the junctions. Only used with obstacles.
+        ground : Ground, optional
+            Images of the land cover, and thresholds. Needs obstacles.
         **widths
             lane_width, bike_widths and bus_width, see rightofway.side_widths.
 
         Returns
         -------
         geopandas.GeoDataFrame
-            ``emprise`` (``"mini"``, ``"maxi"``, ``"carrefour"`` or ``"place"``)
+            ``emprise`` (``"mini"``, ``"maxi"`` or ``"reelle"``, ``"carrefour"`` or
+            ``"place"``)
             and the geometry. The streets also have ``arc`` (index label),
             ``cleabs``, ``nom_voie``, the quality columns of add_facades and,
             with obstacles, ``troncons`` (number of arcs measured together, or
-            meeting in a junction).
+            meeting in a junction). With ground, ``part_image_gauche`` and
+            ``part_image_droite`` are the share of each side bounded by the
+            images, ``part_defaut_gauche`` and ``part_defaut_droite`` the share
+            bounded by nothing, left at the minimum.
         """
         return right_of_way(
-            self, places, overlap, obstacles, gap, opening, junctions, **widths
+            self, places, overlap, obstacles, gap, opening, junctions, ground, **widths
         )
 
     def facade_lines(

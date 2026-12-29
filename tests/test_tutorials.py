@@ -3,6 +3,7 @@
 The ```python blocks of each page of ``docs/tutorials`` run one after the
 other, in a folder with the synthetic geopackage of test_pipeline, named as a
 geopackage of BD TOPO, and the network written from it.
+The ```py blocks, which need other packages and files, do not run.
 """
 
 import re
