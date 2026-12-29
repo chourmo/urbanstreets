@@ -1,5 +1,6 @@
 """Street network written by BDTopoFilter, for routing and analysis by mode."""
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import shapely
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.geometry import components
+from urbanstreets.islands import ISLAND_COLUMNS, ISLAND_TYPE, find_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
@@ -1637,6 +1639,78 @@ class Streets:
         names = rules[0].keys()
         self._set_linear({x: pd.concat([part[x] for part in rules]) for x in names})
 
+    def add_islands(self, obstacles: gpd.GeoDataFrame) -> None:
+        """Add the islands on the left and on the right of the streets.
+
+        An island is an area enclosed by streets on the ground, open to cars or
+        named, without any obstacle. Two columns are added, ``ilot_gauche`` and
+        ``ilot_droit`` (left and right of the geometry), each {id, type, ecart},
+        NA without island. id is the same on the streets around one island. type
+        is:
+
+        - ``"Place"``: a compact island of 500 to 5,000 m², at least half of its
+          outline along named streets open to all; on all the streets around it.
+        - ``"Contre-allée"``: the island between a street (importance 1 to 4) and
+          a lane of importance 5 of the same name running beside it, less than
+          40 m apart; on the two sides only. ecart is the median gap between
+          them, in metres.
+
+        The streets are not changed. right_of_way draws the squares from these
+        columns.
+
+        Parameters
+        ----------
+        obstacles : geopandas.GeoDataFrame
+            Obstacles in the CRS of the streets, see BDTopoParser.obstacles.
+        """
+        if obstacles.crs != self.data.crs:
+            raise ValueError("obstacles and streets must have the same CRS")
+        columns = self._island_columns(obstacles.geometry.to_numpy())
+        for name, column in zip(ISLAND_COLUMNS, columns, strict=True):
+            self.data[name] = column
+        count = pd.concat(
+            [self.data[name].struct.field("type") for name in ISLAND_COLUMNS]
+        )
+        logging.getLogger(__name__).info(
+            "add_islands: sides of streets %s", dict(count.value_counts())
+        )
+
+    def _island_columns(self, obstacles: np.ndarray) -> list:
+        """The columns of add_islands, in the order of the rows"""
+        names = self.data.get(
+            "nom_voie", pd.Series(index=self.data.index, dtype="string")
+        ).astype("string")
+        streets = self.is_full_acces("vl").to_numpy(bool) | names.notna().to_numpy()
+        rows = np.flatnonzero(streets)
+        # 1 the highest; without it, no service lane is found
+        importance = self.data.get(
+            "importance", pd.Series(index=self.data.index, dtype="string")
+        )
+        importance = pd.to_numeric(importance.astype("string"), errors="coerce").fillna(
+            6
+        )
+        direction = self.data[self.dir_vl]
+        oneway = direction.notna()
+        if self.bidi is not None:
+            oneway &= direction.ne(self.bidi).fillna(False)
+        found = find_islands(
+            self.geometry.to_numpy()[rows],
+            names.iloc[rows],
+            importance.to_numpy()[rows],
+            oneway.to_numpy(bool)[rows],
+            self.is_public_acces("vl").to_numpy(bool)[rows],
+            self._level().eq(0).to_numpy(bool)[rows],
+            obstacles,
+        )
+        # back to all the rows, NA for the other ways
+        at = np.full(len(self.data), -1)
+        at[rows] = np.arange(len(rows))
+        indices = pa.array(at, mask=at < 0)
+        return [
+            pd.arrays.ArrowExtensionArray(pa.array(column, ISLAND_TYPE).take(indices))
+            for column in found
+        ]
+
     def right_of_way(
         self,
         places: gpd.GeoDataFrame | None = None,
@@ -1668,8 +1742,10 @@ class Streets:
           cut back into their arcs.
         - ``"carrefour"``, the junctions, cut at the facades of the crossing
           streets. Close junctions are grouped, see JunctionOptions.
-        - ``"place"``, the squares: roundabouts and streets named as a square, up
-          to the buildings around them, and the other squares drawn.
+        - ``"place"``, the squares: roundabouts, streets named as a square and
+          islands that are a square (see add_islands, called here when its columns
+          are missing), up to the buildings around them, and the other squares
+          drawn.
 
         Side by side streets share the space between their carriageways. A bridge
         may cover the polygons of the streets under it.
