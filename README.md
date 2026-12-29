@@ -55,33 +55,28 @@ with us.report("report.log"):
 
 ```text
 urbanstreets.parser read: 1098102 arcs of the 1587511 of the layer troncon_de_route (in service, without DFCI tracks, without the non urban paths without address name)
-urbanstreets.filter drop_unnamed_deadends: 101578 arcs dropped in 83367 unnamed rural dead ends of at most 1000 m, 984422 left
-urbanstreets.filter merge_arcs: 984422 arcs merged into 740148
+urbanstreets.filter drop_unnamed_deadends: 101891 arcs dropped in 83651 unnamed rural dead ends of at most 1000 m, 983769 left
+urbanstreets.filter merge_arcs: 968571 arcs merged into 704794
 ```
 
 In a notebook, `logging.basicConfig(level=logging.INFO)` shows them instead.
 
-`streets.data` is a GeoDataFrame with one row per arc. Column names are given by the schema, and stored in the GeoDataFrame `attrs`. Column names are those of BD TOPO when they are readable enough, without accents.
-
 ### Columns
 
-- `source`, `target`: node ids;
-- `acces_vl`, `acces_tc`, `acces_velo`, `acces_pieton`: `True` if open, `False` if closed, NA if restricted; streets reserved to buses are open to transit;
-- walk is closed on motorways, bretelles, ferries, bike paths and streets faster than 90 km/h, closed on paths inside no-access zones (quarries, military areas, ports…), and restricted with restricted car access (private roads…) and on paths inside restricted zones (cemeteries, hospitals, parks…); bikes have the access of walk, closed on stairs, and open on every street with a bike lane;
-- `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton`: `True` for one way along the geometry, `False` against it, NA for both ways; bikes go both ways on one way streets with a contraflow bike lane, marked or not;
-- `vitesse_moyenne_vl`: car speed in km/h. BD TOPO gives a speed of 0 to the streets that cars cannot use (barrier, private road, restricted access…). Open streets with a speed of 0, and the streets only reachable through them, are restricted for cars and transit, not for walk and bikes. Restricted and bus only streets get the raw speed of the BD TOPO rules (by nature, importance and urban area, before the BD TOPO penalties), and every street open to cars or buses has at least 10 km/h. On a merged arc, the mean speed weighted by the travel time;
-- `longueur` (metres, 2D), `nom_voie`, `nature`, `nature_detaillee`, `importance` (the smallest of a merged arc), `cleabs` (the smallest of a merged arc, an id of the arc);
-- `troncons`: the BD TOPO arcs of the arc, in order along it, `{cleabs, entre: [debut, fin]}`: the `cleabs` of each BD TOPO arc and its positions along the arc (one item `[0, 1]` on an arc that is not merged);
-- `commune_gauche`, `commune_droite`: INSEE code of the commune on each side;
-- values that may change along a merged arc, one column each, easy to filter: `position_par_rapport_au_sol`, `nombre_de_voies`, `largeur_de_chaussee`, `periode_de_fermeture` (the value on the longest length of the arc) and the booleans `itineraire_vert`, `urbain`, `matieres_dangereuses_interdites`, `delestage`, `type_autoroutier`, `chaussee_separee`, `voie_centrale_banalisee`, `peage`, `gue`, `controle` (`True` if true on a part of the arc);
-- `amenagement_cyclable_gauche`, `amenagement_cyclable_droit`: the bike lane of each side of the geometry, NA without lane, else `{type, sens, decalage}`: `type` is `Piste`, `Bande`, `Mixte` (shared with pedestrians), `Voie verte` or `Rampe`, `sens` is `True` along the geometry, `False` against it, NA both ways (the direction of BD TOPO, relative to the geometry), `decalage` the distance in metres of a bike path moved to the road (NA for the lanes of BD TOPO); the lane of the longest length of the arc. Bike paths that run along a road become a lane of the road, on their side, both ways, which opens one way streets both ways to bikes, as bike paths along them often give a contraflow (`bike_paths=True`, see the steps of the filter in the documentation); the other streets that are bike paths themselves have a lane on one side, both ways. On streets that are not one way for cars, lanes are made coherent with traffic on the right: the left lane goes against the geometry, the right lane along it;
-- `voie_bus_gauche`, `voie_bus_droit`: the bus lane of each side of the geometry, NA without lane, else `{type, sens, decalage}` as the bike lanes: the roads reserved to buses (closed to cars) that run along a road become a bus lane of the road, on their side, in their direction (`bus_ways=True`);
-- `double_chaussee`: NA for an ordinary road, else `{id, debut, fin, cote, decalage}`. The two carriageways of a road with a central reservation are moved to their middle line, as two one way arcs of opposite directions on the same geometry, each one cut at the nodes of its own side (`dual_carriageways=True`); the eyes (a road split around an island) and the pairs of one way roads between two roundabouts too. `id` is the section of dual carriageway, the same for both directions, `debut` and `fin` the positions of the arc along the middle line (metres), `cote` the side of the carriageway (`droite` for the one that runs along the middle line, `gauche` for the other) and `decalage` its distance to the middle line (metres). Group by `id` to draw one road, or keep both directions apart for routing;
-- `restriction`: the restrictions of size and weight, NA without restriction, else `{hauteur, poids_total, poids_par_essieu, largeur, longueur}`, each one the smallest along the arc, NA if absent;
-- `lineaire`: the details of the values that change along the arc, NA if none changes. One field for each column above, for `restriction` and for the bike lanes, NA if its value does not change, else a list of rules `{valeur, entre: [debut, fin]}`: the value between two positions along the geometry, from 0 to 1 (fractions of the 2D length), sorted, without overlap; a part without rule has no value;
-- `adresse_gauche`, `adresse_droite`: the addresses of each side, NA without them, else `{identifiant_voie_ban, numeros}`: the BAN street id, and the numbers of each numbered BD TOPO arc, `{debut, fin, entre: [debut, fin]}`: the numbers (strings, as `"12"` or `"1B"`) at the start and at the end of the BD TOPO arc, along the geometry, and its positions along the arc.
+`streets.data` is a GeoDataFrame with one row per arc. The columns keep the names of BD TOPO when they are readable enough, without accents:
 
-Arcs are merged across nodes of degree 2 only, when their access, directions, nature, street name, detailed nature, commune, BAN street id, and section and side of dual carriageway are the same (NA values do not prevent a merge). The two one way branches between a road and a roundabout become one two way arc (`roundabouts=True`). The steps of the filter in the documentation give the rules of these changes.
+| Columns | Content |
+|---|---|
+| `source`, `target`, `longueur`, `cleabs`, `troncons` | topology, length, and the BD TOPO arcs of each arc |
+| `nom_voie`, `nature`, `nature_detaillee`, `importance`, `commune_*`, `adresse_*` | name, kind of street, commune and addresses of each side |
+| `acces_vl`, `acces_tc`, `acces_velo`, `acces_pieton` | access of cars, buses, bikes and walk: `True` open, `False` closed, NA restricted |
+| `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton` | `True` one way along the geometry, `False` against it, NA both ways |
+| `vitesse_moyenne_vl`, `nombre_de_voies`, `largeur_de_chaussee`, `restriction`… | car speed, lanes, width, restrictions of size and weight |
+| `amenagement_cyclable_*`, `voie_bus_*` | bike lane and bus lane of each side, with the bike paths and bus ways that ran along the road |
+| `double_chaussee` | section, side and offset of a carriageway moved to the middle line of its road |
+| `lineaire` | details of the values that change along a merged arc |
+
+`Streets` adds the distance to the facades, the squares (`place`, `ilot_*`) and the service lanes (`contre_allee`), see below.
 
 For example, an arc of 200 m whose width is 7 m on its first half and 9 m on the second one:
 
@@ -91,7 +86,18 @@ arc["lineaire"]["largeur_de_chaussee"]
 # [{"valeur": 7.0, "entre": [0.0, 0.5]}, {"valeur": 9.0, "entre": [0.5, 1.0]}]
 ```
 
-GDAL (QGIS) reads `restriction.hauteur`, `adresse_gauche.identifiant_voie_ban`… as simple fields, and the lists of `lineaire` and `numeros` as JSON strings.
+All the columns are described in the [documentation](https://chourmo.github.io/urbanstreets/columns.html), and the changes made to the arcs in [the steps of the filter](https://chourmo.github.io/urbanstreets/steps.html).
+
+### One line for each road
+
+BD TOPO draws apart many things that belong to one road. `BDTopoFilter` brings them together:
+
+- the bike paths and the roads reserved to buses along a road become lanes of the road (`bike_paths`, `bus_ways`);
+- the one way entry and exit between a road and a roundabout become one two way arc (`roundabouts`); the roundabout itself keeps its shape;
+- the two carriageways of a road with a central reservation move to their middle line, one arc for each direction (`dual_carriageways`);
+- arcs that follow each other with the same access, directions, nature, name, commune and street id are merged (`merge_arcs`).
+
+The [tutorial on roundabouts, squares and service lanes](https://chourmo.github.io/urbanstreets/tutorials/special.html) shows how to find them in the network.
 
 ### Provenance
 
@@ -140,7 +146,7 @@ df = from_geoparquet_safe(
 streets = Streets.from_parquet("streets.parquet", bbox=box)
 ```
 
-`gpd.read_parquet` needs `to_pandas_kwargs={"types_mapper": pd.ArrowDtype}` for the struct columns, and fails with `columns` (pandas cannot rebuild the dtype of the struct columns that are not read): use `from_geoparquet_safe`. On R93, the file is about 120 MB, read in about 0.6 s, and the arcs of a 10 km square in about 0.04 s.
+`gpd.read_parquet` needs `to_pandas_kwargs={"types_mapper": pd.ArrowDtype}` for the struct columns, and fails with `columns` (pandas cannot rebuild the dtype of the struct columns that are not read): use `from_geoparquet_safe`. On R93, the file is about 120 MB, read in about 0.6 s, and the arcs of a 10 km square in about 0.05 s.
 
 ### Sub-arcs with simple values
 
@@ -154,9 +160,9 @@ df = from_geoparquet_safe("streets.parquet")
 simple = split_linear(df)
 ```
 
-Each sub-arc gets the values of the rules that cover it, its part of the geometry (with Z) and its length; the address numbers and the BD TOPO arcs (`troncons`) are kept on the sub-arc that contains them, with positions along it; new nodes get ids after the largest node id; an `arc` column gives the index of the arc of each sub-arc, and `lineaire` is NA. `vitesse_moyenne_vl` and `cleabs` stay the values of the merged arc. The result works with `Streets`. On R93 (Provence-Alpes-Côte d'Azur), 740,024 arcs give 807,448 sub-arcs, in about a second.
+Each sub-arc gets the values of the rules that cover it, its part of the geometry (with Z) and its length; the address numbers and the BD TOPO arcs (`troncons`) are kept on the sub-arc that contains them, with positions along it; new nodes get ids after the largest node id; an `arc` column gives the index of the arc of each sub-arc, and `lineaire` is NA. `vitesse_moyenne_vl` and `cleabs` stay the values of the merged arc. The result works with `Streets`. On R93 (Provence-Alpes-Côte d'Azur), 703,852 arcs give 776,958 sub-arcs, in about a second.
 
-`split_linear(df, troncons=True)` also splits at the ends of the BD TOPO arcs: one sub-arc for each BD TOPO arc, to join other data by `cleabs` (984,118 sub-arcs on R93, in about 2 seconds).
+`split_linear(df, troncons=True)` also splits at the ends of the BD TOPO arcs: one sub-arc for each BD TOPO arc, to join other data by `cleabs` (966,050 sub-arcs on R93, in about 3 seconds).
 
 ### Options
 
@@ -166,11 +172,13 @@ Each sub-arc gets the values of the rules that cover it, its part of the geometr
 - `rural`: keep the non urban chemins, sentiers and escaliers without an address name;
 - `metadata`: add dates, sources and acquisition columns.
 
-`BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True)`, with `path` a `BDTopoParser` or its cache folder:
+`BDTopoFilter(path, schema, components=0, length=1000, merge_arcs=True, bike_paths=True, bus_ways=True, roundabouts=True, dual_carriageways=True, inspect=False)`, with `path` a `BDTopoParser` or its cache folder:
 
 - `components`: minimum number of nodes of a connected component to keep, `0` to keep only the largest one, `None` for no filter;
 - `length`: unnamed rural dead ends (Chemin, Sentier, Route empierrée) shorter than this length are dropped, `None` for no filter;
-- `merge_arcs`: merge continuous arcs with the same attributes.
+- `merge_arcs`: merge continuous arcs with the same attributes;
+- `bike_paths`, `bus_ways`, `roundabouts`, `dual_carriageways`: the merging steps above, `False` to skip one, or a dict of its thresholds, such as `{"max_length": 50}`;
+- `inspect`: keep the candidates of the merging steps, merged or refused, as tables to map.
 
 ### Using the network
 
@@ -190,16 +198,15 @@ graph = streets.graph_for_mode("vl")
 ```
 
 - `restricted=True` keeps the streets with a restricted access (NA) too;
-- travel times: car speed for cars, car speed or 20 km/h for transit; 5 km/h for walk and 15 km/h for bikes on the flat;
-- bikes ride at walking pace, at most 5 km/h, in pedestrian zones (`pedestrian_zones`): urban streets open to walk and bikes without restriction, closed to cars or with a restricted car access, without bike lane;
-- walk speed changes with the slope as in the hiking function of Tobler (slopes clipped to 25 %); bike speed changes with the slope and the curvature (length / air distance - 1) as in the speed models of Flügel et al. (TØI, Oslo), for bicycles and electric bikes (slopes clipped to 10 %, curvature to 1.5); slopes come from the Z coordinates, so walk and bike times differ along and against the geometry;
-- walk and bikes get a crossing penalty on urban streets: 1 second for each end at a node of degree 3 or more, so 2 seconds between two crossings; none inside zones free of cars, connected components of at least 10 urban streets closed to cars and open to walk (or to bikes, for bikes), at nodes without a street open to cars; bikes save 10 % on bike lanes usable in their direction of travel (`bike_lanes`);
+- travel times: car speed for cars, car speed or 20 km/h for transit; 5 km/h for walk and 15 km/h for bikes on the flat, changed by the slope, the crossings and, for bikes, the curve, the bike lanes and the pedestrian zones;
+- `pedestrian_zones` and `strokes` give the pedestrian zone and the stroke of each street. Strokes are the lines of streets that continue each other, through roundabouts too, as in COINS (Tripathy et al., 2021);
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
 - `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
-- `strokes` gives a stroke id to each arc, as in COINS (Tripathy et al., 2021): arcs that continue each other at the nodes, by the angle of their end segments (at least 160° by default), share an id; strokes go through roundabouts (at least 140° there); arcs are not merged;
 - `match` matches other lines, such as transit lines, to the streets of a mode.
 
-### Facades and right-of-way
+See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/streets.html).
+
+### Facades, squares and right-of-way
 
 `Streets` also measures the space between the buildings, on the urban streets open to cars, with the buildings, railways, water surfaces and squares of the same geopackage:
 
@@ -209,6 +216,10 @@ places = parser.public_spaces()
 
 # distance from the axis to the facades, on each side, as columns of streets.data
 streets.add_facades(obstacles, places=places)
+
+# streets around a small island that is a square (ilot_gauche, ilot_droit) and
+# service lanes with their main street (contre_allee)
+streets.add_islands(obstacles)
 
 # polygons of the carriageways ("mini"), and up to the facades of the streets
 # ("maxi"), junctions ("carrefour") and squares ("place")
@@ -239,7 +250,7 @@ pixi run -e oldest pytest
 
 `tests/test_pipeline.py` writes a small synthetic BD TOPO geopackage and runs it through the parser, the filter and `Streets`.
 
-The `bdtopo` tests parse and filter a real BD TOPO geopackage, given by an environment variable. A whole region takes about 20 seconds:
+The `bdtopo` tests parse and filter a real BD TOPO geopackage, given by an environment variable. A whole region takes about a minute:
 
 ```bash
 URBANSTREETS_BDTOPO=/path/to/bdtopo.gpkg pixi run test-bdtopo

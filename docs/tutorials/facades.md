@@ -64,33 +64,19 @@ Parkings, private accesses and inner ways are left out, see
 The streets are measured by blocks, so the memory depends little on the size of
 the network.
 
-## Islands
+## Islands and service lanes
 
-`add_islands` looks for the areas enclosed by streets without any building, and
-writes them on the streets around them:
+`add_islands` marks the streets around the islands that are a square, and the
+service lanes, from the same obstacles:
 
 ```python
 streets.add_islands(obstacles)
 print(streets.data["ilot_gauche"].struct.field("type").value_counts())
 ```
 
-The built layer alone is enough where there is no water or railway, and faster
-to read: `parser.buildings(bbox=around, columns=[])`.
-
-`"Place"` marks all the streets around a small compact island, `"Contre-allée"`
-the two parallel sides of the island between a street and its service lane, with
-`ecart`, the gap between them. `right_of_way` draws the squares from these
-columns, and looks for them itself when they are missing.
-
-`contre_allee` marks the service lanes themselves and the short links
-(`"Raccord"`) to their main street, with its `cleabs`, the side of it where the
-lane is and the gap between them. They stay in the network, for the routes, and
-can be left out of an analysis:
-
-```python
-print(streets.data["contre_allee"].dropna())
-strokes = streets.strokes(mask=streets.data["contre_allee"].isna())
-```
+`right_of_way` draws squares from these columns, and looks for them itself when
+they are missing. See
+[Roundabouts, squares and service lanes](special.md#islands-and-squares).
 
 ## Right-of-way
 

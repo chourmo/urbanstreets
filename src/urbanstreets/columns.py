@@ -17,6 +17,7 @@ _CALCULE = (
     ", calculé par le parseur (schéma par défaut) ; sur un arc fusionné, vrai si "
     "vrai sur une partie de l'arc, le détail dans lineaire"
 )
+_FACADES = " (Streets.add_facades)"
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
     "Sens de circulation {mode} : vrai pour un seul sens dans le sens de la "
@@ -54,7 +55,7 @@ _ADRESSE = (
     "long de l'arc de 0 à 1)"
 )
 
-COLUMNS = {
+_NETWORK = {
     "source": {"description": "Identifiant du nœud de départ de l'arc"},
     "target": {"description": "Identifiant du nœud d'arrivée de l'arc"},
     "importance": {
@@ -62,8 +63,8 @@ COLUMNS = {
         "petite d'un arc fusionné"
     },
     "cleabs": {
-        "description": "Identifiant de l'arc : le plus petit cleabs des tronçons "
-        "BD TOPO de l'arc"
+        "description": "Le plus petit cleabs des tronçons BD TOPO de l'arc ; les "
+        "parties d'un tronçon coupé par une fusion ont le même"
     },
     "commune_gauche": {
         "description": "Code INSEE de la commune à gauche de l'arc",
@@ -74,7 +75,11 @@ COLUMNS = {
         "source_column": "insee_commune_droite",
     },
     "nature": {"description": "Nature de l'arc (BD TOPO)"},
-    "nature_detaillee": {"description": "Nature détaillée de l'arc (BD TOPO)"},
+    "nature_detaillee": {
+        "description": "Nature détaillée de l'arc (BD TOPO), dont Rond-point pour "
+        "les arcs d'un anneau, Bretelle, Escalier, Piste, Voie verte ou Mixte ; "
+        "NA sans précision"
+    },
     "acces_vl": {"description": _ACCES.format(mode="des voitures")},
     "acces_tc": {
         "description": _ACCES.format(mode="des transports en commun")
@@ -112,58 +117,6 @@ COLUMNS = {
     "largeur_de_chaussee": {
         "description": "Largeur de la chaussée (BD TOPO)" + _LINEAIRE,
         "unit": "m",
-    },
-    "facade_gauche": {
-        "description": "Distance de l'axe à la première façade ou au premier "
-        "obstacle à gauche de la géométrie, lissée" + _LINEAIRE,
-        "unit": "m",
-    },
-    "facade_droite": {
-        "description": "Distance de l'axe à la première façade ou au premier "
-        "obstacle à droite de la géométrie, lissée" + _LINEAIRE,
-        "unit": "m",
-    },
-    "recul_debut": {
-        "description": "Longueur au début de l'arc sans mesure des façades, à "
-        "cause du carrefour" + _CALCULE,
-        "unit": "m",
-    },
-    "recul_fin": {
-        "description": "Longueur à la fin de l'arc sans mesure des façades, à "
-        "cause du carrefour" + _CALCULE,
-        "unit": "m",
-    },
-    "part_ouverte_gauche": {
-        "description": "Part des rayons à gauche qui ne touchent rien" + _CALCULE
-    },
-    "obstacle_gauche": {
-        "description": "Obstacle le plus fréquent à gauche : origine du bâtiment, "
-        "sinon couche BD TOPO" + _CALCULE
-    },
-    "precision_gauche": {
-        "description": "Précision planimétrique de l'obstacle le plus fréquent "
-        "à gauche" + _CALCULE,
-        "unit": "m",
-    },
-    "part_ouverte_droite": {
-        "description": "Part des rayons à droite qui ne touchent rien" + _CALCULE
-    },
-    "obstacle_droite": {
-        "description": "Obstacle le plus fréquent à droite : origine du bâtiment, "
-        "sinon couche BD TOPO" + _CALCULE
-    },
-    "precision_droite": {
-        "description": "Précision planimétrique de l'obstacle le plus fréquent "
-        "à droite" + _CALCULE,
-        "unit": "m",
-    },
-    "part_couverte": {
-        "description": "Part des rayons dont l'axe est sous un bâtiment ou sur "
-        "l'eau" + _CALCULE
-    },
-    "place": {
-        "description": "Arc dans une place, d'après le nom de voie (« nom ») ou "
-        "un polygone d'espace public (« polygone »)" + _LINEAIRE
     },
     "periode_de_fermeture": {
         "description": "Période de fermeture (BD TOPO)" + _LINEAIRE
@@ -218,16 +171,6 @@ COLUMNS = {
         "l'autre), decalage de la chaussée par rapport à la ligne médiane (m, "
         "distance médiane)"
     },
-    "ilot_gauche": {"description": _ILOT.format(cote="gauche")},
-    "ilot_droit": {"description": _ILOT.format(cote="droit")},
-    "contre_allee": {
-        "description": "Contre-allée, NA pour les autres voies, sinon {role, "
-        "principale, cote, ecart} : role Contre-allée, ou Raccord pour une voie "
-        "d'au plus 40 m qui la relie à la voie principale ; principale est le "
-        "cleabs de la voie principale, cote le côté de celle-ci (gauche ou droite "
-        "de sa géométrie) où se trouve la contre-allée, ecart l'écart médian entre "
-        "les deux axes (m)" + _CALCULE
-    },
     "lineaire": {
         "description": "Détail des valeurs qui changent le long de l'arc, NA si "
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "
@@ -248,4 +191,81 @@ COLUMNS = {
         "zone sans lire tout le fichier"
     },
 }
+
+# added by Streets.add_facades and Streets.add_islands
+STREETS_COLUMNS = {
+    "facade_gauche": {
+        "description": "Distance de l'axe à la première façade ou au premier "
+        "obstacle à gauche de la géométrie, lissée, NA sans façade"
+        + _FACADES
+        + _LINEAIRE,
+        "unit": "m",
+    },
+    "facade_droite": {
+        "description": "Distance de l'axe à la première façade ou au premier "
+        "obstacle à droite de la géométrie, lissée, NA sans façade"
+        + _FACADES
+        + _LINEAIRE,
+        "unit": "m",
+    },
+    "recul_debut": {
+        "description": "Longueur au début de l'arc sans mesure des façades, à "
+        "cause du carrefour" + _FACADES,
+        "unit": "m",
+    },
+    "recul_fin": {
+        "description": "Longueur à la fin de l'arc sans mesure des façades, à "
+        "cause du carrefour" + _FACADES,
+        "unit": "m",
+    },
+    "part_ouverte_gauche": {
+        "description": "Part des rayons à gauche qui ne touchent rien" + _FACADES
+    },
+    "obstacle_gauche": {
+        "description": "Obstacle le plus fréquent à gauche : origine du bâtiment, "
+        "sinon couche BD TOPO" + _FACADES
+    },
+    "precision_gauche": {
+        "description": "Précision planimétrique de l'obstacle le plus fréquent "
+        "à gauche" + _FACADES,
+        "unit": "m",
+    },
+    "part_ouverte_droite": {
+        "description": "Part des rayons à droite qui ne touchent rien" + _FACADES
+    },
+    "obstacle_droite": {
+        "description": "Obstacle le plus fréquent à droite : origine du bâtiment, "
+        "sinon couche BD TOPO" + _FACADES
+    },
+    "precision_droite": {
+        "description": "Précision planimétrique de l'obstacle le plus fréquent "
+        "à droite" + _FACADES,
+        "unit": "m",
+    },
+    "part_couverte": {
+        "description": "Part des rayons dont l'axe est sous un bâtiment ou sur "
+        "l'eau" + _FACADES
+    },
+    "place": {
+        "description": "Arc dans une place, d'après le nom de voie (« nom ») ou "
+        "un polygone d'espace public (« polygone »), NA hors d'une place"
+        + _FACADES
+        + _LINEAIRE
+    },
+    "ilot_gauche": {"description": _ILOT.format(cote="gauche")},
+    "ilot_droit": {"description": _ILOT.format(cote="droit")},
+    "contre_allee": {
+        "description": "Contre-allée (Streets.add_islands), NA pour les autres "
+        "voies, sinon {role, principale, cote, ecart} : role Contre-allée, ou "
+        "Raccord pour une voie d'au plus 40 m qui la relie à la voie principale ; "
+        "principale est le cleabs de la voie principale, NA si inconnu, cote le "
+        "côté de celle-ci (gauche ou droite de sa géométrie) où se trouve la "
+        "contre-allée, ecart l'écart médian entre "
+        "les deux axes (m) ; une contre-allée sans nom peut aussi être une desserte "
+        "de stationnement"
+    },
+}
+"""Documentation of the columns that Streets adds to a network."""
+
+COLUMNS = _NETWORK | STREETS_COLUMNS
 """Documentation of the columns of the networks of BDTopoFilter and Streets."""
