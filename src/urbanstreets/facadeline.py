@@ -89,7 +89,7 @@ def other_streets(
 ) -> tuple[np.ndarray, np.ndarray]:
     """For each ray, distance to the middle of the space left with the first street
     side by side with its own, and distance to the first street across it; infinite
-    without one"""
+    without one. The streets of axes have a half width by side, left then right"""
     res = np.full(len(rays), np.inf)
     crossing = np.full(len(rays), np.inf)
     i, j = axes["tree"].query(rays, predicate="intersects")
@@ -106,11 +106,15 @@ def other_streets(
     after = shapely.line_interpolate_point(line, at + 0.5)
     along = shapely.get_coordinates(after) - shapely.get_coordinates(before)
     size = np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-9)
+    # sine of the angle between the two streets
     across = np.abs((along * normal[i]).sum(axis=1)) / size
-    kept = across > np.cos(np.radians(PARALLEL))
+    kept = across < np.sin(np.radians(PARALLEL))
     np.minimum.at(crossing, i[~kept], far[~kept])
-    i, j, far = i[kept], j[kept], far[kept]
-    other = axes["mini"][j]
+    i, j, far, along = i[kept], j[kept], far[kept], along[kept]
+    # the side of the other street that faces the ray, on its right when the ray
+    # goes to its left
+    right = along[:, 0] * normal[i, 1] - along[:, 1] * normal[i, 0] > 0
+    other = axes["mini"][j, right.astype(int)]
     middle = np.where(
         far > mini[i] + other,
         (far + mini[i] - other) / 2,
@@ -247,7 +251,8 @@ def facade_polygons(
     places : pandas.DataFrame or None
         Parts of the streets with their square flag (rightofway._intervals).
     parallel, parallel_mini : numpy.ndarray
-        Axes and half widths of the streets which may stop a facade measure.
+        Axes of the streets which may stop a facade measure, and their half
+        widths, left and right in columns.
 
     Returns
     -------

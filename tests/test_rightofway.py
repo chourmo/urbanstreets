@@ -9,6 +9,7 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import merge_chains, split_chains
+from urbanstreets.facadeline import other_streets
 from urbanstreets.geometry import closed, polygonal, share, without_holes
 from urbanstreets.rightofway import (
     side_widths,
@@ -322,3 +323,114 @@ def test_facade_lines_and_metrics_by_side():
     assert left["continuite"] == pytest.approx(0.41, abs=0.02)
     assert (right["part_facade"], right["nb_segments"]) == (0, 0)
     assert np.isnan(right["rapport_hauteur"])
+
+
+def test_a_street_side_by_side_limits_the_measure_and_a_crossing_one_does_not():
+    rays = shapely.linestrings([[[50, 0], [50, 30]]])
+    normal, mini = np.array([[0.0, 1.0]]), np.array([2.0])
+
+    def limits(line, sides=(2.0, 2.0)):
+        lines = np.array([LineString(line)], dtype=object)
+        sides = np.array([sides])
+        axes = {"tree": shapely.STRtree(lines), "lines": lines, "mini": sides}
+        limit, crossing = other_streets(rays, normal, mini, axes)
+        return limit[0], crossing[0]
+
+    assert limits([(0, 10), (100, 10)]) == (5.0, np.inf)
+    # its width on the side facing the ray, whatever its direction
+    assert limits([(0, 10), (100, 10)], (6.0, 2.0)) == (5.0, np.inf)
+    assert limits([(100, 10), (0, 10)], (2.0, 6.0)) == (5.0, np.inf)
+    assert limits([(0, 10), (100, 10)], (2.0, 4.0)) == (4.0, np.inf)
+    # 20 degrees is still side by side
+    assert limits([(0, -8.2), (100, 28.2)])[1] == np.inf
+    assert limits([(45, 5), (55, 15)]) == (np.inf, 10.0)
+
+
+def several_streets(lines: list, obstacles: list, **columns) -> gpd.GeoDataFrame:
+    """Right-of-way of separate streets, one by line"""
+    data = make_data().iloc[: len(lines)].copy()
+    data["geometry"] = gpd.GeoSeries([LineString(x) for x in lines], data.index, 2154)
+    data["largeur_de_chaussee"] = 4.0
+    data[SCHEMA.source] = [1000 + 2 * i for i in range(len(lines))]
+    data[SCHEMA.target] = [1001 + 2 * i for i in range(len(lines))]
+    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
+    data[SCHEMA.acces_vl] = pd.array([True] * len(lines), dtype="boolean")
+    for name, values in columns.items():
+        data[name] = values
+    streets = Streets(data)
+    shapes = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
+    streets.add_facades(shapes)
+    res = streets.right_of_way(obstacles=shapes)
+    res["arc"] = res["arc"].map({x: i for i, x in enumerate(data.index)})
+    return res
+
+
+def test_two_carriageways_share_the_space_between_the_facades():
+    walls = [box(-10, 18, 130, 25), box(-10, -13, 130, -8)]
+
+    res = several_streets(
+        [[(0, 0), (100, 0)], [(120, 10), (0, 10)]],
+        walls,
+    )
+
+    maxi = res[res["emprise"] == "maxi"].set_index("arc").geometry
+    # each one from its facade to the middle, whatever their lengths
+    assert maxi[0].intersection(box(20, -30, 80, 30)).bounds[1::2] == pytest.approx(
+        (-8, 5), abs=0.1
+    )
+    assert maxi[1].intersection(box(20, -30, 80, 30)).bounds[1::2] == pytest.approx(
+        (5, 18), abs=0.1
+    )
+
+
+def test_a_named_road_closed_to_cars_has_a_right_of_way():
+    closed = pd.array([False, False, False], dtype="boolean")
+    lines = [[(0, y), (100, y)] for y in (0, 100, 200)]
+    walls = [
+        box(-10, y + side, 110, y + side + 2) for y in (0, 100, 200) for side in (5, -7)
+    ]
+
+    res = several_streets(
+        lines,
+        walls,
+        **{SCHEMA.acces_vl: closed},
+        nature=["Route", "Route", "Sentier"],
+        nom_voie=["Rue A", None, "Sentier B"],
+    )
+
+    maxi = res[res["emprise"] == "maxi"].set_index("arc").geometry
+    assert maxi.index.tolist() == [0]
+    assert maxi[0].area == pytest.approx(1000, rel=0.01)
+
+
+def test_a_bridge_keeps_its_width_and_does_not_cut_the_street_below():
+    walls = [box(-10, 8, 40, 12), box(60, 8, 110, 12), box(-10, -12, 110, -8)]
+    lines = [[(0, 0), (100, 0)], [(50, -40), (50, 60)]]
+    level = [None, 1]
+
+    res = several_streets(lines, walls, position_par_rapport_au_sol=level)
+    alone = several_streets(lines[:1], walls, position_par_rapport_au_sol=level[:1])
+
+    maxi = res[res["emprise"] == "maxi"].set_index("arc").geometry
+    deck = box(48, -40, 52, 60)
+    assert maxi[1].symmetric_difference(deck).area == pytest.approx(0, abs=0.1)
+    before = alone[alone["emprise"] == "maxi"].geometry.iloc[0]
+    assert maxi[0].symmetric_difference(before).area == pytest.approx(0, abs=1)
+
+
+def test_a_street_turning_back_is_shared_with_its_other_side():
+    lines = [[(0, 0), (50, 0)], [(50, 0), (50, 10)], [(50, 10), (0, 10)]]
+    lines = np.array([LineString(x) for x in lines], dtype=object)
+    members = pd.DataFrame(
+        {"row": 0, "arc": [1, 2, 3], "start": [0.0, 50.0, 60.0], "line": lines}
+    )
+    merged = np.array([LineString([(0, 0), (50, 0), (50, 10), (0, 10)])], dtype=object)
+
+    res = split_chains(
+        np.array([box(0, -5, 55, 15)], dtype=object), np.array([0]), merged, members
+    )
+
+    area = dict(zip(res["arc"], shapely.area(res["geometry"].to_numpy()), strict=True))
+    assert sum(area.values()) == pytest.approx(55 * 20, rel=0.01)
+    assert area[1] == pytest.approx(area[3], rel=0.02)
+    assert area[1] > 450

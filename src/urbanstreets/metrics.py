@@ -28,12 +28,13 @@ COLUMNS = [
 
 
 def outside_junctions(streets, emprise: gpd.GeoDataFrame) -> gpd.GeoSeries:
-    """Axis of the measured streets without the junctions and squares of the
-    right-of-way, indexed by arc (row number in streets.data)"""
+    """Axis of the measured streets, bridges excepted, without the junctions and
+    squares of the right-of-way, indexed by arc (row number in streets.data)"""
     data = streets.data
     if "recul_debut" not in data:
         raise ValueError("call add_facades before")
-    rows = np.flatnonzero(data["recul_debut"].notna().to_numpy(bool))
+    measured = data["recul_debut"].notna().to_numpy(bool)
+    rows = np.flatnonzero(measured & streets._level().eq(0).to_numpy(bool))
     lines = shapely.force_2d(data.geometry.to_numpy()[rows])
     crossed = emprise["emprise"].isin(["carrefour", "place"])
     areas = emprise.geometry[crossed].to_numpy()
@@ -77,7 +78,8 @@ def _hits(
     if width is not None:
         half = width.astype("float64").fillna(3).to_numpy() / 2
     half = half[outside.index]
-    others = {"tree": shapely.STRtree(axes), "lines": axes, "mini": half}
+    sides = np.stack([half, half], axis=1)
+    others = {"tree": shapely.STRtree(axes), "lines": axes, "mini": sides}
 
     xy = points[["x", "y"]].to_numpy()
     frames = []

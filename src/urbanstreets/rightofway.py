@@ -318,7 +318,9 @@ def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFram
     table["wall"] = walls.min(axis=1).to_numpy()
     # only a street built on both sides has facades to reach across an opening
     table["built"] = walls.min(axis=1, skipna=False).to_numpy()
-    table["link"] = ~streets.is_full_acces("vl").to_numpy()[arcs]
+    cars = streets.is_full_acces("vl")
+    cars &= data["recul_debut"].notna().astype(bool) & streets._level().eq(0)
+    table["link"] = streets._links(cars).to_numpy()[arcs]
     return shapely.force_2d(data.geometry.to_numpy())[arcs], table
 
 
@@ -379,13 +381,16 @@ def _facade_right_of_way(
     cut = cut.assign(arc=out, begin=begin, full=size[out])
     if flags is not None:
         flags = flags[flags["arc"].isin(out)]
+    # a side without polygon is known by the other one
+    sides = table[[1, -1]].to_numpy(float)
+    sides = np.where(np.isnan(sides), table[["half"]].to_numpy(float), sides)
     shapes, ends, solid = facade_polygons(
         short,
         cut.reset_index(drop=True),
         obstacles.geometry,
         flags,
         lines,
-        table["half"].to_numpy(),
+        sides,
         gap=gap,
     )
     shapes = polygonal(shapely.simplify(closed(shapes), SIMPLIFY))
@@ -442,6 +447,34 @@ def _facade_right_of_way(
     return res, junctions, squares, solid
 
 
+def _bridge_polygons(
+    streets, rows: np.ndarray, polygons: np.ndarray, others: list[tuple]
+) -> np.ndarray:
+    """Polygons of the bridges (row numbers in streets.data) without the ones they
+    join at their ends; they stay over what they cross.
+
+    others are the pairs of row numbers and polygons of the streets on the ground,
+    the row numbers None for the junctions and squares."""
+    data = streets.data
+    nodes = data[[streets.source, streets.target]].to_numpy()
+    lines = shapely.force_2d(data.geometry.to_numpy()[rows])
+    res = polygons.copy()
+    for owners, shapes in others:
+        i, j = shapely.STRtree(shapes).query(res, predicate="intersects")
+        if owners is None:
+            tips = [shapely.get_point(lines[i], end) for end in (0, -1)]
+            joined = [shapely.dwithin(tip, shapes[j], 0.1) for tip in tips]
+            joined = np.logical_or(*joined)
+        else:
+            a, b = nodes[rows[i]], nodes[owners[j]]
+            joined = (a[:, :, None] == b[:, None, :]).any(axis=(1, 2))
+        i, j = i[joined], j[joined]
+        near = union(shapes[j], i, len(res))
+        cut = ~shapely.is_missing(near)
+        res[cut] = shapely.difference(res[cut], near[cut])
+    return polygonal(res)
+
+
 def right_of_way(
     streets,
     places: gpd.GeoDataFrame | None = None,
@@ -488,15 +521,28 @@ def right_of_way(
 
     rows, polygons = rectangles("mini")
     frames = [frame("mini", polygons, rows)]
+    high = streets._level().gt(0).to_numpy(bool)
+    bridges, decks = rows[high[rows]], polygons[high[rows]]
     if obstacles is None:
         rows, polygons = rectangles("maxi")
         frames.append(frame("maxi", polygons, rows))
         covered = polygons if not overlap else []
     else:
         options = junctions or JunctionOptions()
+        ground = parts[~high[parts["arc"].to_numpy(int)]]
         found, crossings, found_squares, solid = _facade_right_of_way(
-            streets, parts, obstacles, places, gap, options
+            streets, ground, obstacles, places, gap, options
         )
+        covered = [found["geometry"].to_numpy(), crossings["geometry"].to_numpy()]
+        covered = np.concatenate([*covered, solid])
+        if len(bridges):
+            # they touch no facade
+            owners, shapes = found["row"].to_numpy(int), found["geometry"].to_numpy()
+            others = [(owners, shapes), (None, crossings["geometry"].to_numpy())]
+            others.append((None, found_squares))
+            decks = _bridge_polygons(streets, bridges, decks, others)
+            decks = pd.DataFrame({"row": bridges, "troncons": 1, "geometry": decks})
+            found = pd.concat([found, decks], ignore_index=True)
         frames.append(
             frame(
                 "maxi",
@@ -516,9 +562,6 @@ def right_of_way(
         # the squares drawn away from the streets of a square
         tree = shapely.STRtree(found_squares)
         drawn[tree.query(squares, predicate="intersects")[0]] = False
-        covered = np.r_[
-            found["geometry"].to_numpy(), crossings["geometry"].to_numpy(), solid
-        ]
 
     if drawn.any():
         shapes = squares[drawn]

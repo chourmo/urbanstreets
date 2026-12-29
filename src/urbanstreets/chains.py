@@ -137,6 +137,23 @@ def merge_chains(
     return lines, res, flags, ring, members
 
 
+def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
+    """Part of the polygon closer to each line than to the others"""
+    size = shapely.length(lines)
+    count = np.maximum(np.ceil(size / step).astype(int), 1)
+    row = np.repeat(np.arange(len(lines)), count)
+    rank = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
+    # in the middle of each step, the ends are shared by two lines
+    along = (rank + 0.5) * (size / count)[row]
+    points = shapely.line_interpolate_point(lines[row], along)
+    cells = shapely.get_parts(
+        shapely.voronoi_polygons(shapely.multipoints(points), extend_to=polygon)
+    )
+    i, j = shapely.STRtree(points).query(cells, predicate="contains")
+    areas = union(cells[i], row[j], len(lines))
+    return shapely.intersection(polygon, areas)
+
+
 def split_chains(
     polygons: np.ndarray,
     rows: np.ndarray,
@@ -147,7 +164,9 @@ def split_chains(
     """Polygons of the merged streets given back to the streets they are made of.
 
     Each polygon is cut across the merged line where two streets meet, and each
-    piece goes to the street running through it, else to the closest one.
+    piece goes to the street running through it, else to the closest one. A piece
+    with several streets, as when they turn back beside each other, is shared
+    between them, each point going to the closest one.
 
     Parameters
     ----------
@@ -198,8 +217,17 @@ def split_chains(
     part, line = parts[pairs["part"]], pairs["line"].to_numpy()
     pairs["inside"] = shapely.length(shapely.intersection(line, part))
     pairs["away"] = shapely.distance(line, shapely.point_on_surface(part))
-    best = pairs.sort_values(["part", "inside", "away"], ascending=[True, False, True])
+    through = pairs[pairs["inside"] > 1.0]
+    through = through[through.groupby("part")["part"].transform("size") > 1]
+    shared = [
+        (rows["arc"].to_numpy(), _nearest_parts(parts[number], line[rows.index]))
+        for number, rows in through.groupby("part")
+    ]
+    best = pairs[~pairs["part"].isin(through["part"])]
+    best = best.sort_values(["part", "inside", "away"], ascending=[True, False, True])
     best = best.drop_duplicates("part")
-    codes, arcs = pd.factorize(best["arc"])
-    joined = union(parts[best["part"]], codes, len(arcs))
+    owner = np.concatenate([best["arc"].to_numpy(), *(x for x, _ in shared)])
+    pieces = np.concatenate([parts[best["part"]], *(x for _, x in shared)])
+    codes, arcs = pd.factorize(owner)
+    joined = union(pieces, codes, len(arcs))
     return pd.DataFrame({"arc": np.asarray(arcs), "geometry": joined})
