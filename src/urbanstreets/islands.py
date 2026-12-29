@@ -7,6 +7,7 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets.thresholds import PARALLEL_DISTANCE
+from urbanstreets.utils import PLACE_NAME
 
 PLACE = "Place"
 SERVICE_LANE = "Contre-allée"
@@ -165,6 +166,13 @@ def find_islands(
     place = (area >= PLACE_AREA[0]) & (area <= PLACE_AREA[1])
     place &= 4 * np.pi * area >= COMPACT * outline**2
     place &= along >= PUBLIC * outline
+    # one street around the island, not named as a square: a housing estate
+    named = pairs[pairs["name"] != ""]
+    count = named.groupby("face")["name"].nunique()
+    count = count.reindex(range(len(faces)), fill_value=0).to_numpy()
+    square = named["name"].str.match(PLACE_NAME, case=False).fillna(False)
+    square = np.isin(np.arange(len(faces)), named.loc[square.astype(bool), "face"])
+    place &= (count > 1) | square
     place[twins.loc[lane | carriageways | anonymous, "face"].to_numpy()] = False
 
     rows = [pairs.loc[place[face], ["face", "line"]].assign(type=PLACE, ecart=np.nan)]

@@ -31,6 +31,7 @@ from urbanstreets.junctions import (
     plan,
 )
 from urbanstreets.squares import absorb, square_polygons
+from urbanstreets.utils import MAIN_STREET, SYMBOL, split_places, street_names
 
 logger = logging.getLogger(__name__)
 
@@ -330,6 +331,7 @@ def _facade_right_of_way(
     parts: pd.DataFrame,
     obstacles: gpd.GeoDataFrame,
     places: gpd.GeoDataFrame | None,
+    parks: np.ndarray,
     gap: float,
     opening: float,
     options: JunctionOptions,
@@ -354,7 +356,7 @@ def _facade_right_of_way(
         ring = kind.eq("Rond-point").fillna(False).to_numpy(bool)
 
     # the squares are looked for on the streets as they are
-    names = data.get("nom_voie", pd.Series(index=data.index, dtype="string"))
+    names = street_names(data, streets.is_public_acces("vl").to_numpy(bool))
     names = names.iloc[arcs].reset_index(drop=True)
     codes = pd.factorize(np.r_[table["source"], table["target"]])[0]
     a, b, round_ = codes[: len(arcs)], codes[len(arcs) :], ring
@@ -412,8 +414,21 @@ def _facade_right_of_way(
     else:
         found = streets._island_columns(obstacles.geometry.to_numpy())
         columns = [pd.Series(x) for x in found]
+    # a square stops at the right-of-way of the main streets beside it
+    main = None
+    if "importance" in data:
+        importance = data["importance"].iloc[table["arc"]].astype("string")
+        main = pd.to_numeric(importance, errors="coerce").le(MAIN_STREET)
+        main = main.fillna(False).to_numpy(bool) & ~ring
+        taken = shapely.buffer(lines, table["half"].to_numpy(float), cap_style="flat")
+        taken[out] = shapely.union(
+            taken[out], np.where(shapely.is_missing(shapes), taken[out], shapes)
+        )
+        main = lines[main], taken[main]
     islands = square_cores(data.geometry.to_numpy(), *columns)
-    squares = square_polygons(original, a, b, round_, names, drawn, solid, islands)
+    squares = square_polygons(
+        original, a, b, round_, names, drawn, solid, islands, parks, main
+    )
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
     count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
     count = count.value_counts().reindex(groups).to_numpy()
@@ -498,6 +513,7 @@ def right_of_way(
     """Polygons of the minimum and maximum right-of-way, see
     Streets.right_of_way"""
     parts = side_widths(streets, **widths)
+    places, parks = split_places(places)
     data = streets.data
     lines = shapely.force_2d(data.geometry.to_numpy())
 
@@ -528,7 +544,8 @@ def right_of_way(
     squares = np.array([], dtype=object)
     if places is not None:
         squares = shapely.force_2d(places.geometry.to_numpy())
-    drawn = np.ones(len(squares), dtype=bool)
+    # a symbol is not the outline of a square
+    drawn = shapely.area(squares) >= SYMBOL
 
     rows, polygons = rectangles("mini")
     frames = [frame("mini", polygons, rows)]
@@ -542,7 +559,7 @@ def right_of_way(
         options = junctions or JunctionOptions()
         ground = parts[~high[parts["arc"].to_numpy(int)]]
         found, crossings, found_squares, solid = _facade_right_of_way(
-            streets, ground, obstacles, places, gap, opening, options
+            streets, ground, obstacles, places, parks, gap, opening, options
         )
         covered = [found["geometry"].to_numpy(), crossings["geometry"].to_numpy()]
         covered = np.concatenate([*covered, solid])

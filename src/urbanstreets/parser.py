@@ -15,7 +15,15 @@ from pandas.api.types import is_string_dtype
 from urbanstreets.base import BDTopoData
 from urbanstreets.provenance import parser_provenance
 from urbanstreets.schema import BDTopoRouteSchema
-from urbanstreets.utils import PLACE_NAME, column_subset, to_geoparquet_safe
+from urbanstreets.utils import (
+    PARK,
+    PARK_NAME,
+    PLACE_NAME,
+    SQUARE,
+    SYMBOL,
+    column_subset,
+    to_geoparquet_safe,
+)
 
 # layers that bound a street, with their filter beyond the shared one; trams and
 # metros on the ground run inside streets and are not obstacles
@@ -249,27 +257,29 @@ class BDTopoParser(BDTopoData):
         return data[["type_obstacle", *BUILDING_COLUMNS, "geometry"]]
 
     def public_spaces(
-        self, bbox: tuple | None = None, min_area: float = 100.0
+        self, bbox: tuple | None = None, min_area: float = 0.0
     ) -> gpd.GeoDataFrame:
-        """Squares drawn as polygons in the geopackage.
+        """Squares and parks drawn as polygons in the geopackage.
 
         The "Espace public" areas named as a square (place, square, esplanade,
-        parvis), without gardens and parks. Many squares are only drawn as a
-        symbolic 25 m² polygon, or not at all: see also Streets.facade_rays,
-        which uses the street names.
+        parvis, cours), and the gardens and parks, that stop the squares. Many
+        squares are only drawn as a symbolic 25 m² polygon, or not at all: see
+        also Streets.facade_rays, which uses the street names.
 
         Parameters
         ----------
         bbox : tuple, optional
             (xmin, ymin, xmax, ymax) in the CRS of the geopackage, to read a part
             of it only.
-        min_area : float, default 100
-            Smaller polygons are symbolic and left out, in m².
+        min_area : float, default 0
+            Smaller polygons are left out, in m². The symbolic ones, under 100 m²,
+            are only starting points of the squares of Streets.right_of_way.
 
         Returns
         -------
         geopandas.GeoDataFrame
-            ``toponyme`` and the 2D ``geometry``.
+            ``toponyme``, ``type_espace`` (``"Place"`` or ``"Parc"``) and the 2D
+            ``geometry``. The parks have a real outline, of 100 m² or more.
         """
         data = gpd.read_file(
             self.path,
@@ -279,12 +289,23 @@ class BDTopoParser(BDTopoData):
             where=f"nature = 'Espace public' AND {self.schema.shared_query}",
             bbox=bbox,
         )
-        named = data["toponyme"].astype("string").str.match(PLACE_NAME, case=False)
-        kept = named.fillna(False).to_numpy(bool) & (data.area > min_area).to_numpy()
-        data = data[kept].reset_index(drop=True)
+        names = data["toponyme"].astype("string")
+        square, park = (
+            names.str.match(x, case=False).fillna(False).to_numpy(bool)
+            for x in (PLACE_NAME, PARK_NAME)
+        )
+        area = data.area.to_numpy()
+        park &= area >= SYMBOL
+        data["type_espace"] = pd.array(
+            np.where(park, PARK, SQUARE), dtype="string[pyarrow]"
+        )
+        data = data[(square | park) & (area > min_area)].reset_index(drop=True)
         data = data.set_geometry(shapely.force_2d(data.geometry.array), crs=data.crs)
-        self.logger.info("public spaces: %d squares", len(data))
-        return data[["toponyme", "geometry"]]
+        count = data["type_espace"].eq(PARK).sum()
+        self.logger.info(
+            "public spaces: %d squares, %d parks", len(data) - count, count
+        )
+        return data[["toponyme", "type_espace", "geometry"]]
 
     def _roads_from_gpkg(
         self, rural: bool, metadata: bool, prefix: str = "TRONROUT"

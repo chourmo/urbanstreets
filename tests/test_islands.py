@@ -49,6 +49,8 @@ def test_a_square_island_is_on_the_left_of_the_streets_turning_around_it():
         {"obstacles": [box(10, 10, 15, 15)]},
         {"names": [None, None, None, "D"]},
         {"public": False},
+        # the same street all around
+        {"names": ["A"] * 4},
         # two one way carriageways of the same street
         {"names": ["A", "B", "A", "D"], "oneway": True},
     ],
@@ -117,6 +119,21 @@ def square_streets() -> tuple[Streets, gpd.GeoDataFrame]:
     streets = Streets(data)
     streets.add_facades(obstacles)
     return streets, obstacles
+
+
+def test_one_street_around_an_island_is_a_square_by_its_name():
+    left, _ = square(names=["Place A"] * 4)
+    assert [x["type"] for x in left] == ["Place"] * 4
+
+
+def test_the_streets_of_a_housing_estate_do_not_make_a_square():
+    streets, obstacles = square_streets()
+    streets.add_islands(obstacles)
+    assert streets.data["ilot_gauche"].notna().any()
+
+    streets.data["nom_voie"] = "RES A"
+    streets.add_islands(obstacles)
+    assert streets.data["ilot_gauche"].isna().all()
 
 
 def test_the_columns_make_the_square_of_the_right_of_way(tmp_path):
