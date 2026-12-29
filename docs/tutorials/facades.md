@@ -64,6 +64,24 @@ Parkings, private accesses and inner ways are left out, see
 The streets are measured by blocks, so the memory depends little on the size of
 the network.
 
+## Islands
+
+`add_islands` looks for the areas enclosed by streets without any building, and
+writes them on the streets around them:
+
+```python
+streets.add_islands(obstacles)
+print(streets.data["ilot_gauche"].struct.field("type").value_counts())
+```
+
+The built layer alone is enough where there is no water or railway, and faster
+to read: `parser.buildings(bbox=around, columns=[])`.
+
+`"Place"` marks all the streets around a small compact island, `"Contre-allée"`
+the two parallel sides of the island between a street and its service lane, with
+`ecart`, the gap between them. `right_of_way` draws the squares from these
+columns, and looks for them itself when they are missing.
+
 ## Right-of-way
 
 `right_of_way` draws the polygons, with the obstacles given to `add_facades`:
@@ -81,7 +99,8 @@ The column `emprise` gives the kind of each polygon:
 - `"maxi"`: a street up to its facades, between two junctions;
 - `"carrefour"`: a junction, or several close ones, cut at the facades of the
   crossing streets, see `JunctionOptions`;
-- `"place"`: a square or a roundabout, up to the buildings around it.
+- `"place"`: a square, a roundabout or an island that is a square, up to the
+  buildings around it.
 
 The last three do not overlap: their areas can be summed. The minimum is drawn
 under them, sum it apart.
