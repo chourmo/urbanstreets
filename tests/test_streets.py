@@ -498,3 +498,32 @@ def test_strokes_through_a_roundabout():
     assert len({strokes[0], strokes[4], strokes[6]}) == 3
     without = Streets(df).strokes(roundabouts=False)
     assert without[4] != without[5]
+
+
+def test_strokes_roundabout_threshold():
+    # two roads at 150 degrees, across a roundabout or at an ordinary node
+    df = make_data().iloc[[1] * 5].reset_index(drop=True)
+    a, b, c = (10, 0, 0), (-8.66, 5, 0), (0, -10, 0)
+    df["geometry"] = [
+        shapely.LineString([a, b]),
+        shapely.LineString([b, c]),
+        shapely.LineString([c, a]),
+        shapely.LineString([a, (100, 0, 0)]),
+        shapely.LineString([b, (-86.6, 50, 0)]),
+    ]
+    df["source"] = pd.array([1, 2, 3, 1, 2], dtype="int64[pyarrow]")
+    df["target"] = pd.array([2, 3, 1, 4, 5], dtype="int64[pyarrow]")
+    df["nature_detaillee"] = ["Rond-point"] * 3 + [None] * 2
+    strokes = Streets(df).strokes()
+    assert strokes[3] == strokes[4]
+    strokes = Streets(df).strokes(roundabout_threshold=160)
+    assert strokes[3] != strokes[4]
+
+    # an ordinary node keeps angle_threshold, with or without a roundabout
+    bend = df.iloc[[0, 1, 2, 3, 4]].copy()
+    bend.loc[3, "geometry"] = shapely.LineString([(200, 0, 0), (300, 0, 0)])
+    bend.loc[4, "geometry"] = shapely.LineString([(200, 0, 0), (113.4, 50, 0)])
+    bend["source"] = pd.array([1, 2, 3, 6, 6], dtype="int64[pyarrow]")
+    strokes = Streets(bend).strokes()
+    assert strokes[3] != strokes[4]
+    assert Streets(bend).strokes(angle_threshold=140)[[3, 4]].nunique() == 1

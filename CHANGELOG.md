@@ -12,6 +12,10 @@ from a BD TOPO geopackage are marked **output**.
   and the last facade, no farther than the usual ones, is kept to the end of the
   street over half this length.
   `opening=0` gives the former polygons.
+- **output** `Streets.strokes`: streets continue each other through a roundabout
+  above 140° instead of 160°, with the new option `roundabout_threshold`. The
+  other crossings do not change; `roundabout_threshold=160` gives the former
+  strokes.
 
 ## 0.12.0 (2026-12-29)
 
