@@ -14,7 +14,7 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets.columns import COLUMNS
-from urbanstreets.geometry import components
+from urbanstreets.geometry import THREADS, components
 from urbanstreets.islands import (
     ISLAND_COLUMNS,
     ISLAND_TYPE,
@@ -1502,17 +1502,12 @@ class Streets:
         ).str.match(PLACE_NAME, case=False)
         named = named.fillna(False).to_numpy(bool)
         geometry = self.geometry
-        shapes = obstacles.geometry
-        tree = shapely.STRtree(shapes.to_numpy())
+        caster = gh.RayCaster(obstacles.geometry, threads=THREADS)
 
         def cast(rows: np.ndarray, step: float, start=0.0) -> pd.DataFrame:
             part = geometry.iloc[rows]
-            # only the obstacles that a ray of these streets may reach
-            x0, y0, x1, y1 = shapely.bounds(part.to_numpy()).T
-            reach = shapely.box(x0 - length, y0 - length, x1 + length, y1 + length)
-            near = np.unique(tree.query(reach)[1])
             rays = gh.perpendicular_rays(part, step, length, start)
-            hits = gh.ray_distances(rays.geometry, shapes.iloc[near])
+            hits = caster.first(rays.geometry)
             res = rays[["position", "side"]].join(hits)
             row = rays["row"].to_numpy()
             res.insert(0, "arc", part.index.to_numpy()[row])

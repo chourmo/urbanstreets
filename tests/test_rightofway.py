@@ -9,7 +9,7 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import merge_chains, split_chains
-from urbanstreets.facadeline import _side_shapes, other_streets, street_axes
+from urbanstreets.facadeline import _side_shapes, other_streets, side_rays, street_axes
 from urbanstreets.geometry import closed, polygonal, share, without_holes
 from urbanstreets.rightofway import (
     side_widths,
@@ -431,16 +431,14 @@ def test_facade_lines_and_metrics_by_side():
 
 
 def test_a_street_side_by_side_limits_the_measure_and_a_crossing_one_does_not():
-    rays = shapely.linestrings([[[50, 0], [50, 30]]])
     normal, mini = np.array([[0.0, 1.0]]), np.array([2.0])
+    rays = side_rays(np.array([[50.0, 0.0]]), normal, 30.0)
 
     def limits(line, sides=(2.0, 2.0)):
         lines = np.array([LineString(line)], dtype=object)
         sides = np.array([sides])
-        # not the street of the ray
-        own = np.array([-1])
         axes = street_axes(lines, sides)
-        limit, crossing = other_streets(rays, normal, mini, own, axes)
+        limit, crossing = other_streets(rays, normal, mini, axes)
         return limit[0], crossing[0]
 
     assert limits([(0, 10), (100, 10)]) == (5.0, np.inf)
@@ -600,6 +598,18 @@ def test_a_square_stops_at_a_main_street_beside_it():
     assert beside.bounds[3] == pytest.approx(9)
     # the street of the square itself
     assert found(LineString([(-10, 0), (10, 0)])).bounds[3] > 15
+
+
+def test_a_street_turning_back_shares_the_space_with_itself():
+    # whatever the rounding of the point where a ray leaves its own street
+    line = np.array([LineString([(0, 0), (100, 0), (100, 20), (0, 20)])], dtype=object)
+    axes = street_axes(line, np.array([[2.0, 2.0]]))
+    x = np.linspace(1, 90, 50)
+    normal = np.tile([0.0, 1.0], (50, 1))
+    rays = side_rays(np.stack([x, 0 * x], axis=1), normal, 30.0)
+    limit, crossing = other_streets(rays, normal, np.full(50, 2.0), axes)
+    assert limit == pytest.approx(np.full(50, 10.0))
+    assert np.isinf(crossing).all()
 
 
 def test_a_bend_crossing_itself_covers_the_same_area_with_few_pieces():
