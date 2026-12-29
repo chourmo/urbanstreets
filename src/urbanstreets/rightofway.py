@@ -330,6 +330,7 @@ def _facade_right_of_way(
     obstacles: gpd.GeoDataFrame,
     places: gpd.GeoDataFrame | None,
     gap: float,
+    opening: float,
     options: JunctionOptions,
 ) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
     """Streets up to their facades, junctions and squares, without overlaps.
@@ -392,6 +393,7 @@ def _facade_right_of_way(
         lines,
         sides,
         gap=gap,
+        opening=opening,
     )
     shapes = polygonal(shapely.simplify(closed(shapes), SIMPLIFY))
     facades = table[["left", "right"]].to_numpy(float)[out]
@@ -481,6 +483,7 @@ def right_of_way(
     overlap: bool = True,
     obstacles: gpd.GeoDataFrame | None = None,
     gap: float = 10.0,
+    opening: float = 50.0,
     junctions: JunctionOptions | None = None,
     **widths,
 ) -> gpd.GeoDataFrame:
@@ -531,7 +534,7 @@ def right_of_way(
         options = junctions or JunctionOptions()
         ground = parts[~high[parts["arc"].to_numpy(int)]]
         found, crossings, found_squares, solid = _facade_right_of_way(
-            streets, ground, obstacles, places, gap, options
+            streets, ground, obstacles, places, gap, opening, options
         )
         covered = [found["geometry"].to_numpy(), crossings["geometry"].to_numpy()]
         covered = np.concatenate([*covered, solid])

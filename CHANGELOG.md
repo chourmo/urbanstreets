@@ -4,6 +4,15 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `Streets.right_of_way`: the maximum no longer falls back to the carriageway in
+  an opening between two buildings. A part without facade shorter than `opening`
+  (50 m by default) is closed by a straight line between the facades around it,
+  and the last facade, no farther than the usual ones, is kept to the end of the
+  street over half this length.
+  `opening=0` gives the former polygons.
+
 ## 0.12.0 (2026-12-29)
 
 - numpy (`>=2.5.1,<3`), shapely (`>=2.1.2,<3`) and pyogrio (`>=0.12,<0.14`),
