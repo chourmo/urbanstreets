@@ -205,8 +205,8 @@ def test_directions_of_modes():
 @pytest.mark.parametrize(
     ("kwargs", "options", "reason"),
     [
-        ({}, RoundaboutOptions(max_length=30, long_distance=0), "length"),
-        ({}, RoundaboutOptions(max_distance=10), "gap"),
+        ({}, RoundaboutOptions(max_length=30, long_distance=0, wide_angle=0), "length"),
+        ({}, RoundaboutOptions(max_distance=10, wide_angle=0), "gap"),
         ({"exit_": {SCHEMA.acces_transit: True}}, None, "access"),
         ({"entry": {SCHEMA.position_sol: 1}}, None, "level"),
         ({"approach": {SCHEMA.dir_vl: True}}, None, "approach"),
@@ -228,7 +228,7 @@ def test_inspect():
     out2, c = merge_roundabout_branches(
         triangle(),
         SCHEMA,
-        RoundaboutOptions(max_length=30, long_distance=0),
+        RoundaboutOptions(max_length=30, long_distance=0, wide_angle=0),
         inspect=True,
     )
     assert list(c["candidates"]["raison"]) == ["length"]
@@ -361,6 +361,32 @@ def test_long_branches():
     )
     assert c["merged"] == 1
     out, c = merge_roundabout_branches(
-        triangle(), SCHEMA, RoundaboutOptions(max_length=30, long_distance=2)
+        triangle(),
+        SCHEMA,
+        RoundaboutOptions(max_length=30, long_distance=2, wide_angle=0),
     )
     assert c["refused_length"] == 1 and c["merged"] == 0
+
+
+def test_branches_on_the_same_bridge():
+    up = {SCHEMA.position_sol: 1}
+    out, c = merge_roundabout_branches(triangle(entry=up, exit_=up), SCHEMA)
+    assert c["merged"] == 1
+    assert out.loc[out["cleabs"] == "entry", SCHEMA.position_sol].tolist() == [1]
+
+
+def test_wide_island_but_not_a_loop():
+    """Above the limits, the branches that leave V side by side are merged, not a
+    loop, whose branches leave V in opposite directions"""
+    options = RoundaboutOptions(max_length=30, long_distance=2, max_distance=5)
+    _, c = merge_roundabout_branches(triangle(), SCHEMA, options)
+    assert c["merged"] == 1
+
+    v, se, sw = (np.array(POINTS[k]) for k in ("V", "SE", "SW"))
+    side = np.array([15, 0, 0]) * np.sign(se[0] - sw[0])
+    loop = triangle(
+        entry={"geometry": shapely.LineString([v, v + side, se])},
+        exit_={"geometry": shapely.LineString([sw, v - side, v])},
+    )
+    _, c = merge_roundabout_branches(loop, SCHEMA, options)
+    assert c["merged"] == 0 and c["refused_length"] == 1
