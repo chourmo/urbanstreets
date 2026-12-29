@@ -4,10 +4,10 @@ import geometryhelpers as gh
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pandasgraph as pg
 import shapely
 
 from urbanstreets.schema import BDTopoRouteSchema
-from urbanstreets.utils import ranks
 
 
 class Arcs:
@@ -48,52 +48,6 @@ class Arcs:
         return shapely.get_point(self.geo[arc], np.where(reached, -1, 0))
 
 
-def split_edges(
-    source: np.ndarray,
-    target: np.ndarray,
-    length: np.ndarray,
-    edge: np.ndarray,
-    position: np.ndarray,
-    node: np.ndarray,
-    whole: bool = False,
-) -> pd.DataFrame:
-    """The parts of the edges cut at positions along them.
-
-    source, target and length describe all the edges; edge (number of the edge),
-    position (between 0 and its length) and node (id of the node made there)
-    describe the cuts, sorted by edge then position. With whole, the edges without
-    any cut are kept too, as one part.
-
-    Returns one row by part, by edge then along it: ``edge``, ``rank`` (from 0),
-    ``first`` and ``last`` (the part keeps the source, or the target, of the
-    edge), ``start`` and ``end`` (positions along the edge), ``source`` and
-    ``target``.
-    """
-    cuts = np.bincount(edge, minlength=len(length))
-    split = np.arange(len(length)) if whole else np.flatnonzero(cuts)
-    cuts = cuts[split]
-    count = cuts + 1
-    part = np.repeat(split, count)
-    rank = ranks(count)
-    first, last = rank == 0, rank == np.repeat(cuts, count)
-    start, end = np.zeros(len(part)), length[part].astype("float64")
-    start[~first], end[~last] = position, position
-    source, target = source[part], target[part]
-    source[~first], target[~last] = node, node
-    return pd.DataFrame(
-        {
-            "edge": part,
-            "rank": rank,
-            "first": first,
-            "last": last,
-            "start": start,
-            "end": end,
-            "source": source,
-            "target": target,
-        }
-    )
-
-
 def split_arcs(
     df: gpd.GeoDataFrame,
     schema: BDTopoRouteSchema,
@@ -103,9 +57,14 @@ def split_arcs(
     node: np.ndarray,
 ) -> tuple[gpd.GeoDataFrame, pd.DataFrame]:
     """Rows of the parts of the arcs of df cut at positions, with the labels of
-    their arcs, and their table (see split_edges). arcs are the arrays of df."""
-    parts = split_edges(arcs.src, arcs.tgt, arcs.length, arc, position, node)
-    edge = parts["edge"].to_numpy()
+    their arcs, and their table from pandasgraph.split_edges. arcs are the arrays of
+    df."""
+    edges = pd.DataFrame(
+        {"source": arcs.src, "target": arcs.tgt, "length": arcs.length}
+    )
+    cuts = pd.DataFrame({"row": arc, "position": position, "node": node})
+    parts = pg.split_edges(edges, "source", "target", "length", cuts, dropna=True)
+    edge = parts["row"].to_numpy()
     geometry = gh.line_substrings(
         gpd.GeoSeries(arcs.geo[edge], crs=df.crs),
         parts["start"].to_numpy(),

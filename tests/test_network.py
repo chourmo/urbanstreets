@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 import shapely
 
-from urbanstreets.network import Arcs, split_arcs, split_edges
+from urbanstreets.network import Arcs, split_arcs
 from urbanstreets.utils import carriageway_width, is_false, is_true, ranks
 
 SCHEMA = SimpleNamespace(source="source", target="target")
@@ -52,34 +52,6 @@ def test_node_points_unknown(streets, node):
         Arcs(streets, SCHEMA).node_points([5, node])
 
 
-def test_split_edges():
-    source, target = np.array([1, 2, 3]), np.array([2, 3, 1])
-    length = np.array([10.0, 20.0, 30.0])
-    cuts = np.array([0, 2, 2]), np.array([4.0, 5.0, 25.0]), np.array([4, 5, 6])
-    parts = split_edges(source, target, length, *cuts)
-    assert parts["edge"].tolist() == [0, 0, 2, 2, 2]
-    assert parts["rank"].tolist() == [0, 1, 0, 1, 2]
-    assert parts["start"].tolist() == [0, 4, 0, 5, 25]
-    assert parts["end"].tolist() == [4, 10, 5, 25, 30]
-    assert parts["source"].tolist() == [1, 4, 3, 5, 6]
-    assert parts["target"].tolist() == [4, 2, 5, 6, 1]
-    assert parts["first"].tolist() == [True, False, True, False, False]
-    assert parts["last"].tolist() == [False, True, False, False, True]
-    # the arrays given are not changed
-    assert source.tolist() == [1, 2, 3] and target.tolist() == [2, 3, 1]
-
-    parts = split_edges(source, target, length, *cuts, whole=True)
-    assert parts["edge"].tolist() == [0, 0, 1, 2, 2, 2]
-    assert parts.loc[2, ["start", "end", "source", "target"]].tolist() == [0, 20, 2, 3]
-
-
-def test_split_edges_without_cut():
-    none = np.array([], dtype=int)
-    ends = np.array([1]), np.array([2]), np.array([10.0])
-    assert split_edges(*ends, none, none, none).empty
-    assert len(split_edges(*ends, none, none, none, whole=True)) == 1
-
-
 def test_split_arcs(streets):
     arcs = Arcs(streets, SCHEMA)
     cut = np.array([1]), np.array([5.0]), np.array([10])
@@ -89,7 +61,7 @@ def test_split_arcs(streets):
     assert rows["target"].tolist() == [10, 9]
     assert rows["source"].dtype == streets["source"].dtype
     assert rows.length.tolist() == [5, 15]
-    assert parts["edge"].tolist() == [1, 1]
+    assert parts["row"].tolist() == [1, 1]
     # an address is only known at the ends of the original arc
     assert rows["borne_debut_gauche"].isna().tolist() == [False, True]
     assert rows["borne_fin_gauche"].isna().tolist() == [True, False]

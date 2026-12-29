@@ -29,7 +29,7 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets import inspection
-from urbanstreets.network import Arcs, split_arcs, split_edges
+from urbanstreets.network import Arcs, split_arcs
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import NODE_SNAP, PARALLEL_DISTANCE
 from urbanstreets.utils import is_false, is_true
@@ -751,14 +751,16 @@ class _BranchMerge(Arcs):
         """Rows of the new arcs, split where paths join them"""
         sc, df = self.schema, self.df
         cuts = inner.loc[inner["cut"]]
-        parts = split_edges(
-            pairs["V"].to_numpy(dtype="int64"),
-            p_node,
-            shapely.length(lines),
-            *(cuts[name].to_numpy() for name in ("pair", "pos", "node")),
-            whole=True,
+        edges = pd.DataFrame(
+            {
+                "source": pairs["V"].to_numpy(dtype="int64"),
+                "target": p_node,
+                "length": shapely.length(lines),
+            }
         )
-        part_pair, inside = parts["edge"].to_numpy(), ~parts["last"].to_numpy()
+        cuts = cuts.rename(columns={"pair": "row", "pos": "position"})
+        parts = pg.split_edges(edges, "source", "target", "length", cuts)
+        part_pair, inside = parts["row"].to_numpy(), ~parts["last"].to_numpy()
         geom = gh.line_substrings(
             gpd.GeoSeries(lines[part_pair], crs=df.crs),
             parts["start"].to_numpy(),
