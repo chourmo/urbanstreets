@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.12.0 (2026-12-29)
 
 - numpy (`>=2.5.1,<3`), shapely (`>=2.1.2,<3`) and pyogrio (`>=0.12,<0.14`),
   which the package imports, are declared as dependencies.
