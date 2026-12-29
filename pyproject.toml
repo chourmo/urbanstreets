@@ -13,6 +13,9 @@ dependencies = [
   # geopandas 1.2 stores the dataframe attrs in the parquet files
   "geopandas>=1.2.0,<2",
   "pyarrow>=24.0.0,<27",
+  "numpy>=2.5.1,<3",
+  "shapely>=2.1.2,<3",
+  "pyogrio>=0.12,<0.14",
 ]
 license = "MIT"
 name = "urbanstreets"
@@ -47,6 +50,9 @@ python = "3.13.*"
 pandas = "3.0.5.*"
 geopandas = "1.2.0.*"
 pyarrow = "24.0.0.*"
+numpy = "2.5.1.*"
+shapely = "2.1.2.*"
+pyogrio = "0.12.*"
 listandstruct = { version = "0.6.1.*", channel = "https://prefix.dev/urbandev" }
 geometryhelpers = { version = "0.4.19.*", channel = "https://prefix.dev/urbandev" }
 stringhelpers = { version = "0.2.7.*", channel = "https://prefix.dev/urbandev" }
@@ -91,6 +97,9 @@ hatchling = "==1.26.3"
 pandas = ">=3.0.5,<4"
 geopandas = ">=1.2.0,<2"
 pyarrow = ">=24.0.0,<27"
+numpy = ">=2.5.1,<3"
+shapely = ">=2.1.2,<3"
+pyogrio = ">=0.12,<0.14"
 listandstruct = ">=0.6.1,<0.7"
 geometryhelpers = ">=0.4.19,<0.5"
 stringhelpers = ">=0.2.7,<0.3"
