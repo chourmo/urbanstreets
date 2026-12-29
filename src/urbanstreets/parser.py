@@ -145,6 +145,68 @@ class BDTopoParser(BDTopoData):
             datetime_as_string=True,
         )
 
+    def buildings(
+        self,
+        bbox: tuple | None = None,
+        min_area: float = 20.0,
+        columns: list[str] | None = None,
+    ) -> gpd.GeoDataFrame:
+        """Buildings of the geopackage, without the light constructions.
+
+        Only the buildings, their geometry and a few columns are read, with the
+        spatial index of the geopackage: the fastest way to the built layer of
+        the facades (Streets.add_facades, facade_lines, add_islands).
+
+        Parameters
+        ----------
+        bbox : tuple, optional
+            (xmin, ymin, xmax, ymax) in the CRS of the geopackage, to read a part
+            of it only.
+        min_area : float, default 20
+            Smaller buildings (kiosks, shelters) belong to the public space and
+            are left out, in m².
+        columns : list of str, optional
+            Columns of the layer to read, ``origine_du_batiment``,
+            ``precision_planimetrique`` and ``hauteur`` by default. ``[]`` for
+            the geometry alone, enough for add_islands.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            ``type_obstacle`` (``"batiment"``), the columns and the 2D
+            ``geometry``.
+        """
+        columns = BUILDING_COLUMNS if columns is None else list(columns)
+        data = self._read_layer("batiment", columns, bbox)
+        data = data[shapely.area(data.geometry.to_numpy()) >= min_area]
+        return data.reset_index(drop=True)
+
+    def _read_layer(
+        self, layer: str, columns: list[str], bbox: tuple | None
+    ) -> gpd.GeoDataFrame:
+        """Objects of an obstacle layer: type_obstacle, the columns and the 2D
+        geometry"""
+        where = OBSTACLE_LAYERS[layer]
+        filters = [where] if where else []
+        # the coast has no state
+        if layer != "limite_terre_mer":
+            filters.append(self.schema.shared_query)
+        # raw arrays: no intermediate frame, 2D as soon as read
+        meta, _, geometry, values = pyogrio.raw.read(
+            self.path,
+            layer=layer,
+            columns=columns,
+            where=" AND ".join(filters) or None,
+            bbox=bbox,
+            force_2d=True,
+        )
+        data = {"type_obstacle": pd.Series(layer, index=range(len(geometry)))}
+        found = dict(zip(meta["fields"], values, strict=True))
+        data |= {name: found[name] for name in columns}
+        return gpd.GeoDataFrame(
+            data, geometry=shapely.from_wkb(geometry), crs=meta["crs"]
+        )
+
     def obstacles(
         self, bbox: tuple | None = None, min_building_area: float = 20.0
     ) -> gpd.GeoDataFrame:
@@ -168,33 +230,21 @@ class BDTopoParser(BDTopoData):
             ``type_obstacle`` (the layer), ``origine_du_batiment``,
             ``precision_planimetrique``, ``hauteur`` (buildings) and the 2D
             ``geometry``.
+
+        See Also
+        --------
+        buildings : the buildings alone.
         """
         start = time.perf_counter()
         frames = []
-        for layer, where in OBSTACLE_LAYERS.items():
-            columns = BUILDING_COLUMNS if layer == "batiment" else []
-            filters = [where] if where else []
-            # the coast has no state
-            if layer != "limite_terre_mer":
-                filters.append(self.schema.shared_query)
-            frame = gpd.read_file(
-                self.path,
-                layer=layer,
-                engine="pyogrio",
-                columns=columns,
-                where=" AND ".join(filters) or None,
-                bbox=bbox,
-            )
-            frame["type_obstacle"] = layer
+        for layer in OBSTACLE_LAYERS:
+            if layer == "batiment":
+                frame = self.buildings(bbox, min_building_area)
+            else:
+                frame = self._read_layer(layer, [], bbox)
             frames.append(frame)
             self.logger.info("obstacles: %d rows of %s", len(frame), layer)
         data = pd.concat(frames, ignore_index=True)
-        data = data.set_geometry(
-            shapely.force_2d(data.geometry.array), crs=frames[0].crs
-        )
-        small = data["type_obstacle"].eq("batiment")
-        small &= data.geometry.area < min_building_area
-        data = data[~small].reset_index(drop=True)
         self.logger.info("obstacles: read in %.1f s", time.perf_counter() - start)
         return data[["type_obstacle", *BUILDING_COLUMNS, "geometry"]]
 

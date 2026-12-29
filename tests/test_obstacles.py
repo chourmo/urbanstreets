@@ -66,6 +66,23 @@ def test_obstacles_keep_what_bounds_a_street(tmp_path):
     assert result.crs == "EPSG:2154"
     assert len(parser.obstacles(bbox=box(100, 100, 200, 200).bounds)) == 0
 
+    # the built layer alone, with the columns asked
+    built = parser.buildings(min_area=0)
+    assert built.columns.tolist() == [
+        "type_obstacle",
+        "origine_du_batiment",
+        "precision_planimetrique",
+        "hauteur",
+        "geometry",
+    ]
+    assert built.type_obstacle.tolist() == ["batiment"]
+    assert not built.has_z.any()
+    bare = parser.buildings(min_area=0, columns=[])
+    assert bare.columns.tolist() == ["type_obstacle", "geometry"]
+    assert bare.crs == "EPSG:2154"
+    assert len(parser.buildings()) == 0
+    assert len(parser.buildings(bbox=box(100, 100, 200, 200).bounds)) == 0
+
 
 def test_facade_rays_on_urban_streets_open_to_cars():
     data = make_data()
