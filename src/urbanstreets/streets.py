@@ -1,41 +1,32 @@
 """Street network written by BDTopoFilter, for routing and analysis by mode."""
 
 import logging
-from collections.abc import Callable
 from pathlib import Path
 
 import geometryhelpers as gh
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 import pandasgraph as pg
-import pyarrow as pa
-import pyarrow.compute as pc
-import shapely
 
 from urbanstreets.columns import COLUMNS
-from urbanstreets.geometry import THREADS, components
-from urbanstreets.islands import (
-    ISLAND_COLUMNS,
-    ISLAND_TYPE,
-    LANE_COLUMN,
-    find_islands,
-    service_lanes,
-)
+from urbanstreets.facades import add_facades, facade_rays, service_roads
+from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
+from urbanstreets.strokes import strokes
+from urbanstreets.traveltimes import (
+    OSLO_MAX_CURVATURE,
+    bike_lanes,
+    bike_time,
+    crossing_penalty,
+    pedestrian_zones,
+    slope_factor,
+    walk_time,
+)
 from urbanstreets.utils import (
-    ESTATE_NAME,
-    PLACE_NAME,
     ROW_GROUP_SIZE,
-    SYMBOL,
-    align_arrow,
     from_geoparquet_safe,
-    linear_rules,
-    longest_value,
-    split_places,
-    street_names,
     to_geoparquet_safe,
 )
 
@@ -67,127 +58,6 @@ COLUMN_ATTRS = (
 
 # attrs of the direction values and of the bike lane column
 VALUE_ATTRS = ("forward", "backward", "bidi", "amenagement_cyclable")
-
-
-def _walk_ratio(slope: np.ndarray) -> np.ndarray:
-    """Walking speed relative to the flat, Tobler's hiking function"""
-    return np.exp(-3.5 * (np.abs(slope + 0.05) - 0.05))
-
-
-# bike speed models of Flügel et al. (TØI, Oslo, Table 5.1, speedmodel_TRPa_final):
-# log-speed coefficients by link gradient class, relative to the 0-1 % class, and
-# of the horizontal curvature index (length / air distance - 1), for the bicycle and
-# the electric bike. Gradients are given at the centre of their class.
-OSLO_GRADIENTS = np.array(
-    [-10, -8, -6.5, -5.5, -4.5, -3.5, -2.5, -1.5, -0.5]
-    + [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 8, 10]
-)
-OSLO_BIKE = {
-    False: np.array(
-        [0.0491, 0.1081, 0.1357, 0.1795, 0.1802, 0.1494, 0.1124, 0.0589, 0.0412]
-        + [0, -0.0973, -0.1299, -0.1951, -0.2669, -0.3034, -0.3854, -0.3949, -0.4267]
-    ),
-    True: np.array(
-        [0.0518, 0.0617, 0.1228, 0.1861, 0.1488, 0.1196, 0.0779, 0.0312, 0.0196]
-        + [0, -0.0376, -0.077, -0.0778, -0.1218, -0.1448, -0.1807, -0.2434, -0.3232]
-    ),
-}
-OSLO_CURVATURE = {False: -0.2230, True: -0.1945}
-# the largest curvature index of the Oslo data
-OSLO_MAX_CURVATURE = 1.5
-# streets whose facade rays are cast at once
-RAY_BLOCK = 10000
-
-
-def _bike_ratio(slope: np.ndarray, electric: bool = False) -> np.ndarray:
-    """Cycling speed relative to the flat, from the Oslo gradient classes linearly
-    interpolated, 1 for a slope of 0"""
-    coef = OSLO_BIKE[electric]
-    flat = np.interp(0, OSLO_GRADIENTS, coef)
-    return np.exp(np.interp(slope * 100, OSLO_GRADIENTS, coef) - flat)
-
-
-def _facade_quality(
-    rays: pd.DataFrame, kind: pd.Series, precision: pd.Series
-) -> pd.DataFrame:
-    """Quality columns of add_facades, by street, from the rays kept"""
-    hit = rays["obstacle"].notna()
-    labels = rays.loc[hit, "obstacle"].to_numpy()
-    found = rays.loc[hit, ["arc", "side"]].assign(
-        kind=kind.reindex(labels).to_numpy(),
-        precision=precision.reindex(labels).to_numpy(dtype="float64"),
-    )
-    counts = found.value_counts(dropna=False).reset_index()
-    most = counts.drop_duplicates(["arc", "side"]).set_index(["arc", "side"])
-    opened = rays.assign(open=rays["distance"].isna())
-    opened = opened.groupby(["arc", "side"])["open"].mean()
-
-    res = {}
-    for code, suffix in ((1, "gauche"), (-1, "droite")):
-        side = most[most.index.get_level_values("side") == code].droplevel("side")
-        share = opened[opened.index.get_level_values("side") == code]
-        res[f"part_ouverte_{suffix}"] = share.droplevel("side")
-        res[f"obstacle_{suffix}"] = side["kind"]
-        res[f"precision_{suffix}"] = side["precision"]
-    res["part_couverte"] = rays.groupby("arc")["covered"].mean()
-    return pd.DataFrame(res)
-
-
-def _facade_values(
-    rays: pd.DataFrame,
-    size: pd.Series,
-    step: float,
-    length: float,
-    window: int,
-    resolution: float,
-) -> tuple[pd.DataFrame, dict[str, pd.Series]]:
-    """Facade distances and square flag of add_facades from the rays kept: value of
-    the longest part of each street, and linear rules"""
-    rays = rays.sort_values(["arc", "side", "position"], ignore_index=True)
-    arc, side = rays["arc"].to_numpy(), rays["side"].to_numpy()
-    place = rays["place"].fillna("").to_numpy(object)
-    first = np.r_[True, (arc[1:] != arc[:-1]) | (side[1:] != side[:-1])]
-    first = first[: len(rays)]
-    last = np.r_[first[1:], True][: len(rays)]
-
-    # running median within a street, a side and a run of the square flag; an open
-    # ray counts as a far facade, a ray from inside a building as none
-    group = np.cumsum(first | np.r_[True, place[1:] != place[:-1]][: len(rays)])
-    smooth = (
-        rays["distance"]
-        .fillna(2 * length)
-        .mask(rays["covered"].astype(bool))
-        .groupby(group)
-        .rolling(window, center=True, min_periods=1)
-        .median()
-        .to_numpy()
-    )
-    value = np.round(smooth / resolution) * resolution
-    value[smooth > length] = np.nan
-
-    # part of the street of each ray, from 0 to 1
-    total = size.reindex(rays["arc"]).to_numpy()
-    position = rays["position"].to_numpy()
-    start = np.where(first, 0.0, (position - step / 2) / total)
-    end = np.where(last, 1.0, (position + step / 2) / total)
-    parts = pd.DataFrame({"id": arc, "start": start, "end": end, "size": end - start})
-
-    values, rules = {}, {}
-    for code, name in ((1, "facade_gauche"), (-1, "facade_droite")):
-        sub = parts[side == code].reset_index(drop=True)
-        sub[name] = pd.arrays.ArrowExtensionArray(
-            pa.array(value[side == code], type=pa.float32(), from_pandas=True)
-        )
-        values[name] = longest_value(sub, "id", name, "size")
-        rules[name] = linear_rules(sub, "id", [name], "start", "end")
-
-    # the flag is the same on both sides; no flag is a value of the longest part
-    sub = parts[side == 1].reset_index(drop=True)
-    flag = pd.Series(place[side == 1], dtype="string[pyarrow]")
-    values["place"] = longest_value(sub.assign(place=flag), "id", "place", "size")
-    sub["place"] = flag.mask(flag.eq(""))
-    rules["place"] = linear_rules(sub, "id", ["place"], "start", "end")
-    return pd.DataFrame(values), rules
 
 
 class _Column:
@@ -700,31 +570,6 @@ class Streets:
     # ----------------------------------------------------------------------------------
     # continuity
 
-    @staticmethod
-    def _end_vectors(geometry: gpd.GeoSeries) -> tuple[np.ndarray, np.ndarray]:
-        """Unit vectors of the first and last segments of each line, pointing away
-        from its source and from its target, in 2D; repeated vertices are skipped"""
-        xy = geometry.reset_index(drop=True).get_coordinates()
-        coords, line = xy[["x", "y"]].to_numpy(), xy.index.to_numpy()
-
-        # drop a vertex equal to the previous one of the same line
-        same = (line[1:] == line[:-1]) & (coords[1:] == coords[:-1]).all(axis=1)
-        keep = np.concatenate([[True], ~same])
-        coords, line = coords[keep], line[keep]
-
-        first = np.flatnonzero(np.r_[True, line[1:] != line[:-1]])
-        last = np.r_[first[1:], len(line)] - 1
-        if len(first) != len(geometry) or (first == last).any():
-            raise ValueError("a line is empty or has a single distinct vertex")
-
-        def unit(v):
-            return v / np.linalg.norm(v, axis=1, keepdims=True)
-
-        return (
-            unit(coords[first + 1] - coords[first]),
-            unit(coords[last - 1] - coords[last]),
-        )
-
     def strokes(
         self,
         angle_threshold: float = 160.0,
@@ -771,139 +616,7 @@ class Streets:
         ValueError
             If a line is empty or has a single distinct vertex.
         """
-        df = self.data if mask is None else self.data.loc[mask]
-        n = len(df)
-        from_vec, to_vec = self._end_vectors(df.geometry)
-        # car traffic at each end: 1 out of the node, -1 into it, 0 both ways
-        dv = df[self.dir_vl].astype("boolean")
-        along = np.where(dv.isna(), 0, np.where(dv.fillna(False), 1, -1))
-
-        nodes_from = df[self.source].to_numpy(dtype="int64").copy()
-        nodes_to = df[self.target].to_numpy(dtype="int64").copy()
-        ring = np.zeros(n, dtype=bool)
-        ring_of = np.full(n, -1)
-        if roundabouts and "nature_detaillee" in df:
-            ring = (
-                df["nature_detaillee"]
-                .eq("Rond-point")
-                .fillna(False)
-                .to_numpy(dtype=bool)
-            )
-        if ring.any():
-            ring_of = self._through_rings(
-                df, ring, nodes_from, nodes_to, from_vec, to_vec
-            )
-
-        # one row per arc end: arc position, node and unit vector leaving the node
-        ends = pd.DataFrame(
-            {
-                "arc": np.tile(np.arange(n), 2),
-                "node": np.concatenate([nodes_from, nodes_to]),
-                "x": np.concatenate([from_vec[:, 0], to_vec[:, 0]]),
-                "y": np.concatenate([from_vec[:, 1], to_vec[:, 1]]),
-                "flow": np.concatenate([along, -along]),
-            }
-        )
-        ends["end"] = np.arange(len(ends))
-        ends = ends.loc[~ring[ends["arc"].to_numpy()]]
-
-        # pairs of ends of two different arcs at the same node
-        pairs = ends.merge(ends, on="node", suffixes=("", "_other"))
-        pairs = pairs.loc[pairs["arc"] != pairs["arc_other"]]
-        cos = pairs["x"] * pairs["x_other"] + pairs["y"] * pairs["y_other"]
-        pairs["angle"] = np.degrees(np.arccos(cos.clip(-1, 1)))
-        # ranked by the cosine, rounded: the same geometry cut at other points
-        # gives the same direction up to the precision of the coordinates
-        pairs["rank"] = cos.round(9)
-        # -1 when cars go in by one arc and out by the other, 1 against them
-        pairs["against"] = pairs["flow"] * pairs["flow_other"]
-
-        # best pair of each end: largest angle, then along the cars, then the
-        # smallest other end
-        best = pairs.sort_values(
-            ["end", "rank", "against", "end_other"],
-            ascending=[True, True, True, True],
-        ).drop_duplicates("end")
-
-        # links: mutual best pairs above the threshold, each pair once
-        best_of = pd.Series(best["end_other"].to_numpy(), index=best["end"].to_numpy())
-        mutual = best_of.reindex(best["end_other"]).to_numpy() == best["end"].to_numpy()
-        # the nodes made by _through_rings are negative
-        at_ring = ring.any() & (best["node"] < 0)
-        threshold = np.where(at_ring, roundabout_threshold, angle_threshold)
-        links = best.loc[
-            mutual
-            & (best["angle"] > threshold).to_numpy()
-            & (best["end"] < best["end_other"]).to_numpy()
-        ]
-
-        # strokes: components of the graph of the links, with every arc as a node
-        arcs = np.arange(n)
-        link_a, link_b = links["arc"].to_numpy(), links["arc_other"].to_numpy()
-        if ring.any():
-            # the arcs of a roundabout make one stroke
-            ring_arcs = np.flatnonzero(ring)
-            first = pd.Series(ring_arcs).groupby(ring_of[ring_arcs]).transform("first")
-            link_a = np.concatenate([link_a, ring_arcs])
-            link_b = np.concatenate([link_b, first.to_numpy()])
-        graph = pg.PandasGraph(
-            np.concatenate([arcs, link_a]),
-            np.concatenate([arcs, link_b]),
-        )
-        components = graph.components().reindex(arcs).to_numpy()
-        return pd.Series(pd.factorize(components)[0], index=df.index, name="stroke")
-
-    def _through_rings(
-        self,
-        df: gpd.GeoDataFrame,
-        ring: np.ndarray,
-        nodes_from: np.ndarray,
-        nodes_to: np.ndarray,
-        from_vec: np.ndarray,
-        to_vec: np.ndarray,
-    ) -> np.ndarray:
-        """Make one node of each roundabout for the strokes: the ends of the
-        other arcs on its nodes get this node and the direction from the centre
-        of the roundabout to a point of the arc (nodes and vectors changed in
-        place). Returns the roundabout of each arc of the rings, -1 else."""
-        ra = np.flatnonzero(ring)
-        comp = pg.PandasGraph(
-            pd.Series(nodes_from[ra]), pd.Series(nodes_to[ra]), directed=False
-        ).components()
-        ring_of = np.full(len(df), -1)
-        ring_of[ra] = comp.reindex(nodes_from[ra]).to_numpy()
-        geo = np.asarray(df.geometry.array)
-        ends = shapely.get_coordinates(
-            np.concatenate(
-                [shapely.get_point(geo[ra], 0), shapely.get_point(geo[ra], -1)]
-            )
-        )
-        centre = (
-            pd.DataFrame(ends)
-            .groupby(np.concatenate([ring_of[ra], ring_of[ra]]))
-            .mean()
-        )
-        length = shapely.length(geo)
-        for nodes, vec, at_start in (
-            (nodes_from, from_vec, True),
-            (nodes_to, to_vec, False),
-        ):
-            hit = np.flatnonzero(~ring & np.isin(nodes, comp.index))
-            if not len(hit):
-                continue
-            k = comp.reindex(nodes[hit]).to_numpy()
-            dist = np.minimum(length[hit], 30.0)
-            if not at_start:
-                dist = length[hit] - dist
-            point = shapely.get_coordinates(
-                shapely.line_interpolate_point(geo[hit], dist)
-            )
-            v = point - centre.loc[k].to_numpy()
-            norm = np.linalg.norm(v, axis=1, keepdims=True)
-            vec[hit] = np.where(norm > 0, v / np.maximum(norm, 1e-12), vec[hit])
-            # one node per roundabout, apart from the node ids of the network
-            nodes[hit] = -1 - k
-        return ring_of
+        return strokes(self, angle_threshold, mask, roundabouts, roundabout_threshold)
 
     # ----------------------------------------------------------------------------------
     # modal times
@@ -1023,11 +736,7 @@ class Streets:
         -------
         pandas.Series
         """
-        if self.length is None:
-            self.cache_lengths()
-        factor = self.slope_factor(_walk_ratio, clip=0.25, reverse=reverse)
-        time = self.travel_time(self.data[self.length], default_speed) * factor
-        return time + self.crossing_penalty(urban_penalty, "walk", zone_size)
+        return walk_time(self, default_speed, urban_penalty, reverse, zone_size)
 
     def bike_time(
         self,
@@ -1072,30 +781,16 @@ class Streets:
         -------
         pandas.Series
         """
-        if self.length is None:
-            self.cache_lengths()
-        factor = self.slope_factor(
-            lambda slope: _bike_ratio(slope, electric), clip=0.10, reverse=reverse
+        return bike_time(
+            self,
+            default_speed,
+            bike_lane_bonus,
+            urban_penalty,
+            reverse,
+            electric,
+            zone_size,
+            pedestrian_speed,
         )
-        factor = factor * np.exp(-OSLO_CURVATURE[electric] * self.curvature())
-        time = self.travel_time(self.data[self.length], default_speed) * factor
-
-        # walking pace in pedestrian zones
-        if pedestrian_speed is not None:
-            slow = self.pedestrian_zones().notna().to_numpy()
-            values = time.to_numpy(dtype=float, na_value=np.nan)
-            length = self.data[self.length].to_numpy(dtype=float, na_value=np.nan)
-            walking = self.travel_time(length, pedestrian_speed)
-            values = np.where(slow, np.fmax(values, walking), values)
-            time = pd.Series(values, index=time.index, name=time.name)
-
-        mode = "vae" if electric else "velo"
-        time = time + self.crossing_penalty(urban_penalty, mode, zone_size)
-
-        # bonus for the bike lanes usable in the direction of travel
-        time.loc[self.bike_lanes(reverse).to_numpy()] *= 1 - bike_lane_bonus
-
-        return time
 
     def bike_lanes(self, reverse: bool = False) -> pd.Series:
         """True for the streets with a bike lane usable in a direction.
@@ -1115,27 +810,7 @@ class Streets:
         pandas.Series
             Booleans.
         """
-        res = pd.Series(False, index=self.data.index)
-        way = self.backward if reverse else self.forward
-        for col in [
-            self.cyclable,
-            f"{self.cyclable}_gauche",
-            f"{self.cyclable}_droit",
-        ]:
-            if col not in self.data.columns:
-                continue
-            lane = self.data[col]
-            usable = lane.notna()
-            dtype = lane.dtype
-            if (
-                isinstance(dtype, pd.ArrowDtype)
-                and pa.types.is_struct(dtype.pyarrow_dtype)
-                and dtype.pyarrow_dtype.get_field_index("sens") >= 0
-            ):
-                sens = lane.struct.field("sens")
-                usable &= sens.isna() | sens.eq(way)
-            res |= usable.fillna(False).astype(bool)
-        return res
+        return bike_lanes(self, reverse)
 
     def pedestrian_zones(self, min_size: int = 1) -> pd.Series:
         """Pedestrian zone of each street.
@@ -1157,29 +832,7 @@ class Streets:
             Zone numbered from 0 by decreasing number of streets, NA outside a
             zone.
         """
-        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        car = self.data[self.acces_vl]
-        no_car = (car.eq(False).fillna(False) | car.isna()).astype(bool)
-        lanes = self.bike_lanes() | self.bike_lanes(reverse=True)
-        mask = (
-            urban
-            & no_car
-            & self.is_public_acces("walk")
-            & self.is_public_acces("velo")
-            & ~lanes
-        )
-
-        res = pd.Series(pd.NA, index=self.data.index, dtype="Int64", name="zone")
-        df = self.data.loc[mask.to_numpy()]
-        if df.empty:
-            return res
-        comp = pg.components(df, self.source, self.target)
-        counts = comp.value_counts()
-        counts = counts[counts >= min_size]
-        number = pd.Series(np.arange(len(counts)), index=counts.index)
-        comp = comp[comp.isin(counts.index)]
-        res.loc[comp.index] = comp.map(number).to_numpy()
-        return res
+        return pedestrian_zones(self, min_size)
 
     def curvature(self, clip: float = OSLO_MAX_CURVATURE) -> pd.Series:
         """Horizontal curvature index of each street.
@@ -1224,46 +877,7 @@ class Streets:
         pandas.Series
             Penalty in seconds, 0 for the streets that are not urban.
         """
-        src, tgt = self.data[self.source], self.data[self.target]
-        degree = pd.concat([src, tgt]).value_counts()
-        crossing = degree >= 3
-
-        if zone_size is not None:
-            urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-            car_closed = self.data[self.acces_vl].eq(False).fillna(False)
-            zone = self._zone_nodes(
-                car_closed & self.is_full_acces("walk") & urban, zone_size
-            )
-            if mode in ("velo", "vae"):
-                bike = self._zone_nodes(
-                    car_closed & self.is_full_acces("velo") & urban, zone_size
-                )
-                nodes = zone.index.union(bike.index)
-                zone = zone.reindex(nodes, fill_value=False) | bike.reindex(
-                    nodes, fill_value=False
-                )
-            # nodes where every street is closed to cars
-            car_free = (
-                pd.concat([car_closed, car_closed])
-                .groupby(pd.concat([src, tgt]).to_numpy())
-                .all()
-            )
-            crossing &= ~(zone.reindex(crossing.index, fill_value=False) & car_free)
-
-        ends = src.map(crossing).astype(int) + tgt.map(crossing).astype(int)
-        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        return (ends * penalty / 2).where(urban, 0.0).astype(float)
-
-    def _zone_nodes(self, mask: pd.Series, size: int) -> pd.Series:
-        """Boolean Series indexed by node, True for the nodes of the connected
-        components of the masked streets with at least size streets"""
-        df = self.data.loc[mask.to_numpy()]
-        if df.empty:
-            return pd.Series(dtype=bool)
-        comp = pg.components(df, self.source, self.target)
-        big = comp.map(comp.value_counts()).ge(size).to_numpy()
-        nodes = pd.concat([df[self.source], df[self.target]])
-        return pd.Series(np.tile(big, 2), index=nodes.to_numpy()).groupby(level=0).any()
+        return crossing_penalty(self, penalty, mode, zone_size)
 
     def slope_factor(self, ratio, clip: float, reverse: bool = False) -> pd.Series:
         """Ratio of the travel time with the slope to the time on the flat.
@@ -1285,21 +899,7 @@ class Streets:
         -------
         pandas.Series
         """
-        geometry = self.geometry.reset_index(drop=True)
-        segments = gh.segment_slopes(geometry)
-        line = segments.index.to_numpy()
-        dx = segments["length"].to_numpy()
-        # no Z or null length: flat
-        slope = np.nan_to_num(segments["slope"].to_numpy())
-        if reverse:
-            slope = -slope
-        slope = np.clip(slope, -clip, clip)
-
-        n = len(geometry)
-        time = np.bincount(line, dx / ratio(slope), minlength=n)
-        flat = np.bincount(line, dx, minlength=n)
-        factor = np.divide(time, flat, out=np.ones(n), where=flat > 0)
-        return pd.Series(factor, index=self.data.index)
+        return slope_factor(self, ratio, clip, reverse)
 
     # ----------------------------------------------------------------------------------
     # geometry metrics
@@ -1358,46 +958,7 @@ class Streets:
         pandas.Series
             Boolean, False for all streets without nom_voie or importance.
         """
-        res = pd.Series(False, index=self.data.index)
-        if "nom_voie" not in self.data or "importance" not in self.data:
-            return res
-        keep = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        keep &= self.is_full_acces("vl")
-        data = self.data[keep]
-        if not len(data):
-            return res
-        candidate = data["importance"].astype("string").isin(["5", "6"])
-        for name in ("nom_voie", "adresse_gauche", "adresse_droite"):
-            if name in data:
-                candidate &= data[name].isna()
-        candidate = candidate.fillna(False).to_numpy(bool)
-        codes = pd.factorize(
-            np.r_[data[self.source].to_numpy(), data[self.target].to_numpy()]
-        )[0]
-        a, b = codes[: len(data)], codes[len(data) :]
-        size = codes.max() + 1
-        group = components(a[candidate], b[candidate], size)
-        other = np.zeros(size, dtype=bool)
-        other[np.r_[a[~candidate], b[~candidate]]] = True
-        nodes = np.unique(np.r_[a[candidate], b[candidate]])
-        joins = np.bincount(group[nodes[other[nodes]]], minlength=size)
-        res.loc[data.index] = candidate & (joins[group[a]] < 2)
-        return res
-
-    def _links(self, keep: pd.Series, longest: float = 40.0) -> pd.Series:
-        """Short roads closed to cars (tramway or pedestrian sections) joining two
-        streets of keep: they are part of their junctions"""
-        if "nature" not in self.data:
-            return pd.Series(False, index=self.data.index)
-        nodes = np.r_[
-            self.data[self.source][keep].to_numpy(),
-            self.data[self.target][keep].to_numpy(),
-        ]
-        res = ~keep & self.data["nature"].astype("string").str.startswith("Route")
-        res &= self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        res &= self.data[self.source].isin(nodes) & self.data[self.target].isin(nodes)
-        res &= self.geometry.length <= longest
-        return res.fillna(False).astype(bool)
+        return service_roads(self)
 
     def facade_rays(
         self,
@@ -1443,13 +1004,7 @@ class Streets:
             is named as a square (``nom_voie``), else ``"polygone"`` if the axis
             is in one of the places, else NA.
         """
-        cast = self._ray_caster(obstacles, places, margin, length)
-        rows = np.flatnonzero(self._facade_streets(service_roads))
-        blocks = [
-            cast(rows[first : first + RAY_BLOCK], step)
-            for first in range(0, max(len(rows), 1), RAY_BLOCK)
-        ]
-        return pd.concat(blocks, ignore_index=True)
+        return facade_rays(self, obstacles, step, length, places, margin, service_roads)
 
     def _level(self) -> pd.Series:
         """Position relative to the ground, 0 when unknown"""
@@ -1457,70 +1012,6 @@ class Streets:
             return pd.Series(0, index=self.data.index)
         level = self.data["position_par_rapport_au_sol"]
         return level.fillna(0).astype("int64")
-
-    def _built_streets(self, service_roads: bool) -> pd.Series:
-        """Flag of the urban streets with a right-of-way, at any level: open to
-        cars, or closed to them with a name"""
-        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        cars = self.is_full_acces("vl")
-        keep = urban & cars
-        if not service_roads:
-            keep &= ~self.service_roads()
-        if "nature" in self.data and "nom_voie" in self.data:
-            road = self.data["nature"].astype("string").str.startswith("Route")
-            road = road.fillna(False).astype(bool)
-            keep |= urban & ~cars & road & self.data["nom_voie"].notna()
-        return keep
-
-    def _facade_streets(self, service_roads: bool) -> np.ndarray:
-        """Flag of the streets measured by facade_rays"""
-        ground = self._level().eq(0)
-        keep = self._built_streets(service_roads) & ground
-        keep |= self._links(keep & self.is_full_acces("vl")) & ground
-        return keep.to_numpy(bool)
-
-    def _ray_caster(
-        self,
-        obstacles: gpd.GeoDataFrame,
-        places: gpd.GeoDataFrame | None,
-        margin: float,
-        length: float,
-    ) -> Callable[..., pd.DataFrame]:
-        """Function casting the rays of facade_rays on the streets at some rows, the
-        first ones at start along each street. The indexes of the obstacles and of
-        the squares are built once"""
-        areas = None
-        places, _ = split_places(places)
-        if places is not None and len(places):
-            if places.crs != self.data.crs:
-                raise ValueError("places and streets must have the same CRS")
-            drawn = places.geometry.to_numpy()
-            drawn = drawn[shapely.area(drawn) >= SYMBOL]
-            areas = shapely.STRtree(shapely.buffer(drawn, margin))
-        named = street_names(
-            self.data, self.is_public_acces("vl").to_numpy(bool)
-        ).str.match(PLACE_NAME, case=False)
-        named = named.fillna(False).to_numpy(bool)
-        geometry = self.geometry
-        caster = gh.RayCaster(obstacles.geometry, threads=THREADS)
-
-        def cast(rows: np.ndarray, step: float, start=0.0) -> pd.DataFrame:
-            part = geometry.iloc[rows]
-            rays = gh.perpendicular_rays(part, step, length, start)
-            hits = caster.first(rays.geometry)
-            res = rays[["position", "side"]].join(hits)
-            row = rays["row"].to_numpy()
-            res.insert(0, "arc", part.index.to_numpy()[row])
-
-            source = np.full(len(rays), None, dtype=object)
-            if areas is not None:
-                origins = shapely.get_point(rays.geometry.to_numpy(), 0)
-                source[areas.query(origins, predicate="within")[0]] = "polygone"
-            source[named[rows][row]] = "nom"
-            res["place"] = pd.array(source, dtype="string[pyarrow]")
-            return pd.DataFrame(res)
-
-        return cast
 
     def add_facades(
         self,
@@ -1585,73 +1076,18 @@ class Streets:
             Measure the service roads too, see Streets.service_roads. Left out,
             they have no facade, no right-of-way and make no junction.
         """
-        cast = self._ray_caster(obstacles, places, margin, length)
-        rows = np.flatnonzero(self._facade_streets(service_roads))
-        size = self.geometry.length
-        excluded = None if service_roads else self.service_roads()
-        setbacks = self._junction_setbacks(size, setback_margin, excluded)
-        low = setbacks["recul_debut"]
-        high = size - setbacks["recul_fin"]
-
-        kind = pd.Series(pd.NA, index=obstacles.index, dtype="string")
-        if "type_obstacle" in obstacles:
-            kind = obstacles["type_obstacle"].astype("string")
-        if "origine_du_batiment" in obstacles:
-            kind = obstacles["origine_du_batiment"].astype("string").fillna(kind)
-        precision = pd.Series(np.nan, index=obstacles.index)
-        if "precision_planimetrique" in obstacles:
-            precision = pd.to_numeric(obstacles["precision_planimetrique"])
-
-        measured = np.zeros(len(self.data), dtype=bool)
-        qualities, values, rules = [], [], []
-        # by blocks of streets, close to each other in a sorted file, to bound the
-        # memory on large networks; only the setbacks need the whole network
-        for first in range(0, max(len(rows), 1), RAY_BLOCK):
-            block = rows[first : first + RAY_BLOCK]
-            arcs = self.data.index[block]
-            rays = cast(block, step)
-            found = arcs.isin(rays["arc"])
-            measured[block] = found
-            position = rays["position"].to_numpy()
-            inside = position >= low.reindex(rays["arc"]).to_numpy() - 1e-6
-            inside &= position <= high.reindex(rays["arc"]).to_numpy() + 1e-6
-            rays = rays[inside]
-
-            # streets too short for their setbacks get one ray in their middle
-            short = found & ~arcs.isin(rays["arc"])
-            if short.any():
-                middle = size.to_numpy()[block[short]] / 2
-                alone = 2 * float(middle.max()) + 1
-                extra = cast(block[short], alone, middle)
-                rays = pd.concat([rays, extra], ignore_index=True)
-            qualities.append(_facade_quality(rays, kind, precision))
-            part, part_rules = _facade_values(
-                rays, size, step, length, window, resolution
-            )
-            values.append(part)
-            rules.append(part_rules)
-
-        bridges = self._built_streets(service_roads) & self._level().gt(0)
-        measured |= bridges.to_numpy(bool)
-
-        def column(series, dtype):
-            series = series.reindex(self.data.index)
-            array = pa.array(series.to_numpy(), type=dtype, from_pandas=True)
-            return pd.arrays.ArrowExtensionArray(array)
-
-        for name in setbacks:
-            self.data[name] = column(setbacks[name].where(measured), pa.float32())
-        quality = pd.concat(qualities)
-        for name in quality:
-            dtype = pa.string() if name.startswith("obstacle") else pa.float32()
-            self.data[name] = column(quality[name], dtype)
-        joined = pd.concat(values)
-        for name in ("facade_gauche", "facade_droite"):
-            self.data[name] = joined[name].reindex(self.data.index)
-        place = joined["place"].reindex(self.data.index)
-        self.data["place"] = place.mask(place.eq(""))
-        names = rules[0].keys()
-        self._set_linear({x: pd.concat([part[x] for part in rules]) for x in names})
+        add_facades(
+            self,
+            obstacles,
+            places,
+            step,
+            length,
+            window,
+            resolution,
+            margin,
+            setback_margin,
+            service_roads,
+        )
 
     def add_islands(self, obstacles: gpd.GeoDataFrame) -> None:
         """Add the islands on the left and on the right of the streets.
@@ -1688,19 +1124,7 @@ class Streets:
         """
         if obstacles.crs != self.data.crs:
             raise ValueError("obstacles and streets must have the same CRS")
-        columns = self._island_columns(obstacles.geometry.to_numpy())
-        for name, column in zip(ISLAND_COLUMNS, columns, strict=True):
-            self.data[name] = column
-        self.data[LANE_COLUMN] = service_lanes(
-            self.geometry.to_numpy(),
-            self.data[self.source].to_numpy("int64"),
-            self.data[self.target].to_numpy("int64"),
-            self._column("nom_voie"),
-            self._importance(),
-            self.is_full_acces("vl").to_numpy(bool),
-            self.data.get("cleabs"),
-            *(self.data[name] for name in ISLAND_COLUMNS),
-        )
+        add_islands(self, obstacles.geometry.to_numpy())
         count = pd.concat(
             [self.data[name].struct.field("type") for name in ISLAND_COLUMNS]
         )
@@ -1714,42 +1138,6 @@ class Streets:
         """A column as text, missing values when it is not there"""
         empty = pd.Series(pd.NA, index=self.data.index, dtype="string")
         return self.data.get(name, empty).astype("string")
-
-    def _importance(self) -> np.ndarray:
-        """Importance of the streets, 1 the highest, 6 when unknown: a service lane
-        is found only with it"""
-        values = pd.to_numeric(self._column("importance"), errors="coerce")
-        return values.fillna(6).to_numpy(float)
-
-    def _island_columns(self, obstacles: np.ndarray) -> list:
-        """The columns of add_islands, in the order of the rows"""
-        names = self._column("nom_voie")
-        streets = self.is_full_acces("vl").to_numpy(bool) | names.notna().to_numpy()
-        rows = np.flatnonzero(streets)
-        direction = self.data[self.dir_vl]
-        oneway = direction.notna()
-        if self.bidi is not None:
-            oneway &= direction.ne(self.bidi).fillna(False)
-        # the streets of a housing estate do not make a square
-        estate = names.str.match(ESTATE_NAME, case=False).fillna(False)
-        public = self.is_public_acces("vl").to_numpy(bool) & ~estate.to_numpy(bool)
-        found = find_islands(
-            self.geometry.to_numpy()[rows],
-            names.iloc[rows],
-            self._importance()[rows],
-            oneway.to_numpy(bool)[rows],
-            public[rows],
-            self._level().eq(0).to_numpy(bool)[rows],
-            obstacles,
-        )
-        # back to all the rows, NA for the other ways
-        at = np.full(len(self.data), -1)
-        at[rows] = np.arange(len(rows))
-        indices = pa.array(at, mask=at < 0)
-        return [
-            pd.arrays.ArrowExtensionArray(pa.array(column, ISLAND_TYPE).take(indices))
-            for column in found
-        ]
 
     def right_of_way(
         self,
@@ -1890,75 +1278,6 @@ class Streets:
             longueur).
         """
         return facade_metrics(self, lines, emprise)
-
-    def _junction_setbacks(
-        self, size: pd.Series, margin: float, excluded: pd.Series | None = None
-    ) -> pd.DataFrame:
-        """Length without facade measure at each end of the streets, see
-        add_facades"""
-        width = self.data.get("largeur_de_chaussee")
-        half = np.zeros(len(self.data))
-        if width is not None:
-            half = width.astype("float64").fillna(0).to_numpy() / 2
-        n = len(self.data)
-        node = np.r_[
-            self.data[self.source].to_numpy(dtype="int64"),
-            self.data[self.target].to_numpy(dtype="int64"),
-        ]
-        counted = np.ones(n, dtype=bool)
-        if excluded is not None:
-            counted = ~excluded.to_numpy(bool)
-        half = np.where(counted, half, 0.0)
-        ends = pd.DataFrame(
-            {
-                "node": node,
-                "half": np.r_[half, half],
-                "counted": np.r_[counted, counted],
-            }
-        )
-
-        # widest other street of the node: the second one for the widest
-        widest = ends.sort_values(["node", "half"], ascending=[True, False])
-        rank = widest.groupby("node").cumcount()
-        first = widest.loc[rank == 0].set_index("node")["half"]
-        second = widest.loc[rank == 1].set_index("node")["half"]
-        other = first.reindex(ends["node"]).to_numpy(copy=True)
-        top = rank.sort_index().to_numpy() == 0
-        other[top] = second.reindex(ends.loc[top, "node"]).to_numpy()
-        degree = ends.groupby("node")["counted"].transform("sum").to_numpy()
-        setback = np.where(degree >= 3, other + margin, 0.0)
-        cap = 0.4 * size.to_numpy()
-        return pd.DataFrame(
-            {
-                "recul_debut": np.minimum(setback[:n], cap),
-                "recul_fin": np.minimum(setback[n:], cap),
-            },
-            index=self.data.index,
-        )
-
-    def _set_linear(self, rules: dict[str, pd.Series]) -> None:
-        """Set the fields of rules in the lineaire column, keeping the others"""
-        arrays = {}
-        if "lineaire" in self.data:
-            old = pa.array(self.data["lineaire"])
-            if isinstance(old, pa.ChunkedArray):
-                old = old.combine_chunks()
-            for field in old.type:
-                arrays[field.name] = pc.struct_field(old, field.name)
-        for name, values in rules.items():
-            array = align_arrow(values, self.data.index)
-            if isinstance(array, pa.ChunkedArray):
-                array = array.combine_chunks()
-            arrays[name] = array
-        mask = np.logical_and.reduce(
-            [x.is_null().to_numpy(zero_copy_only=False) for x in arrays.values()]
-        )
-        struct = pa.StructArray.from_arrays(
-            list(arrays.values()), names=list(arrays), mask=pa.array(mask)
-        )
-        self.data["lineaire"] = pd.Series(
-            pd.arrays.ArrowExtensionArray(struct), index=self.data.index
-        )
 
     # ----------------------------------------------------------------------------------
     # match another geodataframe

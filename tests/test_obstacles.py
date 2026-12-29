@@ -5,6 +5,7 @@ from shapely.geometry import LineString, Polygon, box
 from test_pipeline import SCHEMA, write_gpkg
 from test_streets import make_data
 
+from urbanstreets.facades import junction_setbacks, links
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.streets import Streets
 from urbanstreets.utils import street_names
@@ -214,7 +215,7 @@ def test_junction_setback_follows_the_widest_other_street():
     data["largeur_de_chaussee"] = [6.0, 8.0, None, None, None, None]
     streets = Streets(data)
 
-    setbacks = streets._junction_setbacks(streets.geometry.length, 5.0)
+    setbacks = junction_setbacks(streets, streets.geometry.length, 5.0)
 
     # node 2: street 0 (6 m), street 1 (8 m) and street 3
     assert setbacks["recul_fin"].iloc[0] == 9
@@ -289,7 +290,7 @@ def test_a_short_road_closed_to_cars_between_two_streets_is_measured():
     nodes = np.r_[source[~closed].to_numpy(), target[~closed].to_numpy()]
     joined = bool(source[closed].isin(nodes).all() and target[closed].isin(nodes).all())
 
-    links = streets._links(pd.Series(~closed, index=data.index), longest=1000)
+    found = links(streets, pd.Series(~closed, index=data.index), longest=1000)
 
-    assert links[closed].tolist() == [joined]
-    assert not links[~closed].any()
+    assert found[closed].tolist() == [joined]
+    assert not found[~closed].any()

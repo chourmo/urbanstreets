@@ -13,18 +13,28 @@ import pyarrow.compute as pc
 
 from urbanstreets import inspection
 from urbanstreets.base import BDTopoData
-from urbanstreets.bikepaths import BikePathOptions, transfer_bike_paths
+from urbanstreets.bikepaths import (
+    BikePathOptions,
+    log_bike_paths,
+    log_bus_ways,
+    transfer_bike_paths,
+)
 from urbanstreets.columns import COLUMNS
 from urbanstreets.dualcarriageways import (
     DUAL_COLUMN,
     DUAL_TYPE,
     DualCarriagewayOptions,
     empty_dual_column,
+    log_dual_carriageways,
     merge_dual_carriageways,
 )
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
-from urbanstreets.roundabouts import RoundaboutOptions, merge_roundabout_branches
+from urbanstreets.roundabouts import (
+    RoundaboutOptions,
+    log_roundabouts,
+    merge_roundabout_branches,
+)
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
@@ -927,83 +937,7 @@ class BDTopoFilter(BDTopoData):
             self.data, self.schema, options, inspect=self.inspection is not None
         )
         self._inspect("bike_paths", arcs, c)
-        self.logger.info(
-            "bike_paths: %d sentiers along a road flagged as bike paths, %d roads "
-            "opened to walk",
-            c["sentiers"],
-            c["walk_opened"],
-        )
-        self.logger.info(
-            "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
-            "on %d of %d paths between road nodes, and %d of %d paths past "
-            "entries (skip %d); refused on the first pass: %d without a road path "
-            "shorter than %g times on the roads near the bike paths, %d farther "
-            "than %g m, %d on another level over more than %g m, %d closed to "
-            "walk, %d with a lane on less than %g of the road path; %d lanes set "
-            "(%d sides with a lane kept), %d one way streets opened both ways to "
-            "bikes; %d of %d bike paths (%.1f km) left",
-            c["arcs_dropped"],
-            c["arcs_dropped"] - c["connectors_dropped"],
-            c["km_dropped"],
-            c["connectors_dropped"],
-            c["accepted"],
-            c["paths"],
-            c["skip_accepted"],
-            c["skip_paths"],
-            options.skip,
-            c["no_road"],
-            options.max_ratio,
-            c["too_far"],
-            options.max_distance,
-            c["other_level"],
-            options.level_length,
-            c["walk"],
-            c["few_lanes"],
-            options.path_cover,
-            c["lanes"],
-            c["lanes_kept"],
-            c["two_way"],
-            c["bike_paths"] - c["arcs_dropped"] + c["connectors_dropped"],
-            c["bike_paths"],
-            c["bike_paths_km"] - c["km_dropped"],
-        )
-        self.logger.info(
-            "bike_paths: %d arcs added (%d by splitting %d roads, %d by cutting bike "
-            "paths where they leave a road, of %d departures), %d nodes of paths "
-            "reconnected to a road; %d short bike paths left dropped (shorter than "
-            "%g m: %d dead ends, %d links between roads with a bike route at most "
-            "%g m longer), %d arcs left",
-            c["arcs_added"] + c["departure_cuts"],
-            c["arcs_added"],
-            c["split"],
-            c["departure_cuts"],
-            c["departures"],
-            c["reconnected"],
-            c["short_links"] + c["short_dead_ends"],
-            options.short_length,
-            c["short_dead_ends"],
-            c["short_links"],
-            options.short_detour,
-            len(self.data),
-        )
-        self.logger.info(
-            "bike_paths: %d of %d paths between the points of the roads facing the "
-            "bike paths left, %d roads cut; %d sentiers left not bike paths",
-            c["facing_accepted"],
-            c["facing_paths"],
-            c["road_cuts"],
-            c.get("sentiers_left", 0),
-        )
-        if c["dropped_cleabs"]:
-            self.logger.debug(
-                "bike_paths: dropped cleabs %s",
-                ", ".join(str(x) for x in c["dropped_cleabs"]),
-            )
-        if c["short_cleabs"]:
-            self.logger.debug(
-                "bike_paths: short bike paths dropped, cleabs %s",
-                ", ".join(str(x) for x in c["short_cleabs"]),
-            )
+        log_bike_paths(self.logger, c, options, len(self.data))
         short = c["short_links"] + c["short_dead_ends"]
         added = c["arcs_added"] + c["departure_cuts"] + c["road_cuts"]
         assert len(self.data) == before - c["arcs_dropped"] + added - short
@@ -1021,48 +955,7 @@ class BDTopoFilter(BDTopoData):
             inspect=self.inspection is not None,
         )
         self._inspect("bus_ways", arcs, c)
-        self.logger.info(
-            "bus_ways: %d arcs dropped (%d bus ways, %.1f km, and %d connectors), "
-            "on %d of %d paths between road nodes, and %d of %d paths past "
-            "entries; refused on the first pass: %d without a road path, %d "
-            "farther than %g m, %d on another level, %d with a lane on less than "
-            "%g of the road path; %d bus lanes set (%d sides with a lane kept), %d "
-            "roads opened both ways to buses",
-            c["arcs_dropped"],
-            c["arcs_dropped"] - c["connectors_dropped"],
-            c["km_dropped"],
-            c["connectors_dropped"],
-            c["accepted"],
-            c["paths"],
-            c["skip_accepted"],
-            c["skip_paths"],
-            c["no_road"],
-            c["too_far"],
-            options.max_distance,
-            c["other_level"],
-            c["few_lanes"],
-            options.path_cover,
-            c["lanes"],
-            c["lanes_kept"],
-            c["two_way"],
-        )
-        self.logger.info(
-            "bus_ways: %d arcs added (%d by splitting %d roads, %d by cutting bus "
-            "ways where they leave a road, of %d departures), %d nodes of paths "
-            "reconnected to a road, %d arcs left",
-            c["arcs_added"] + c["departure_cuts"],
-            c["arcs_added"],
-            c["split"],
-            c["departure_cuts"],
-            c["departures"],
-            c["reconnected"],
-            len(self.data),
-        )
-        if c["dropped_cleabs"]:
-            self.logger.debug(
-                "bus_ways: dropped cleabs %s",
-                ", ".join(str(x) for x in c["dropped_cleabs"]),
-            )
+        log_bus_ways(self.logger, c, options, len(self.data))
         added = c["arcs_added"] + c["departure_cuts"]
         assert len(self.data) == before - c["arcs_dropped"] + added
 
@@ -1078,52 +971,7 @@ class BDTopoFilter(BDTopoData):
             self.data, self.schema, options, inspect=self.inspection is not None
         )
         self._inspect(step, arcs, c)
-        self.logger.info(
-            "%s: %d pairs of one way branches merged into a two way arc, "
-            "of %d found on %d rings (%d triangles, %d junctions); refused: %d "
-            "with a one way approach, %d with another road on the ring between "
-            "the branches, %d with a branch longer than %g m, %d on another "
-            "level, %d with different access, %d farther than %g m apart",
-            step,
-            c["merged"],
-            c["pairs"],
-            c["rings"],
-            c["triangles"],
-            c["junctions"],
-            c["refused_approach"],
-            c["refused_ring"],
-            c["refused_length"],
-            options.max_length,
-            c["refused_level"],
-            c["refused_access"],
-            c["refused_gap"],
-            options.max_distance,
-        )
-        self.logger.info(
-            "%s: %d arcs dropped, %d added (%d ring arcs split, %d new "
-            "arcs on a ring node), %d paths reconnected to a new arc, %d paths "
-            "between two branches dropped, %d arcs left",
-            step,
-            c["arcs_dropped"],
-            c["arcs_added"],
-            c["ring_split"],
-            c["ring_nodes"],
-            c["paths_reconnected"],
-            c["path_loops"],
-            len(self.data),
-        )
-        if c["dropped_cleabs"]:
-            self.logger.debug(
-                "%s: dropped branches, cleabs %s",
-                step,
-                ", ".join(str(x) for x in c["dropped_cleabs"]),
-            )
-        if c["loop_cleabs"]:
-            self.logger.debug(
-                "%s: paths between two branches dropped, cleabs %s",
-                step,
-                ", ".join(str(x) for x in c["loop_cleabs"]),
-            )
+        log_roundabouts(self.logger, c, options, len(self.data), step)
         assert len(self.data) == before - c["arcs_dropped"] + c["arcs_added"]
 
     def merge_dual_carriageways(self, options: DualCarriagewayOptions) -> None:
@@ -1135,69 +983,7 @@ class BDTopoFilter(BDTopoData):
             self.data, self.schema, options, inspect=self.inspection is not None
         )
         self._inspect("dual_carriageways", arcs, c)
-        self.logger.info(
-            "dual_carriageways: %d sections of dual carriageways moved to their "
-            "middle line, of %d runs of %d chains of carriageways within %g m; "
-            "refused: %d with lengths more than %g times different, %d on a "
-            "chain section already paired, %d too short; %d ends moved to the "
-            "node before a ring, %d arcs split at the ends",
-            c["merged"],
-            c["pairs"],
-            c["chains"],
-            options.max_distance,
-            c["refused_ratio"],
-            options.max_ratio,
-            c["refused_overlap"],
-            c["refused_short"],
-            c["ends_moved"],
-            c["arcs_split"],
-        )
-        self.logger.info(
-            "dual_carriageways: %d arcs dropped, %d added (%d one way arcs on "
-            "the middle lines, %d parts of split arcs), %d side roads extended, %d "
-            "junctions merged, %d loops dropped, %d arcs left",
-            c["arcs_dropped"],
-            c["arcs_added"] + c["split_added"],
-            c["arcs_added"],
-            c["split_added"],
-            c["extended"],
-            c["junctions"],
-            c["loops"],
-            len(self.data),
-        )
-        if options.eyes:
-            self.logger.info(
-                "dual_carriageways: %d eyes (one way branches between the same "
-                "nodes, at most %g m) moved to their middle line, of %d found; "
-                "refused: %d farther than %g m apart, with lengths more than %g "
-                "times different, two names or a node inside, %d on a branch "
-                "already paired, %d too short; %d arcs dropped, %d added, %d side "
-                "roads extended, %d junctions merged, %d loops dropped",
-                c["eyes_merged"],
-                options.eye_length,
-                c["eyes_eye_candidates"],
-                c["eyes_eye_refused"],
-                options.max_distance,
-                options.max_ratio,
-                c["eyes_refused_overlap"],
-                c["eyes_refused_short"],
-                c["eyes_arcs_dropped"],
-                c["eyes_arcs_added"] + c["eyes_split_added"],
-                c["eyes_extended"],
-                c["eyes_junctions"],
-                c["eyes_loops"],
-            )
-        if options.rings:
-            self.logger.info(
-                "dual_carriageways: %d pairs of one way roads of opposite directions "
-                "between two roundabouts moved to their middle line, of %d found; "
-                "%d arcs dropped, %d added, %d side roads extended",
-                c["rings_merged"],
-                c["rings_pairs"],
-                c["rings_arcs_dropped"],
-                c["rings_arcs_added"] + c["rings_split_added"],
-                c["rings_extended"],
-            )
+        log_dual_carriageways(self.logger, c, options, len(self.data))
         added, dropped = 0, 0
         for prefix in ("", "eyes_", "rings_"):
             added += c.get(f"{prefix}split_added", 0) + c.get(f"{prefix}arcs_added", 0)

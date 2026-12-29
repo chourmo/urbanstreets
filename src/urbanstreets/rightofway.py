@@ -12,6 +12,7 @@ import shapely
 
 from urbanstreets.chains import join_streets, split_streets
 from urbanstreets.facadeline import facade_polygons
+from urbanstreets.facades import links
 from urbanstreets.geometry import (
     CRUMB,
     MIN_AREA,
@@ -26,7 +27,7 @@ from urbanstreets.geometry import (
     without,
     without_holes,
 )
-from urbanstreets.islands import ISLAND_COLUMNS, square_cores
+from urbanstreets.islands import ISLAND_COLUMNS, island_columns, square_cores
 from urbanstreets.junctions import (
     JunctionOptions,
     junction_polygons,
@@ -314,7 +315,7 @@ def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFram
     table["built"] = walls.min(axis=1, skipna=False).to_numpy()
     cars = streets.is_full_acces("vl")
     cars &= data["recul_debut"].notna().astype(bool) & streets._level().eq(0)
-    table["link"] = streets._links(cars).to_numpy()[arcs]
+    table["link"] = links(streets, cars).to_numpy()[arcs]
     return shapely.force_2d(data.geometry.to_numpy())[arcs], table
 
 
@@ -404,7 +405,7 @@ def _facade_right_of_way(
     if all(x in data for x in ISLAND_COLUMNS):
         columns = [data[x] for x in ISLAND_COLUMNS]
     else:
-        found = streets._island_columns(obstacles.geometry.to_numpy())
+        found = island_columns(streets, obstacles.geometry.to_numpy())
         columns = [pd.Series(x) for x in found]
     # a square stops at the right-of-way of the main streets beside it
     main = None

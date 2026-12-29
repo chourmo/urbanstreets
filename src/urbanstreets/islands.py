@@ -10,7 +10,7 @@ import shapely
 
 from urbanstreets.geometry import components
 from urbanstreets.thresholds import PARALLEL_DISTANCE
-from urbanstreets.utils import PLACE_NAME
+from urbanstreets.utils import ESTATE_NAME, PLACE_NAME
 
 PLACE = "Place"
 SERVICE_LANE = "Contre-allée"
@@ -415,3 +415,59 @@ def square_cores(lines: np.ndarray, left, right) -> list:
         shapely.force_2d(lines[found["line"].to_numpy()]), indices=group
     )
     return list(shapely.convex_hull(around))
+
+
+def _importance(streets) -> np.ndarray:
+    """Importance of the streets, 1 the highest, 6 when unknown: a service lane
+    is found only with it"""
+    values = pd.to_numeric(streets._column("importance"), errors="coerce")
+    return values.fillna(6).to_numpy(float)
+
+
+def island_columns(streets, obstacles: np.ndarray) -> list:
+    """The columns of add_islands, in the order of the rows"""
+    names = streets._column("nom_voie")
+    used = streets.is_full_acces("vl").to_numpy(bool) | names.notna().to_numpy()
+    rows = np.flatnonzero(used)
+    direction = streets.data[streets.dir_vl]
+    oneway = direction.notna()
+    if streets.bidi is not None:
+        oneway &= direction.ne(streets.bidi).fillna(False)
+    # the streets of a housing estate do not make a square
+    estate = names.str.match(ESTATE_NAME, case=False).fillna(False)
+    public = streets.is_public_acces("vl").to_numpy(bool) & ~estate.to_numpy(bool)
+    found = find_islands(
+        streets.geometry.to_numpy()[rows],
+        names.iloc[rows],
+        _importance(streets)[rows],
+        oneway.to_numpy(bool)[rows],
+        public[rows],
+        streets._level().eq(0).to_numpy(bool)[rows],
+        obstacles,
+    )
+    # back to all the rows, NA for the other ways
+    at = np.full(len(streets.data), -1)
+    at[rows] = np.arange(len(rows))
+    indices = pa.array(at, mask=at < 0)
+    return [
+        pd.arrays.ArrowExtensionArray(pa.array(column, ISLAND_TYPE).take(indices))
+        for column in found
+    ]
+
+
+def add_islands(streets, obstacles: np.ndarray) -> None:
+    """Add the columns of the islands and of the service lanes, see
+    Streets.add_islands"""
+    columns = island_columns(streets, obstacles)
+    for name, column in zip(ISLAND_COLUMNS, columns, strict=True):
+        streets.data[name] = column
+    streets.data[LANE_COLUMN] = service_lanes(
+        streets.geometry.to_numpy(),
+        streets.data[streets.source].to_numpy("int64"),
+        streets.data[streets.target].to_numpy("int64"),
+        streets._column("nom_voie"),
+        _importance(streets),
+        streets.is_full_acces("vl").to_numpy(bool),
+        streets.data.get("cleabs"),
+        *(streets.data[name] for name in ISLAND_COLUMNS),
+    )
