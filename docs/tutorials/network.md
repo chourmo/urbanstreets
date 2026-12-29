@@ -68,15 +68,27 @@ unnamed rural dead ends of at most `length` metres (1000 by default), and
 merges the arcs that continue each other with the same access, directions,
 nature, name, detailed nature, commune and BAN street id (`merge_arcs=True`).
 The values that change along a merged arc are kept, see
-[Reading the file](reading.md). Before merging, the bike paths that run along a
-road become bike lanes of the road (`bike_paths=True`); a dict changes the
-thresholds, such as `bike_paths={"max_ratio": 1.5}`, see
-[the steps of the filter](../steps.md#bike-paths-along-a-road).
+[Reading the file](reading.md).
+
+Before this merge, four steps bring together the lines that BD TOPO draws apart
+for one road. Each one is on by default, `False` turns it off, and a dict
+changes its thresholds, such as `bike_paths={"max_ratio": 1.5}`:
+
+| Option | What it merges |
+|---|---|
+| `bike_paths` | the [bike paths along a road](../steps.md#bike-paths-along-a-road), into bike lanes of the road |
+| `bus_ways` | the [roads reserved to buses along a road](../steps.md#bus-ways-along-a-road), into bus lanes |
+| `roundabouts` | the [entry and exit of a roundabout](../steps.md#roundabout-branches), into one two way arc |
+| `dual_carriageways` | the [two carriageways of a road](../steps.md#dual-carriageways), onto their middle line |
+
+`inspect=True` keeps the candidates of these steps, merged or refused, to check
+them on a map, see
+[Inspection of the merging steps](../steps.md#inspection-of-the-merging-steps).
+[Roundabouts, squares and service lanes](special.md) shows how to find the
+result in the network.
 
 ```python
-rural = us.BDTopoParser(
-    "BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg", schema, rural=True
-)
+rural = us.BDTopoParser("BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg", schema, rural=True)
 unmerged = us.BDTopoFilter(rural, schema, merge_arcs=False)
 print(len(unmerged.data), "arcs, not merged")
 ```

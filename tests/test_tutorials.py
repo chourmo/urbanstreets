@@ -68,7 +68,13 @@ def write_obstacles(path: Path) -> None:
 
 
 def test_pages_found():
-    assert [p.stem for p in PAGES] == ["facades", "network", "reading", "streets"]
+    assert [p.stem for p in PAGES] == [
+        "facades",
+        "network",
+        "reading",
+        "special",
+        "streets",
+    ]
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.stem)

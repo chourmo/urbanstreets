@@ -6,6 +6,12 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- Documentation: new tutorial on the roundabouts, dual carriageways, squares and
+  service lanes; the columns of the filter and those added by `Streets` are apart,
+  with how to read them; shorter README.
+- The descriptions of the columns of `add_facades` and `add_islands`, also written
+  in the files, no longer say that they come from the parser. The one of `cleabs`
+  says that the parts of a cut BD TOPO arc share it.
 - `Streets.facade_lines`: a street without a carriageway width counts 3 m by lane,
   as in the right-of-way, instead of 3 m in all.
 - `Streets.right_of_way`: a street that turns back always shares the space with

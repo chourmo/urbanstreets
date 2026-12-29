@@ -3,7 +3,7 @@
 from importlib.metadata import version as _version
 from pathlib import Path
 
-from urbanstreets.columns import COLUMNS
+from urbanstreets.columns import COLUMNS, STREETS_COLUMNS
 
 project = "urbanstreets"
 author = "chourmo"
@@ -47,18 +47,21 @@ html_theme_options = {
 }
 
 
-def _columns_table() -> None:
-    """Write the table of the columns, from urbanstreets.columns.COLUMNS, the
-    documentation written in the files: one source for both"""
+def _columns_table(file: str, columns: dict) -> None:
+    """Write a table of columns, from urbanstreets.columns, the documentation
+    written in the files: one source for both"""
     rows = ["| Column | Description | Unit or BD TOPO column |", "|---|---|---|"]
-    for name, doc in COLUMNS.items():
+    for name, doc in columns.items():
         extra = doc.get("unit") or (
             f"`{doc['source_column']}`" if "source_column" in doc else ""
         )
         rows.append(f"| `{name}` | {doc['description']} | {extra} |")
     folder = Path(__file__).parent / "_generated"
     folder.mkdir(exist_ok=True)
-    (folder / "columns.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (folder / file).write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
-_columns_table()
+_columns_table(
+    "columns.md", {k: v for k, v in COLUMNS.items() if k not in STREETS_COLUMNS}
+)
+_columns_table("streets_columns.md", STREETS_COLUMNS)

@@ -47,7 +47,14 @@ print(bike[["travel_time", "reverse_travel_time"]])
 - cars: the car speed of each street; buses too, 20 km/h on the streets
   without car speed.
 
-Walk and bikes get a short penalty at the crossings of urban streets.
+Slopes come from the Z of the geometry, so walk and bike times differ along and
+against it. They are limited to 25 % for walk and 10 % for bikes. The effect of
+the slope and of the curve on bikes follows the speed models of Flügel et al.
+(TØI, Oslo).
+
+Walk and bikes also get 1 second at each end of an urban street on a crossing (a
+node of three streets or more), so 2 seconds between two crossings. There is no
+penalty inside the large zones free of cars (at least 10 connected streets).
 `default_speed` changes the speed of walk and bikes, and of buses on the
 streets without car speed:
 
@@ -91,7 +98,10 @@ print(zones.value_counts())
 
 Strokes are the lines of streets that continue each other at the crossings, as
 the long avenues of a town; `strokes` gives a stroke id to each street, the
-streets are not merged:
+streets are not merged. Two streets are linked when their angle is above
+`angle_threshold` (160° by default, 180° is a straight line). They also continue
+each other through a roundabout, above `roundabout_threshold` (140° by default),
+as streets are seldom in line with its centre:
 
 ```python
 strokes = streets.strokes(angle_threshold=150)
