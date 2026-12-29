@@ -20,6 +20,7 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets import geometry, inspection
+from urbanstreets.network import Arcs, split_arcs
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -27,6 +28,7 @@ from urbanstreets.thresholds import (
     MIN_LENGTH,
     PARALLEL_DISTANCE,
 )
+from urbanstreets.utils import is_false, is_true, ranks
 
 # columns of the sentiers compared as bike paths, during the transfer
 FLAGGED, ORIGINAL = "_sentier_lateral", "_nature_detaillee"
@@ -147,13 +149,10 @@ def flag_lateral_sentiers(
     if "nature" not in df:
         return empty
 
-    def closed(col):
-        return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
-
-    no_car = closed(sc.acces_vl)
+    no_car = is_false(df[sc.acces_vl])
     sentier = df["nature"].eq("Sentier").fillna(False).to_numpy(bool)
     bike_path = df[sc.nature_detaillee].isin(sc.bike_paths).fillna(False).to_numpy(bool)
-    paths = np.flatnonzero(sentier & no_car & ~closed(sc.acces_velo) & ~bike_path)
+    paths = np.flatnonzero(sentier & no_car & ~is_false(df[sc.acces_velo]) & ~bike_path)
     roads = np.flatnonzero(~no_car & ~sentier)
     if not len(paths) or not len(roads):
         return empty
@@ -164,7 +163,7 @@ def flag_lateral_sentiers(
     # a point every 5 m along each sentier, near when a road is close enough
     count = np.maximum(2, np.ceil(length / 5).astype(int) + 1)
     path = np.repeat(np.arange(len(paths)), count)
-    step = np.arange(len(path)) - np.repeat(np.cumsum(count) - count, count)
+    step = ranks(count)
     points = shapely.line_interpolate_point(
         geo[paths][path], step / (count - 1)[path], normalized=True
     )
@@ -268,7 +267,7 @@ def transfer_bike_paths(
             df[ORIGINAL] = df[nature]
             df.loc[df.index[lateral], nature] = schema.bike_paths[1]
     df, departures, cuts = _cut_departures(df, schema, opt, kind)
-    net = _Network(df, schema, kind)
+    net = _PathTransfer(df, schema, kind)
     net.departures = departures
     counts = {
         "sentiers": flagged,
@@ -307,7 +306,7 @@ def transfer_bike_paths(
 
 def _transfer(
     df: gpd.GeoDataFrame,
-    net: "_Network",
+    net: "_PathTransfer",
     opt: BikePathOptions,
     cuts: dict | None,
     skip: int,
@@ -382,7 +381,7 @@ def _transfer_facing(
     paths, roads = np.flatnonzero(dedicated), np.flatnonzero(target)
     if not len(paths) or not len(roads):
         return df, {}
-    arcs = _Arcs(df, schema)
+    arcs = Arcs(df, schema)
     node = np.r_[arcs.src[paths], arcs.tgt[paths]]
     ends = pd.DataFrame({"node": node, "path": np.r_[paths, paths]})
     ends["end"] = np.repeat([0, -1], len(paths))
@@ -430,7 +429,7 @@ def _transfer_facing(
         new = int(max(arcs.src.max(), arcs.tgt.max())) + 1 + np.arange(len(arc))
         facing[cut] = new[np.cumsum(start) - 1]
         df, cuts = _split_arcs(df, schema, arc, where, new)
-    net = _Network(df, schema)
+    net = _PathTransfer(df, schema)
     if FLAGGED in df:
         net.dedicated &= ~df[FLAGGED].to_numpy(bool)
     net.facing = pd.Series(facing, index=found["node"].to_numpy(), dtype="int64")
@@ -462,11 +461,11 @@ def _cut_departures(
     ded, roads = np.flatnonzero(dedicated), np.flatnonzero(target)
     if not len(ded) or not len(roads):
         return df, [], None
-    net = _Arcs(df, schema)
+    net = Arcs(df, schema)
     step = 5.0
     n = np.floor(net.length[ded] / step).astype(int) + 1
     arc = np.repeat(np.arange(len(ded)), n)
-    pos = (np.arange(len(arc)) - np.repeat(np.cumsum(n) - n, n)) * step
+    pos = ranks(n) * step
     pos = np.minimum(pos, net.length[ded][arc])
     points = shapely.line_interpolate_point(net.geo[ded][arc], pos)
     tree = shapely.STRtree(net.geo[roads])
@@ -521,16 +520,6 @@ def _cut_departures(
     return df, departures, cuts
 
 
-class _Arcs:
-    """Geometry, length and ends of the arcs, by position"""
-
-    def __init__(self, df: gpd.GeoDataFrame, schema: BDTopoRouteSchema):
-        self.geo = np.asarray(df.geometry.values)
-        self.length = shapely.length(self.geo)
-        self.src = df[schema.source].to_numpy(dtype="int64")
-        self.tgt = df[schema.target].to_numpy(dtype="int64")
-
-
 def _dedicated_masks(
     df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, kind: str
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -538,17 +527,14 @@ def _dedicated_masks(
     the roads they can be transferred to"""
     sc = schema
 
-    def closed(col):
-        return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
-
-    no_car = closed(sc.acces_vl)
+    no_car = is_false(df[sc.acces_vl])
     bike_path = df[sc.nature_detaillee].isin(sc.bike_paths).fillna(False).to_numpy(bool)
     if kind == "bike":
         dedicated = bike_path & no_car
-        return dedicated, ~dedicated & ~closed(sc.acces_velo) & ~no_car
-    bus = df[sc.acces_transit].eq(True).fillna(False).to_numpy(bool)
+        return dedicated, ~dedicated & ~is_false(df[sc.acces_velo]) & ~no_car
+    bus = is_true(df[sc.acces_transit])
     dedicated = no_car & bus & ~bike_path
-    return dedicated, ~dedicated & ~no_car & ~closed(sc.acces_transit)
+    return dedicated, ~dedicated & ~no_car & ~is_false(df[sc.acces_transit])
 
 
 def _split_arcs(
@@ -565,35 +551,13 @@ def _split_arcs(
     sc = schema
     order = np.lexsort((pos, arcs))
     arcs, pos = arcs[order], pos[order]
-    src = df[sc.source].to_numpy(dtype="int64")
-    tgt = df[sc.target].to_numpy(dtype="int64")
-    geom = np.asarray(df.geometry.array)
-    length = shapely.length(geom)
+    network = Arcs(df, sc)
     if nodes is None:
-        nodes = int(max(src.max(), tgt.max())) + 1 + np.arange(len(arcs))
+        nodes = network.next_id + np.arange(len(arcs))
     else:
         nodes = np.asarray(nodes)[order]
-    split, n_cuts = np.unique(arcs, return_counts=True)
-    n_parts = n_cuts + 1
-    part = np.repeat(split, n_parts)
-    rank = np.arange(len(part)) - np.repeat(np.cumsum(n_parts) - n_parts, n_parts)
-    first = rank == 0
-    last = rank == np.repeat(n_parts - 1, n_parts)
-    start, end = np.zeros(len(part)), length[part].copy()
-    start[~first], end[~last] = pos, pos
-    u, v = src[part].copy(), tgt[part].copy()
-    u[~first], v[~last] = nodes, nodes
-    pieces = gh.line_substrings(
-        gpd.GeoSeries(geom[part], crs=df.crs), start, end, normalized=False
-    ).to_numpy()
-    rows = df.iloc[part].copy()
-    rows[sc.source] = pd.array(u, dtype=df[sc.source].dtype)
-    rows[sc.target] = pd.array(v, dtype=df[sc.target].dtype)
-    rows = rows.set_geometry(gpd.GeoSeries(pieces, index=rows.index, crs=df.crs))
-    start_cols = [c for c in df.columns if c.startswith("borne_debut")]
-    end_cols = [c for c in df.columns if c.startswith("borne_fin")]
-    rows.loc[~first, start_cols] = pd.NA
-    rows.loc[~last, end_cols] = pd.NA
+    rows, table = split_arcs(df, sc, network, arcs, pos, nodes)
+    part, split = table["edge"].to_numpy(), np.unique(arcs)
     first_label = int(df.index.max()) + 1
     rows.index = pd.RangeIndex(first_label, first_label + len(rows))
     if not apply:
@@ -680,10 +644,7 @@ def _drop_short_links(
     # the GEOS length is 2D
     length = shapely.length(np.asarray(df.geometry.values))
 
-    def closed(col):
-        return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
-
-    no_car, no_bike = closed(sc.acces_vl), closed(sc.acces_velo)
+    no_car, no_bike = is_false(df[sc.acces_vl]), is_false(df[sc.acces_velo])
     dedicated = (
         df[sc.nature_detaillee].isin(sc.bike_paths).fillna(False).to_numpy(bool)
         & no_car
@@ -702,8 +663,8 @@ def _drop_short_links(
         # bike routes between the ends of the links, without any of them, in the
         # directions the link is open to
         # bikes ride along the geometry unless False, against it unless True
-        forward_ok = ~closed(sc.dir_velo)
-        backward_ok = ~df[sc.dir_velo].eq(True).fillna(False).to_numpy(dtype=bool)
+        forward_ok = ~is_false(df[sc.dir_velo])
+        backward_ok = ~is_true(df[sc.dir_velo])
         ride = ~no_bike & ~link
         along, against = ride & forward_ok, ride & backward_ok
         graph = pg.PandasGraph(
@@ -769,32 +730,24 @@ def _empty_counts() -> dict:
     }
 
 
-class _Network:
-    """Arrays of the arcs, by position, for the comparison of the paths"""
+class _PathTransfer(Arcs):
+    """Transfer of the dedicated ways to the roads: compares their paths, sets the
+    lanes of the roads and reconnects the ways left, on the arrays of the arcs"""
 
     def __init__(
         self, df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, kind: str = "bike"
     ):
         sc = self.schema = schema
         self.kind = kind
-        # a numpy array: shapely functions on the geopandas array go through pandas
-        self.geom = np.asarray(df.geometry.values)
+        super().__init__(df, schema)
         self.cleabs = df["cleabs"].to_numpy()
         self.crs = df.crs
-        # GEOS measures lengths, distances and positions in 2D: no copy in 2D
-        self.geo = self.geom
-        self.length = shapely.length(self.geo)
-        self.src = df[sc.source].to_numpy(dtype="int64")
-        self.tgt = df[sc.target].to_numpy(dtype="int64")
         self.level = (
             df[sc.position_sol].astype("double[pyarrow]").fillna(0).to_numpy(float)
         )
         self.nature = df[sc.nature_detaillee].to_numpy(dtype=object, na_value=None)
 
-        def closed(col):
-            return df[col].eq(False).fillna(False).to_numpy(dtype=bool)
-
-        self.walk = ~closed(sc.acces_pieton)
+        self.walk = ~is_false(df[sc.acces_pieton])
         # sentiers: the roads that get one are opened to walk, not refused
         self.sentier = np.zeros(len(df), dtype=bool)
         if "nature" in df and kind == "bike":
@@ -814,15 +767,6 @@ class _Network:
         self.road_nodes = np.unique(
             np.concatenate([self.src[target], self.tgt[target]])
         )
-
-        # node coordinates (with Z) from the arc ends, the first arc of each node;
-        # points are made only for the nodes asked (points_of)
-        ends = gh.end_coordinates(df.geometry, include_z=True).to_numpy()
-        nodes, first = np.unique(
-            np.concatenate([self.src, self.tgt]), return_index=True
-        )
-        xyz = np.vstack([ends[:, :3], ends[:, 3:]])[first]
-        self.node_xyz = pd.DataFrame(xyz, index=nodes, columns=["x", "y", "z"])
 
     def _lookup(self, arcs: np.ndarray) -> pd.Series:
         """Position of the shortest arc between two nodes, by (min, max) node"""
@@ -914,20 +858,11 @@ class _Network:
         link_len = dict(zip(link.index.tolist(), link.tolist(), strict=True))
         return entry_of, link_len, connectors
 
-    def points_of(self, nodes) -> np.ndarray:
-        """Points of nodes (with Z when their arcs have it)"""
-        xyz = self.node_xyz.loc[np.asarray(nodes)].to_numpy()
-        flat = np.isnan(xyz[:, 2])
-        points = np.empty(len(xyz), dtype=object)
-        points[~flat] = shapely.points(xyz[~flat])
-        points[flat] = shapely.points(xyz[flat, :2])
-        return points
-
     def _nearest_road_nodes(self, nodes, max_distance, entry, link):
         """The nearest road node of each node within max_distance, added to the
         entries and their link lengths"""
-        points = gpd.GeoSeries(self.points_of(nodes), index=nodes)
-        roads = gpd.GeoSeries(self.points_of(self.road_nodes), index=self.road_nodes)
+        points = gpd.GeoSeries(self.node_points(nodes), index=nodes)
+        roads = gpd.GeoSeries(self.node_points(self.road_nodes), index=self.road_nodes)
         found = gh.nearest_points(points, roads, max_distance=max_distance)
         found = found.dropna(subset=["target"])
         entry = pd.concat(
@@ -1370,7 +1305,7 @@ class _Network:
             return 0
         col = self.schema.acces_pieton
         labels = data.index[np.unique(np.concatenate(roads))]
-        changed = labels[~data.loc[labels, col].eq(True).fillna(False).to_numpy(bool)]
+        changed = labels[~is_true(data.loc[labels, col])]
         data.loc[changed, col] = True
         return len(changed)
 
@@ -1429,7 +1364,7 @@ class _Network:
         sc = self.schema
         # the nearest road arc of each lost node (the smallest arc on a tie)
         node, arc = lost["node"].to_numpy(), lost["arc"].to_numpy()
-        point = self.points_of(node)
+        point = self.node_points(node)
         dist = shapely.distance(point, self.geo[arc])
         order = np.lexsort((arc, dist, node))
         first = order[np.r_[True, node[order][1:] != node[order][:-1]]]
@@ -1450,11 +1385,11 @@ class _Network:
         new_ids = next_id + np.arange(len(c_arc))
         to_node.loc[c_node] = new_ids
         new_point = pd.Series(
-            shapely.line_interpolate_point(self.geom[c_arc], c_pos), index=new_ids
+            shapely.line_interpolate_point(self.geo[c_arc], c_pos), index=new_ids
         )
         targets = np.unique(to_node.to_numpy())
         old = targets[~np.isin(targets, new_point.index)]
-        points = pd.concat([pd.Series(self.points_of(old), index=old), new_point])
+        points = pd.concat([pd.Series(self.node_points(old), index=old), new_point])
 
         # extend the kept arcs of each lost node to its connection point
         keep = np.ones(len(self.src), dtype=bool)

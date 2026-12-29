@@ -11,6 +11,7 @@ import shapely
 
 from urbanstreets.facadeline import other_streets, samples, side_rays, street_axes
 from urbanstreets.geometry import THREADS, union
+from urbanstreets.utils import carriageway_width
 
 # names of the sides, 1 is the left of the geometry
 SIDES = {1: "gauche", -1: "droite"}
@@ -73,11 +74,7 @@ def _hits(
     if "hauteur" in buildings:
         height = buildings["hauteur"].astype("float64").to_numpy()
 
-    width = data.get("largeur_de_chaussee")
-    half = np.full(len(data), 1.5)
-    if width is not None:
-        half = width.astype("float64").fillna(3).to_numpy() / 2
-    half = half[outside.index]
+    half = carriageway_width(data)[outside.index] / 2
     caster = gh.RayCaster(buildings.geometry, threads=THREADS)
     others = street_axes(axes, np.stack([half, half], axis=1))
 

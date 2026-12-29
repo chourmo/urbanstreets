@@ -33,6 +33,7 @@ from urbanstreets.utils import (
     changed,
     column_subset,
     from_geoparquet_safe,
+    is_true,
     linear_rules,
     longest_rows,
     longest_value,
@@ -708,7 +709,7 @@ class BDTopoFilter(BDTopoData):
 
         nature = df["nature"]
         importance = df["importance"].astype("Int64").fillna(0).to_numpy()
-        urban = df["urbain"].eq(True).fillna(False).to_numpy(dtype=bool)
+        urban = is_true(df["urbain"])
         width = df["largeur_de_chaussee"].astype("Float64")
 
         def by_importance(speeds: dict) -> np.ndarray:

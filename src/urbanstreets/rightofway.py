@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import shapely
 
-from urbanstreets.chains import merge_chains, split_chains
+from urbanstreets.chains import join_streets, split_streets
 from urbanstreets.facadeline import SIMPLIFY, facade_polygons
 from urbanstreets.geometry import (
     CRUMB,
@@ -32,7 +32,13 @@ from urbanstreets.junctions import (
     plan,
 )
 from urbanstreets.squares import absorb, square_polygons
-from urbanstreets.utils import MAIN_STREET, SYMBOL, split_places, street_names
+from urbanstreets.utils import (
+    MAIN_STREET,
+    SYMBOL,
+    carriageway_width,
+    split_places,
+    street_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,14 +152,7 @@ def side_widths(
     bike_widths = BIKE_WIDTHS if bike_widths is None else bike_widths
     measured = data["recul_debut"].notna().to_numpy(bool)
 
-    def numbers(column, default=np.nan):
-        if column not in data:
-            return np.full(len(data), default)
-        return data[column].astype("float64").fillna(default).to_numpy()
-
-    lanes = np.maximum(numbers("nombre_de_voies", 1.0), 1.0)
-    width = numbers("largeur_de_chaussee")
-    width = np.where(width > 0, width, lanes * lane_width)
+    width = carriageway_width(data, lane_width)
 
     direction = data[streets.dir_vl]
     forward = direction.eq(streets.forward).fillna(False).to_numpy(bool)
@@ -292,7 +291,7 @@ def _side_polygons(
 
 def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFrame]:
     """Lines and table of the measured streets, one row by arc (row number in
-    streets.data), see merge_chains"""
+    streets.data), see join_streets"""
     data = streets.data
     table = parts.groupby(["arc", "side"])["mini"].max().unstack("side")
     table = table.reindex(columns=[1, -1]).reset_index()
@@ -303,14 +302,7 @@ def _street_table(streets, parts: pd.DataFrame) -> tuple[np.ndarray, pd.DataFram
 
     # half width in the junctions, a bike lane far from the road does not widen
     # the cuts
-    def numbers(column, default):
-        if column not in data:
-            return np.full(len(arcs), default)
-        return data[column].iloc[arcs].astype("float64").fillna(default).to_numpy()
-
-    lanes = np.maximum(numbers("nombre_de_voies", 1.0), 1)
-    road = numbers("largeur_de_chaussee", np.nan)
-    road = np.where(road > 0, road, 3 * lanes) / 2
+    road = carriageway_width(data)[arcs] / 2
     dual = _struct(data, "double_chaussee", ["decalage"])["decalage"]
     road += dual.astype("float64").fillna(0).to_numpy()[arcs]
     table["half"] = np.minimum(table[[1, -1]].max(axis=1).to_numpy(), road + BESIDE)
@@ -369,7 +361,7 @@ def _facade_right_of_way(
         rows = pd.Series(np.arange(len(arcs)), index=arcs)
         flags = flags.assign(arc=flags["arc"].map(rows)).dropna(subset=["arc"])
         flags = flags.astype({"arc": int})
-    lines, table, flags, ring, members = merge_chains(original, table, flags, ring)
+    lines, table, flags, ring, members = join_streets(original, table, flags, ring)
     table, pairs = plan(lines, table, ring, options)
 
     # the streets between the junctions, up to their facades
@@ -449,7 +441,7 @@ def _facade_right_of_way(
 
     # the merged streets are given back to their own arcs, then nothing overlaps
     merged = np.isin(out, members["row"].to_numpy())
-    pieces = split_chains(shapes[merged], out[merged], lines, members)
+    pieces = split_streets(shapes[merged], out[merged], lines, members)
     arc = pieces["arc"].to_numpy(int)
     back = own.loc[arc]
     pieces = trim_short_streets(
