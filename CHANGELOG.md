@@ -6,8 +6,10 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
-- `Streets.right_of_way` and `Streets.facade_lines` are faster, about a third less
-  time, with the same result: more operations are shared between threads.
+- `Streets.right_of_way` and `Streets.facade_lines` are faster, about 40 % and a
+  third less time. More operations are shared between threads, and the streets that
+  cross themselves in a bend are cut in fewer pieces: the polygons may move by the
+  10 cm of their simplification.
 - **output** Bike paths: those of BD TOPO that leave a road between two of its
   nodes, or end on a side road, are transferred too. The road is cut at the point
   facing their nodes, 20 m away at most. New options `facing` and

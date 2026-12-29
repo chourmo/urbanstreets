@@ -20,6 +20,8 @@ DEPTH = 1.0
 PARALLEL = 30.0
 # simplification of the polygons, in metres
 SIMPLIFY = 0.1
+# lengths of the strips of a street that crosses itself in a bend, in points
+STRIPS = (64, 16, 4)
 # streets computed at once, to bound the memory and to share them between threads
 BLOCK = 250
 
@@ -197,30 +199,75 @@ def other_streets(
     return res, crossing
 
 
+def _strips(
+    axis: np.ndarray, facade: np.ndarray, first: np.ndarray, last: np.ndarray
+) -> np.ndarray:
+    """Polygons between the axis and the facades, from the point first to the point
+    last of each one"""
+    count = last - first + 1
+    number = np.repeat(np.arange(len(first)), count)
+    rank = np.arange(len(number)) - np.repeat(np.cumsum(count) - count, count)
+    # along the axis, then back along the facades
+    points = np.concatenate(
+        [axis[np.repeat(first, count) + rank], facade[np.repeat(last, count) - rank]]
+    )
+    ring = np.r_[number, number]
+    order = np.argsort(ring, kind="stable")
+    return shapely.polygons(shapely.linearrings(points[order], indices=ring[order]))
+
+
+def _turning(axis: np.ndarray, facade: np.ndarray) -> np.ndarray:
+    """1 or -1 for the pairs of following points whose shape to the facade is convex,
+    by its direction, 0 for the others: the facade goes back or crosses the rays"""
+    corners = np.stack([axis[:-1], axis[1:], facade[1:], facade[:-1]], axis=1)
+    edge = np.roll(corners, -1, axis=1) - corners
+    after = np.roll(edge, -1, axis=1)
+    turn = edge[..., 0] * after[..., 1] - edge[..., 1] * after[..., 0]
+    return (turn > 0).all(axis=1).astype(int) - (turn < 0).all(axis=1)
+
+
 def _side_shapes(
     axis: np.ndarray, facade: np.ndarray, group: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Group and polygon between the axis and the facades, one by group, or one by
-    pair of points where it crosses itself (inside of a bend)"""
+    """Group and polygons between the axis and the facades: one by group, or shorter
+    and shorter strips where it crosses itself (inside of a bend), down to the
+    pairs of points. A strip is the union of its pairs of points: all of them are
+    convex and turn the same way"""
     first = np.flatnonzero(np.r_[True, group[1:] != group[:-1]])
-    count = np.diff(np.r_[first, len(group)])
-    number = np.repeat(np.arange(len(first)), count)
-    # along the axis, then back along the facades
-    back = np.repeat(2 * first + count - 1, count) - np.arange(len(group))
-    points = np.concatenate([axis, facade[back]])
-    order = np.argsort(np.r_[number, number], kind="stable")
-    rings = shapely.linearrings(points[order], indices=np.sort(np.r_[number, number]))
-    whole = shapely.polygons(rings)
-    valid = shapely.is_valid(whole)
+    last = np.r_[first[1:], len(group)] - 1
+    polygons = _strips(axis, facade, first, last)
+    valid = shapely.is_valid(polygons)
+    owner, shapes = [group[first[valid]]], [polygons[valid]]
+    first, last = first[~valid], last[~valid]
 
-    i = np.flatnonzero((group[1:] == group[:-1]) & ~valid[number[:-1]])
+    # number of convex pairs before each point, in each direction
+    turning = _turning(axis, facade)
+    along, against = (np.r_[0, np.cumsum(turning == way)] for way in (1, -1))
+    for size in STRIPS:
+        count = np.ceil((last - first) / size).astype(int)
+        strip = np.repeat(np.arange(len(first)), count)
+        rank = np.arange(len(strip)) - np.repeat(np.cumsum(count) - count, count)
+        first, last = first[strip] + rank * size, last[strip]
+        last = np.minimum(first + size, last)
+        whole = along[last] - along[first] == last - first
+        whole |= against[last] - against[first] == last - first
+        whole = np.flatnonzero(whole)
+        polygons = _strips(axis, facade, first[whole], last[whole])
+        valid = shapely.is_valid(polygons)
+        owner.append(group[first[whole[valid]]])
+        shapes.append(polygons[valid])
+        left = np.ones(len(first), dtype=bool)
+        left[whole[valid]] = False
+        first, last = first[left], last[left]
+
+    count = last - first
+    i = np.repeat(first - np.cumsum(count) + count, count) + np.arange(count.sum())
     corners = np.stack([axis[i], axis[i + 1], facade[i + 1], facade[i]], axis=1)
     pieces = shapely.convex_hull(shapely.multipoints(corners))
     flat = shapely.get_type_id(pieces) == 3
-    return (
-        np.r_[group[first][valid], group[i][flat]],
-        np.r_[whole[valid], pieces[flat]],
-    )
+    owner.append(group[i][flat])
+    shapes.append(pieces[flat])
+    return np.concatenate(owner), np.concatenate(shapes)
 
 
 def _block(
