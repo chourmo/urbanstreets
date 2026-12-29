@@ -4,26 +4,15 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.13.0 (2026-12-29)
 
-- Documentation: new tutorial on the roundabouts, dual carriageways, squares and
-  service lanes; the columns of the filter and those added by `Streets` are apart,
-  with how to read them; shorter README.
-- The descriptions of the columns of `add_facades` and `add_islands`, also written
-  in the files, no longer say that they come from the parser.
+### Network
+
 - **output** `cleabs` is unique in the network. The parts of the BD TOPO arcs cut by
   the merging steps shared the same one: a cut `cleabs` no longer names an arc that
   also has a whole BD TOPO arc, then it goes to the longest part. The parts without
   any get a negative number, their BD TOPO arcs are in `troncons`. Version 0.7 of
   the file format.
-- `Streets.facade_lines`: a street without a carriageway width counts 3 m by lane,
-  as in the right-of-way, instead of 3 m in all.
-- `Streets.right_of_way`: a street that turns back always shares the space with
-  itself. It depended on the rounding of the rays, and left holes in the loops.
-- `Streets.right_of_way` and `Streets.facade_lines` are faster, about 40 % and a
-  third less time. More operations are shared between threads, and the streets that
-  cross themselves in a bend are cut in fewer pieces: the polygons may move by the
-  10 cm of their simplification.
 - **output** Bike paths: those of BD TOPO that leave a road between two of its
   nodes, or end on a side road, are transferred too. The road is cut at the point
   facing their nodes, 20 m away at most. New options `facing` and
@@ -37,28 +26,30 @@ from a BD TOPO geopackage are marked **output**.
   islands, longer or wider than the limits, when the branches leave the road side
   by side. New options `wide_angle`, `wide_mean` and `wide_distance`;
   `wide_angle=0` keeps `max_length` and `max_distance` strict.
-- `Streets.add_islands`: new column `contre_allee` {role, principale, cote, ecart},
+
+### Islands, squares and service lanes (new)
+
+- `Streets.add_islands`: columns `ilot_gauche` and `ilot_droit` {id, type, ecart},
+  the islands without obstacle enclosed by streets, squares (`Place`) or between a
+  street and its service lane (`Contre-allée`). The streets are not changed.
+- The streets named as a housing estate (`RES`, `LOT`…), or one street around the
+  island without the name of a square, do not make a square.
+- `Streets.add_islands`: column `contre_allee` {role, principale, cote, ecart},
   the service lanes and the short links to their main street. They stay in the
   network: `strokes(mask=streets.data["contre_allee"].isna())` leaves them out.
-- **output** `Streets.add_islands`: a service lane now runs beside its main street
-  on at least 40 % of its length, which leaves out the arms of the junctions. The
-  lanes without a name are found too, from 60 m beside the street and half of
-  their length: they may also be a lay-by or the lane of a car park.
-- **output** `Streets.strokes`: streets continue each other through a roundabout
-  above 140° instead of 160°, with the new option `roundabout_threshold`. The
-  other crossings do not change; `roundabout_threshold=160` gives the former
-  strokes.
-- `BDTopoParser.buildings`: the built layer alone, with the columns needed (none
-  for the geometry only). `obstacles` reads the layers faster, same result.
+- A service lane runs beside its main street on at least 40 % of its length, which
+  leaves out the arms of the junctions. The lanes without a name are found too, from
+  60 m beside the street and half of their length: they may also be a lay-by or the
+  lane of a car park.
+
+### Right-of-way and facades
+
 - `Streets.right_of_way`: the maximum no longer falls back to the carriageway in
   an opening between two buildings. A part without facade shorter than `opening`
   (50 m by default) is closed by a straight line between the facades around it,
   and the last facade, no farther than the usual ones, is kept to the end of the
   street over half this length.
   `opening=0` gives the former polygons.
-- `Streets.add_islands`: columns `ilot_gauche` and `ilot_droit` {id, type, ecart},
-  the islands without obstacle enclosed by streets, squares (`Place`) or between a
-  street and its service lane (`Contre-allée`). The streets are not changed.
 - `Streets.right_of_way`: an island that is a square makes a `place`, instead of
   junctions and pieces of streets.
 - `Streets.right_of_way`: more squares, up to the facades. The streets of a square
@@ -74,11 +65,32 @@ from a BD TOPO geopackage are marked **output**.
   them, 30 % for a "place"), but for a "cours", and each street of a "place". A
   square stops at the right-of-way of the main streets along it (importance 3 or
   higher).
-- `Streets.add_islands`: the streets named as a housing estate (`RES`, `LOT`…), or
-  one street around the island without the name of a square, do not make a square.
 - `BDTopoParser.public_spaces`: the symbolic squares are read too, `min_area` is 0
   by default instead of 100 m², and the gardens and parks, with the new column
   `type_espace` (`Place` or `Parc`). `facade_rays` and `add_facades` ignore both.
+- `Streets.right_of_way`: a street that turns back always shares the space with
+  itself. It depended on the rounding of the rays, and left holes in the loops.
+- `Streets.facade_lines`: a street without a carriageway width counts 3 m by lane,
+  as in the right-of-way, instead of 3 m in all.
+- `Streets.right_of_way` and `Streets.facade_lines` are faster, about 40 % and a
+  third less time. More operations are shared between threads, and the streets that
+  cross themselves in a bend are cut in fewer pieces: the polygons may move by the
+  10 cm of their simplification.
+
+### Other changes
+
+- **output** `Streets.strokes`: streets continue each other through a roundabout
+  above 140° instead of 160°, with the new option `roundabout_threshold`. The
+  other crossings do not change; `roundabout_threshold=160` gives the former
+  strokes.
+- `BDTopoParser.buildings`: the built layer alone, with the columns needed (none
+  for the geometry only). `obstacles` reads the layers faster, same result.
+- The descriptions of the columns of `add_facades` and `add_islands`, also written
+  in the files, no longer say that they come from the parser.
+- Documentation: new tutorial on the roundabouts, dual carriageways, squares and
+  service lanes; the columns of the filter and those added by `Streets` are apart,
+  with how to read them; shorter README.
+- geometryhelpers 0.4.21 and pandasgraph 1.2.0 are required.
 
 ## 0.12.0 (2026-12-29)
 
