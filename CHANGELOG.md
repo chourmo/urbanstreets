@@ -6,6 +6,8 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- `Streets.right_of_way`: a street that turns back always shares the space with
+  itself. It depended on the rounding of the rays, and left holes in the loops.
 - `Streets.right_of_way` and `Streets.facade_lines` are faster, about 40 % and a
   third less time. More operations are shared between threads, and the streets that
   cross themselves in a bend are cut in fewer pieces: the polygons may move by the

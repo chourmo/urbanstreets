@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.facadeline import other_streets, samples, street_axes
-from urbanstreets.geometry import union
+from urbanstreets.facadeline import other_streets, samples, side_rays, street_axes
+from urbanstreets.geometry import THREADS, union
 
 # names of the sides, 1 is the left of the geometry
 SIDES = {1: "gauche", -1: "droite"}
@@ -78,23 +78,20 @@ def _hits(
     if width is not None:
         half = width.astype("float64").fillna(3).to_numpy() / 2
     half = half[outside.index]
+    caster = gh.RayCaster(buildings.geometry, threads=THREADS)
     others = street_axes(axes, np.stack([half, half], axis=1))
 
     xy = points[["x", "y"]].to_numpy()
     frames = []
     for side in SIDES:
         normal = side * points[["nx", "ny"]].to_numpy()
-        rays = shapely.linestrings(np.stack([xy, xy + length * normal], axis=1))
-        hits = gh.ray_distances(
-            gpd.GeoSeries(rays, crs=buildings.crs), buildings.geometry
-        )
+        rays = side_rays(xy, normal, length)
+        hits = caster.first(rays)
         # an axis inside a building has no facade of its own
         distance = hits["distance"].mask(hits["covered"]).to_numpy("float64")
         found = buildings.index.get_indexer(hits["obstacle"])
         # behind another street, the building bounds that one
-        limit, crossing = other_streets(
-            rays, normal, half[owner[part]], owner[part], others
-        )
+        limit, crossing = other_streets(rays, normal, half[owner[part]], others)
         seen = distance <= np.minimum(np.minimum(limit, crossing), length)
         facade = xy + np.where(seen, distance, 0)[:, None] * normal
         frames.append(

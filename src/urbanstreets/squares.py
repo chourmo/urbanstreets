@@ -3,10 +3,13 @@ island that is a square, up to the buildings around it."""
 
 from concurrent.futures import ThreadPoolExecutor
 
+import geometryhelpers as gh
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
 
+from urbanstreets.facadeline import side_rays
 from urbanstreets.geometry import CRUMB, THREADS, components, union
 from urbanstreets.utils import PLACE_NAME, SYMBOL
 
@@ -121,8 +124,7 @@ def _outward(core) -> tuple[np.ndarray, np.ndarray]:
 
 def _up_to_buildings(
     core,
-    buildings: np.ndarray,
-    tree: shapely.STRtree,
+    caster: gh.RayCaster,
     reach: float = REACH,
     outline: bool = False,
 ):
@@ -131,11 +133,8 @@ def _up_to_buildings(
     The open directions go as far as most of the built ones. With outline, the core
     is the known limit of the square: it is kept in the open directions."""
     start, direction = _outward(core)
-    rays = shapely.linestrings(np.stack([start, start + reach * direction], axis=1))
-    i, j = tree.query(rays, predicate="intersects")
-    hits = shapely.intersection(rays[i], buildings[j])
-    distance = np.full(len(rays), np.inf)
-    np.minimum.at(distance, i, shapely.distance(shapely.points(start[i]), hits))
+    hits = caster.first(side_rays(start, direction, reach))
+    distance = hits["distance"].mask(hits["covered"], 0.0).fillna(np.inf).to_numpy()
     built = distance <= reach
     if not outline and built.mean() < BUILT:
         return None
@@ -198,6 +197,7 @@ def square_polygons(
     at the parks, that are not facades: they do not make a square. main are the main
     streets and their right-of-way, where a square beside them stops."""
     tree = shapely.STRtree(solid)
+    caster = gh.RayCaster(gpd.GeoSeries(solid))
     found = []
     axes, roads = main or (np.array([], dtype=object), np.array([], dtype=object))
     axis = shapely.STRtree(axes)
@@ -206,12 +206,12 @@ def square_polygons(
 
     def square(core, reach, outline, beside_drawn):
         """The polygon of a core, None without one"""
-        polygon = _up_to_buildings(core, solid, tree, reach, outline)
+        polygon = _up_to_buildings(core, caster, reach, outline)
         if polygon is None and beside_drawn:
             beside = drawn[~symbol & shapely.dwithin(drawn, core, MARGIN)]
             if len(beside):
                 core = shapely.convex_hull(shapely.geometrycollections([core, *beside]))
-                polygon = _up_to_buildings(core, solid, tree, reach)
+                polygon = _up_to_buildings(core, caster, reach)
         if polygon is None:
             return None
         beside = axis.query(polygon, predicate="intersects")
