@@ -550,7 +550,7 @@ def _split_arcs(
     else:
         nodes = np.asarray(nodes)[order]
     rows, table = split_arcs(df, sc, network, arcs, pos, nodes)
-    part, split = table["edge"].to_numpy(), np.unique(arcs)
+    part, split = table["row"].to_numpy(), np.unique(arcs)
     first_label = int(df.index.max()) + 1
     rows.index = pd.RangeIndex(first_label, first_label + len(rows))
     if not apply:

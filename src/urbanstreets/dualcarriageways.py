@@ -682,7 +682,7 @@ class _CarriagewayMerge(Arcs):
         arc, gpos = arc[new], gpos[new]
         node = self.next_id + np.arange(len(arc))
         parts, table = split_arcs(df, sc, self, arc, gpos, node)
-        part_arc, rank = table["edge"].to_numpy(), table["rank"].to_numpy()
+        part_arc, rank = table["row"].to_numpy(), table["pos"].to_numpy()
         split, n_parts = np.unique(part_arc, return_counts=True)
 
         keep = np.setdiff1d(np.arange(len(df)), split)
