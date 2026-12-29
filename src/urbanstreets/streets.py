@@ -5,20 +5,12 @@ from pathlib import Path
 
 import geometryhelpers as gh
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 import pandasgraph as pg
-import pyarrow as pa
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.facades import add_facades, facade_rays, service_roads
-from urbanstreets.islands import (
-    ISLAND_COLUMNS,
-    ISLAND_TYPE,
-    LANE_COLUMN,
-    find_islands,
-    service_lanes,
-)
+from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
@@ -33,7 +25,6 @@ from urbanstreets.traveltimes import (
     walk_time,
 )
 from urbanstreets.utils import (
-    ESTATE_NAME,
     ROW_GROUP_SIZE,
     from_geoparquet_safe,
     to_geoparquet_safe,
@@ -1133,19 +1124,7 @@ class Streets:
         """
         if obstacles.crs != self.data.crs:
             raise ValueError("obstacles and streets must have the same CRS")
-        columns = self._island_columns(obstacles.geometry.to_numpy())
-        for name, column in zip(ISLAND_COLUMNS, columns, strict=True):
-            self.data[name] = column
-        self.data[LANE_COLUMN] = service_lanes(
-            self.geometry.to_numpy(),
-            self.data[self.source].to_numpy("int64"),
-            self.data[self.target].to_numpy("int64"),
-            self._column("nom_voie"),
-            self._importance(),
-            self.is_full_acces("vl").to_numpy(bool),
-            self.data.get("cleabs"),
-            *(self.data[name] for name in ISLAND_COLUMNS),
-        )
+        add_islands(self, obstacles.geometry.to_numpy())
         count = pd.concat(
             [self.data[name].struct.field("type") for name in ISLAND_COLUMNS]
         )
@@ -1159,42 +1138,6 @@ class Streets:
         """A column as text, missing values when it is not there"""
         empty = pd.Series(pd.NA, index=self.data.index, dtype="string")
         return self.data.get(name, empty).astype("string")
-
-    def _importance(self) -> np.ndarray:
-        """Importance of the streets, 1 the highest, 6 when unknown: a service lane
-        is found only with it"""
-        values = pd.to_numeric(self._column("importance"), errors="coerce")
-        return values.fillna(6).to_numpy(float)
-
-    def _island_columns(self, obstacles: np.ndarray) -> list:
-        """The columns of add_islands, in the order of the rows"""
-        names = self._column("nom_voie")
-        streets = self.is_full_acces("vl").to_numpy(bool) | names.notna().to_numpy()
-        rows = np.flatnonzero(streets)
-        direction = self.data[self.dir_vl]
-        oneway = direction.notna()
-        if self.bidi is not None:
-            oneway &= direction.ne(self.bidi).fillna(False)
-        # the streets of a housing estate do not make a square
-        estate = names.str.match(ESTATE_NAME, case=False).fillna(False)
-        public = self.is_public_acces("vl").to_numpy(bool) & ~estate.to_numpy(bool)
-        found = find_islands(
-            self.geometry.to_numpy()[rows],
-            names.iloc[rows],
-            self._importance()[rows],
-            oneway.to_numpy(bool)[rows],
-            public[rows],
-            self._level().eq(0).to_numpy(bool)[rows],
-            obstacles,
-        )
-        # back to all the rows, NA for the other ways
-        at = np.full(len(self.data), -1)
-        at[rows] = np.arange(len(rows))
-        indices = pa.array(at, mask=at < 0)
-        return [
-            pd.arrays.ArrowExtensionArray(pa.array(column, ISLAND_TYPE).take(indices))
-            for column in found
-        ]
 
     def right_of_way(
         self,

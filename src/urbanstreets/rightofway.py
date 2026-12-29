@@ -27,7 +27,7 @@ from urbanstreets.geometry import (
     without,
     without_holes,
 )
-from urbanstreets.islands import ISLAND_COLUMNS, square_cores
+from urbanstreets.islands import ISLAND_COLUMNS, island_columns, square_cores
 from urbanstreets.junctions import (
     JunctionOptions,
     junction_polygons,
@@ -405,7 +405,7 @@ def _facade_right_of_way(
     if all(x in data for x in ISLAND_COLUMNS):
         columns = [data[x] for x in ISLAND_COLUMNS]
     else:
-        found = streets._island_columns(obstacles.geometry.to_numpy())
+        found = island_columns(streets, obstacles.geometry.to_numpy())
         columns = [pd.Series(x) for x in found]
     # a square stops at the right-of-way of the main streets beside it
     main = None
