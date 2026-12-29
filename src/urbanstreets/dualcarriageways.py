@@ -34,6 +34,7 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets import inspection
+from urbanstreets.network import Arcs, split_arcs
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -42,6 +43,7 @@ from urbanstreets.thresholds import (
     NODE_SNAP,
     PARALLEL_DISTANCE,
 )
+from urbanstreets.utils import is_false, ranks
 
 DUAL_COLUMN = "double_chaussee"
 DUAL_TYPE = pa.struct(
@@ -207,7 +209,7 @@ def _merge_pass(
     max_distance), eyes (branches between the same nodes) or rings (one way roads
     between two roundabouts); the inspection table of the pass appended to
     records when given"""
-    net = _Network(df, schema, options)
+    net = _CarriagewayMerge(df, schema, options)
     net.kind = kind
     net.records = records
     if not net.chains(kind):
@@ -228,12 +230,9 @@ def _merge_pass(
     return net.rebuild(counts)
 
 
-def _first_points(geoms: np.ndarray, at: np.ndarray) -> np.ndarray:
-    return shapely.get_point(geoms, np.where(at, 0, -1))
-
-
-class _Network:
-    """Arrays of the arcs, chains of carriageways and their pairs"""
+class _CarriagewayMerge(Arcs):
+    """Merge of the dual carriageways: joins them into chains, pairs the chains and
+    moves the pairs to their middle line. Cutting arcs replaces the arrays"""
 
     def __init__(self, df, schema: BDTopoRouteSchema, options):
         self.df = df
@@ -246,12 +245,9 @@ class _Network:
 
     def _arrays(self):
         sc, df = self.schema, self.df
-        self.geo = np.asarray(df.geometry.array)
-        self.length = shapely.length(self.geo)
-        self.src = df[sc.source].to_numpy(dtype="int64")
-        self.tgt = df[sc.target].to_numpy(dtype="int64")
+        super().__init__(df, sc)
         self.fwd = df[sc.dir_vl].to_numpy(dtype=bool, na_value=True)
-        self.car = ~df[sc.acces_vl].eq(False).fillna(False).to_numpy(bool)
+        self.car = ~is_false(df[sc.acces_vl])
         detail = df[sc.nature_detaillee]
         self.ring = detail.eq("Rond-point").fillna(False).to_numpy(bool)
         self.ring_nodes = np.unique(np.r_[self.src[self.ring], self.tgt[self.ring]])
@@ -447,16 +443,14 @@ class _Network:
         for a, b in ((i, j), (j, i)):
             n = np.floor(clen[a] / opt.step).astype(int) + 1
             pair = np.repeat(np.arange(len(a)), n)
-            frac = (np.arange(len(pair)) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(
-                np.maximum(n - 1, 1), n
-            )
+            frac = ranks(n) / np.repeat(np.maximum(n - 1, 1), n)
             pts = shapely.line_interpolate_point(lines[a][pair], frac, normalized=True)
             far = shapely.distance(pts, lines[b][pair]) > opt.max_distance
             ok &= ~np.bincount(pair, weights=far, minlength=len(a)).astype(bool)
         # no node of the network inside the face between the branches
         face = _faces(lines[i], lines[j])
         nodes = np.unique(np.r_[self.src, self.tgt])
-        points = self._node_points(nodes)
+        points = self.node_points(nodes)
         tree = shapely.STRtree(points)
         f, _ = tree.query(face, predicate="contains_properly")
         ok[np.unique(f)] = False
@@ -686,30 +680,10 @@ class _Network:
         arc, gpos = arc[order], gpos[order]
         new = np.r_[True, (arc[1:] != arc[:-1]) | (np.diff(gpos) > 0.5)]
         arc, gpos = arc[new], gpos[new]
-        node = int(max(self.src.max(), self.tgt.max())) + 1 + np.arange(len(arc))
-        split, n_cuts = np.unique(arc, return_counts=True)
-        n_parts = n_cuts + 1
-        part_arc = np.repeat(split, n_parts)
-        rank = np.arange(len(part_arc)) - np.repeat(
-            np.cumsum(n_parts) - n_parts, n_parts
-        )
-        is_first = rank == 0
-        is_last = rank == np.repeat(n_parts - 1, n_parts)
-        start, end = np.zeros(len(part_arc)), self.length[part_arc].copy()
-        start[~is_first], end[~is_last] = gpos, gpos
-        u, v = self.src[part_arc].copy(), self.tgt[part_arc].copy()
-        u[~is_first], v[~is_last] = node, node
-        geom = gh.line_substrings(
-            gpd.GeoSeries(self.geo[part_arc], crs=df.crs), start, end, normalized=False
-        ).to_numpy()
-        parts = df.iloc[part_arc].copy()
-        parts[sc.source] = pd.array(u, dtype=df[sc.source].dtype)
-        parts[sc.target] = pd.array(v, dtype=df[sc.target].dtype)
-        parts = parts.set_geometry(gpd.GeoSeries(geom, index=parts.index, crs=df.crs))
-        start_cols = [c for c in df.columns if c.startswith("borne_debut")]
-        end_cols = [c for c in df.columns if c.startswith("borne_fin")]
-        parts.loc[~is_first, start_cols] = pd.NA
-        parts.loc[~is_last, end_cols] = pd.NA
+        node = self.next_id + np.arange(len(arc))
+        parts, table = split_arcs(df, sc, self, arc, gpos, node)
+        part_arc, rank = table["edge"].to_numpy(), table["rank"].to_numpy()
+        split, n_parts = np.unique(part_arc, return_counts=True)
 
         keep = np.setdiff1d(np.arange(len(df)), split)
         self.df = pd.concat([df.iloc[keep], parts], ignore_index=True)
@@ -800,7 +774,7 @@ class _Network:
         busy = degree.reindex(nd["node"]).to_numpy() > 2
         nd = nd.assign(end=end.to_numpy())
         nd = nd.loc[end.to_numpy() | busy].drop_duplicates(["pair", "node", "side"])
-        point = self._node_points(nd["node"].to_numpy())
+        point = self.node_points(nd["node"].to_numpy())
         nd = nd[["pair", "node", "side", "end"]].reset_index(drop=True)
         nd["mpos"] = shapely.line_locate_point(med[nd["pair"].to_numpy()], point)
 
@@ -853,7 +827,7 @@ class _Network:
         point_of = cut.drop_duplicates("target").set_index("target")["point"]
         fixed = point_of.index[np.isin(point_of.index, self.ring_nodes)]
         if len(fixed):
-            point_of.loc[fixed] = self._node_points(fixed.to_numpy())
+            point_of.loc[fixed] = self.node_points(fixed.to_numpy())
 
         # offsets of the carriageways: median distance of 11 points to the line
         frac = np.tile(np.linspace(0, 1, 11), n)
@@ -1045,16 +1019,6 @@ class _Network:
             return
         cross = shapely.points(xy[found[ok]])
         nd.loc[rows.index[ok], "mpos"] = shapely.line_locate_point(m[ok], cross)
-
-    def _node_points(self, nodes: np.ndarray) -> np.ndarray:
-        """Points of nodes, an end of an arc"""
-        n = len(self.src)
-        ends = pd.Series(
-            np.r_[np.arange(n), np.arange(n)], index=np.r_[self.src, self.tgt]
-        )
-        ends = ends[~ends.index.duplicated()]
-        arc = ends.reindex(nodes).to_numpy()
-        return _first_points(self.geo[arc], self.src[arc] == nodes)
 
     def _side_arcs(self, side, chains, s0, s1, cut, med, med_len, point_of, offset):
         """One way arcs of one side on the middle line, cut at the targets of the

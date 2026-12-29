@@ -8,7 +8,7 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from test_pipeline import SCHEMA
 from test_streets import make_data
 
-from urbanstreets.chains import merge_chains, split_chains
+from urbanstreets.chains import join_streets, split_streets
 from urbanstreets.facadeline import _side_shapes, other_streets, side_rays, street_axes
 from urbanstreets.geometry import closed, polygonal, share, without_holes
 from urbanstreets.rightofway import (
@@ -350,7 +350,7 @@ def test_streets_following_each_other_are_merged():
         }
     )
 
-    lines, table, _, ring, members = merge_chains(
+    lines, table, _, ring, members = join_streets(
         lines, table, None, np.zeros(2, dtype=bool)
     )
 
@@ -371,7 +371,7 @@ def test_a_merged_polygon_is_split_between_three_streets():
     )
     merged = np.array([LineString([(0, 0), (60, 0)])], dtype=object)
 
-    res = split_chains(
+    res = split_streets(
         np.array([box(0, -4, 60, 4)], dtype=object),
         np.array([0]),
         merged,
@@ -531,7 +531,7 @@ def test_a_street_turning_back_is_shared_with_its_other_side():
     )
     merged = np.array([LineString([(0, 0), (50, 0), (50, 10), (0, 10)])], dtype=object)
 
-    res = split_chains(
+    res = split_streets(
         np.array([box(0, -5, 55, 15)], dtype=object), np.array([0]), merged, members
     )
 

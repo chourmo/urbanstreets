@@ -11,6 +11,7 @@ import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
 from urbanstreets.geometry import THREADS, union
+from urbanstreets.utils import ranks
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ def samples(lines: np.ndarray, step: float) -> pd.DataFrame:
     size = shapely.length(lines)
     count = np.maximum(np.ceil(size / step - 1e-9).astype(int), 1) + 1
     row = np.repeat(np.arange(len(lines)), count)
-    rank = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
+    rank = ranks(count)
     position = rank * (size / (count - 1))[row]
     line = lines[row]
     before = shapely.line_interpolate_point(line, np.maximum(position - 0.5, 0))
@@ -187,7 +188,7 @@ def _strips(
     last of each one"""
     count = last - first + 1
     number = np.repeat(np.arange(len(first)), count)
-    rank = np.arange(len(number)) - np.repeat(np.cumsum(count) - count, count)
+    rank = ranks(count)
     # along the axis, then back along the facades
     points = np.concatenate(
         [axis[np.repeat(first, count) + rank], facade[np.repeat(last, count) - rank]]
@@ -227,7 +228,7 @@ def _side_shapes(
     for size in STRIPS:
         count = np.ceil((last - first) / size).astype(int)
         strip = np.repeat(np.arange(len(first)), count)
-        rank = np.arange(len(strip)) - np.repeat(np.cumsum(count) - count, count)
+        rank = ranks(count)
         first, last = first[strip] + rank * size, last[strip]
         last = np.minimum(first + size, last)
         whole = along[last] - along[first] == last - first

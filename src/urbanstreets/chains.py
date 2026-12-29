@@ -7,6 +7,7 @@ import pandas as pd
 import shapely
 
 from urbanstreets.geometry import union
+from urbanstreets.utils import ranks
 
 
 def _walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
@@ -46,7 +47,7 @@ def _walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
 MEMBERS = ["row", "arc", "start", "line"]
 
 
-def merge_chains(
+def join_streets(
     lines: np.ndarray, table: pd.DataFrame, flags: pd.DataFrame | None, ring: np.ndarray
 ) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame | None, np.ndarray, pd.DataFrame]:
     """One line and row for the streets joined at nodes of two streets.
@@ -58,7 +59,7 @@ def merge_chains(
     longest street. Returns the lines, table, flags and ring, ``count`` being the
     number of streets of each row, and the members of the merged rows, in order:
     ``row`` in the new table, ``arc``, ``start`` (position of the street along the
-    merged line, in metres) and ``line``, see split_chains.
+    merged line, in metres) and ``line``, see split_streets.
     """
     n = len(lines)
     size = shapely.length(lines)
@@ -142,7 +143,7 @@ def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
     size = shapely.length(lines)
     count = np.maximum(np.ceil(size / step).astype(int), 1)
     row = np.repeat(np.arange(len(lines)), count)
-    rank = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
+    rank = ranks(count)
     # in the middle of each step, the ends are shared by two lines
     along = (rank + 0.5) * (size / count)[row]
     points = shapely.line_interpolate_point(lines[row], along)
@@ -154,7 +155,7 @@ def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
     return shapely.intersection(polygon, areas)
 
 
-def split_chains(
+def split_streets(
     polygons: np.ndarray,
     rows: np.ndarray,
     lines: np.ndarray,
@@ -173,11 +174,11 @@ def split_chains(
     polygons : numpy.ndarray
         Polygons of merged rows.
     rows : numpy.ndarray
-        Row of each polygon in the table of merge_chains.
+        Row of each polygon in the table of join_streets.
     lines : numpy.ndarray
         Merged lines, by row.
     members : pandas.DataFrame
-        Members of the merged rows, see merge_chains.
+        Members of the merged rows, see join_streets.
     half_width : float, default 40
         Length of the cuts on each side of the line, in metres.
 

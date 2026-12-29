@@ -6,6 +6,8 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
+- `Streets.facade_lines`: a street without a carriageway width counts 3 m by lane,
+  as in the right-of-way, instead of 3 m in all.
 - `Streets.right_of_way`: a street that turns back always shares the space with
   itself. It depended on the rounding of the rays, and left holes in the loops.
 - `Streets.right_of_way` and `Streets.facade_lines` are faster, about 40 % and a

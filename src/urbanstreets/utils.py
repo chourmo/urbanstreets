@@ -13,6 +13,36 @@ import pyarrow.parquet as pq
 import shapely
 
 
+def is_true(values: pd.Series) -> np.ndarray:
+    """Mask of the true values, without the missing ones"""
+    return values.eq(True).fillna(False).to_numpy(dtype=bool)
+
+
+def is_false(values: pd.Series) -> np.ndarray:
+    """Mask of the false values, without the missing ones"""
+    return values.eq(False).fillna(False).to_numpy(dtype=bool)
+
+
+def ranks(count: np.ndarray) -> np.ndarray:
+    """Rank, from 0, of each row in its group, for groups of count rows one after
+    the other"""
+    return np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+
+
+def carriageway_width(data: pd.DataFrame, lane_width: float = 3.0) -> np.ndarray:
+    """Width of the carriageway of each street, lane_width by lane for the streets
+    without a width"""
+
+    def numbers(column, default):
+        if column not in data:
+            return np.full(len(data), default)
+        return data[column].astype("float64").fillna(default).to_numpy()
+
+    lanes = np.maximum(numbers("nombre_de_voies", 1.0), 1.0)
+    width = numbers("largeur_de_chaussee", np.nan)
+    return np.where(width > 0, width, lanes * lane_width)
+
+
 def to_arrow(values) -> pa.Array:
     """A pyarrow Array from a pandas Series or a pyarrow (Chunked)Array"""
     array = pa.array(values) if not isinstance(values, pa.ChunkedArray) else values
