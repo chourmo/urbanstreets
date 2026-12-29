@@ -18,6 +18,7 @@ under both. Approach roads one way only are left for the merging of dual
 carriageways.
 """
 
+import logging
 from dataclasses import dataclass
 
 import geometryhelpers as gh
@@ -929,3 +930,56 @@ def _angle(a: np.ndarray, b: np.ndarray, reach: float = 15.0) -> np.ndarray:
         way = gh.line_vectors(gpd.GeoSeries(lines), end=far)
         ways.append(gh.bearing(way["dx"], way["dy"]))
     return gh.angle_diff(*ways).to_numpy()
+
+
+def log_roundabouts(
+    logger: logging.Logger, c: dict, options: RoundaboutOptions, left: int, step: str
+) -> None:
+    """Log the counts c of the step, with the number of arcs left,
+    under the name step"""
+    logger.info(
+        "%s: %d pairs of one way branches merged into a two way arc, "
+        "of %d found on %d rings (%d triangles, %d junctions); refused: %d "
+        "with a one way approach, %d with another road on the ring between "
+        "the branches, %d with a branch longer than %g m, %d on another "
+        "level, %d with different access, %d farther than %g m apart",
+        step,
+        c["merged"],
+        c["pairs"],
+        c["rings"],
+        c["triangles"],
+        c["junctions"],
+        c["refused_approach"],
+        c["refused_ring"],
+        c["refused_length"],
+        options.max_length,
+        c["refused_level"],
+        c["refused_access"],
+        c["refused_gap"],
+        options.max_distance,
+    )
+    logger.info(
+        "%s: %d arcs dropped, %d added (%d ring arcs split, %d new "
+        "arcs on a ring node), %d paths reconnected to a new arc, %d paths "
+        "between two branches dropped, %d arcs left",
+        step,
+        c["arcs_dropped"],
+        c["arcs_added"],
+        c["ring_split"],
+        c["ring_nodes"],
+        c["paths_reconnected"],
+        c["path_loops"],
+        left,
+    )
+    if c["dropped_cleabs"]:
+        logger.debug(
+            "%s: dropped branches, cleabs %s",
+            step,
+            ", ".join(str(x) for x in c["dropped_cleabs"]),
+        )
+    if c["loop_cleabs"]:
+        logger.debug(
+            "%s: paths between two branches dropped, cleabs %s",
+            step,
+            ", ".join(str(x) for x in c["loop_cleabs"]),
+        )

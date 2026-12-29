@@ -9,6 +9,7 @@ and is on the same level. The bike paths of a similar path are dropped, and the
 roads that they run along get a bike lane on their side.
 """
 
+import logging
 from dataclasses import dataclass
 
 import geometryhelpers as gh
@@ -1414,3 +1415,134 @@ class _PathTransfer(Arcs):
             counts["split"] = len(np.unique(c_arc))
             counts["arcs_added"] = len(c_arc)
         return data, counts, rows, split
+
+
+def log_bike_paths(
+    logger: logging.Logger, c: dict, options: BikePathOptions, left: int
+) -> None:
+    """Log the counts c of the step, with the number of arcs left"""
+    logger.info(
+        "bike_paths: %d sentiers along a road flagged as bike paths, %d roads "
+        "opened to walk",
+        c["sentiers"],
+        c["walk_opened"],
+    )
+    logger.info(
+        "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
+        "on %d of %d paths between road nodes, and %d of %d paths past "
+        "entries (skip %d); refused on the first pass: %d without a road path "
+        "shorter than %g times on the roads near the bike paths, %d farther "
+        "than %g m, %d on another level over more than %g m, %d closed to "
+        "walk, %d with a lane on less than %g of the road path; %d lanes set "
+        "(%d sides with a lane kept), %d one way streets opened both ways to "
+        "bikes; %d of %d bike paths (%.1f km) left",
+        c["arcs_dropped"],
+        c["arcs_dropped"] - c["connectors_dropped"],
+        c["km_dropped"],
+        c["connectors_dropped"],
+        c["accepted"],
+        c["paths"],
+        c["skip_accepted"],
+        c["skip_paths"],
+        options.skip,
+        c["no_road"],
+        options.max_ratio,
+        c["too_far"],
+        options.max_distance,
+        c["other_level"],
+        options.level_length,
+        c["walk"],
+        c["few_lanes"],
+        options.path_cover,
+        c["lanes"],
+        c["lanes_kept"],
+        c["two_way"],
+        c["bike_paths"] - c["arcs_dropped"] + c["connectors_dropped"],
+        c["bike_paths"],
+        c["bike_paths_km"] - c["km_dropped"],
+    )
+    logger.info(
+        "bike_paths: %d arcs added (%d by splitting %d roads, %d by cutting bike "
+        "paths where they leave a road, of %d departures), %d nodes of paths "
+        "reconnected to a road; %d short bike paths left dropped (shorter than "
+        "%g m: %d dead ends, %d links between roads with a bike route at most "
+        "%g m longer), %d arcs left",
+        c["arcs_added"] + c["departure_cuts"],
+        c["arcs_added"],
+        c["split"],
+        c["departure_cuts"],
+        c["departures"],
+        c["reconnected"],
+        c["short_links"] + c["short_dead_ends"],
+        options.short_length,
+        c["short_dead_ends"],
+        c["short_links"],
+        options.short_detour,
+        left,
+    )
+    logger.info(
+        "bike_paths: %d of %d paths between the points of the roads facing the "
+        "bike paths left, %d roads cut; %d sentiers left not bike paths",
+        c["facing_accepted"],
+        c["facing_paths"],
+        c["road_cuts"],
+        c.get("sentiers_left", 0),
+    )
+    if c["dropped_cleabs"]:
+        logger.debug(
+            "bike_paths: dropped cleabs %s",
+            ", ".join(str(x) for x in c["dropped_cleabs"]),
+        )
+    if c["short_cleabs"]:
+        logger.debug(
+            "bike_paths: short bike paths dropped, cleabs %s",
+            ", ".join(str(x) for x in c["short_cleabs"]),
+        )
+
+
+def log_bus_ways(
+    logger: logging.Logger, c: dict, options: BikePathOptions, left: int
+) -> None:
+    """Log the counts c of the step, with the number of arcs left"""
+    logger.info(
+        "bus_ways: %d arcs dropped (%d bus ways, %.1f km, and %d connectors), "
+        "on %d of %d paths between road nodes, and %d of %d paths past "
+        "entries; refused on the first pass: %d without a road path, %d "
+        "farther than %g m, %d on another level, %d with a lane on less than "
+        "%g of the road path; %d bus lanes set (%d sides with a lane kept), %d "
+        "roads opened both ways to buses",
+        c["arcs_dropped"],
+        c["arcs_dropped"] - c["connectors_dropped"],
+        c["km_dropped"],
+        c["connectors_dropped"],
+        c["accepted"],
+        c["paths"],
+        c["skip_accepted"],
+        c["skip_paths"],
+        c["no_road"],
+        c["too_far"],
+        options.max_distance,
+        c["other_level"],
+        c["few_lanes"],
+        options.path_cover,
+        c["lanes"],
+        c["lanes_kept"],
+        c["two_way"],
+    )
+    logger.info(
+        "bus_ways: %d arcs added (%d by splitting %d roads, %d by cutting bus "
+        "ways where they leave a road, of %d departures), %d nodes of paths "
+        "reconnected to a road, %d arcs left",
+        c["arcs_added"] + c["departure_cuts"],
+        c["arcs_added"],
+        c["split"],
+        c["departure_cuts"],
+        c["departures"],
+        c["reconnected"],
+        left,
+    )
+    if c["dropped_cleabs"]:
+        logger.debug(
+            "bus_ways: dropped cleabs %s",
+            ", ".join(str(x) for x in c["dropped_cleabs"]),
+        )

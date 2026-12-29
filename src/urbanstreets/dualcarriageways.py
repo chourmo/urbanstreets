@@ -22,6 +22,7 @@ never moved: a carriageway that reaches a roundabout stops one node before it,
 its last arcs are left to the merging of roundabout branches.
 """
 
+import logging
 from dataclasses import dataclass
 
 import geometryhelpers as gh
@@ -1175,3 +1176,72 @@ def _arc_at(arcs: pd.DataFrame, chain, pos) -> pd.DataFrame:
         direction="backward",
     ).sort_values("k")
     return m.reset_index(drop=True)
+
+
+def log_dual_carriageways(
+    logger: logging.Logger, c: dict, options: DualCarriagewayOptions, left: int
+) -> None:
+    """Log the counts c of the step, with the number of arcs left"""
+    logger.info(
+        "dual_carriageways: %d sections of dual carriageways moved to their "
+        "middle line, of %d runs of %d chains of carriageways within %g m; "
+        "refused: %d with lengths more than %g times different, %d on a "
+        "chain section already paired, %d too short; %d ends moved to the "
+        "node before a ring, %d arcs split at the ends",
+        c["merged"],
+        c["pairs"],
+        c["chains"],
+        options.max_distance,
+        c["refused_ratio"],
+        options.max_ratio,
+        c["refused_overlap"],
+        c["refused_short"],
+        c["ends_moved"],
+        c["arcs_split"],
+    )
+    logger.info(
+        "dual_carriageways: %d arcs dropped, %d added (%d one way arcs on "
+        "the middle lines, %d parts of split arcs), %d side roads extended, %d "
+        "junctions merged, %d loops dropped, %d arcs left",
+        c["arcs_dropped"],
+        c["arcs_added"] + c["split_added"],
+        c["arcs_added"],
+        c["split_added"],
+        c["extended"],
+        c["junctions"],
+        c["loops"],
+        left,
+    )
+    if options.eyes:
+        logger.info(
+            "dual_carriageways: %d eyes (one way branches between the same "
+            "nodes, at most %g m) moved to their middle line, of %d found; "
+            "refused: %d farther than %g m apart, with lengths more than %g "
+            "times different, two names or a node inside, %d on a branch "
+            "already paired, %d too short; %d arcs dropped, %d added, %d side "
+            "roads extended, %d junctions merged, %d loops dropped",
+            c["eyes_merged"],
+            options.eye_length,
+            c["eyes_eye_candidates"],
+            c["eyes_eye_refused"],
+            options.max_distance,
+            options.max_ratio,
+            c["eyes_refused_overlap"],
+            c["eyes_refused_short"],
+            c["eyes_arcs_dropped"],
+            c["eyes_arcs_added"] + c["eyes_split_added"],
+            c["eyes_extended"],
+            c["eyes_junctions"],
+            c["eyes_loops"],
+        )
+    if options.rings:
+        logger.info(
+            "dual_carriageways: %d pairs of one way roads of opposite directions "
+            "between two roundabouts moved to their middle line, of %d found; "
+            "%d arcs dropped, %d added, %d side roads extended",
+            c["rings_merged"],
+            c["rings_pairs"],
+            c["rings_arcs_dropped"],
+            c["rings_arcs_added"] + c["rings_split_added"],
+            c["rings_extended"],
+        )
