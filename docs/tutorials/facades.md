@@ -128,5 +128,8 @@ is.
 - An open side has no facade to stop at: the maximum is the carriageway there,
   sidewalks are missing.
 - A street under a building keeps its carriageway, drawn over the building.
-- A street is a square when its name starts as one ("Place…"), even if it
-  serves a whole housing estate.
+- A street is a square by its name ("Place…", "Cours…"), even in a housing estate
+  if it is open to all. A "cours" with traffic, a private "square" and streets
+  around buildings are left out; "allées" are always streets.
+- A square stops at the right-of-way of the main streets beside it (importance 1
+  to 3) and at the parks of the map.

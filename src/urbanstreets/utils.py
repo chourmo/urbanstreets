@@ -10,6 +10,7 @@ import provenancehelpers as ph
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import shapely
 
 
 def to_arrow(values) -> pa.Array:
@@ -265,8 +266,66 @@ def is_changed_na(df, to_shift=1):
 # small area only decodes a few row groups
 ROW_GROUP_SIZE = 50_000
 
-# names of squares; "cours" and "allées" are wide streets, gardens are not squares
-PLACE_NAME = r"(place|placette|square|esplanade|parvis)\b"
+# names of squares, with the abbreviations of the collaborative names, but "SQ", used
+# for housing estates; "allées" may be a square or a street: left out
+PLACE_NAME = r"(place|pl|placette|square|esplanade|esp|parvis|cours)\b"
+# least important class of the streets that carry the traffic between districts
+TRANSIT = 4
+# least important class of the main streets, where a square beside them stops
+MAIN_STREET = 3
+# names of housing estates given to their streets, that do not make a square
+ESTATE_NAME = (
+    r"(res|résidence|residence|lot|lotissement|gpe|groupe|dom|domaine|hlm|imm)\b"
+    r"|(parc|sq)\b"
+)
+# names of the green spaces that stop a square
+PARK_NAME = r"(jardin|parc)\b"
+# smaller squares of the BD TOPO are symbols of 25 m² put on the square, in m²
+SYMBOL = 100.0
+# values of type_espace in BDTopoParser.public_spaces
+SQUARE, PARK = "Place", "Parc"
+
+
+def street_names(data: pd.DataFrame, public: np.ndarray | None = None) -> pd.Series:
+    """The names of the streets, missing for the ones that look like a square but are
+    not, by most of their length in their municipality: a "cours" of importance 4 or
+    higher, which is a traffic street, and a "square" not open to all, which is a
+    housing estate. public are the streets open to all, all without it"""
+    if "nom_voie" not in data:
+        return pd.Series(pd.NA, index=data.index, dtype="string")
+    names = data["nom_voie"].astype("string")
+    checks = []
+    if "importance" in data:
+        importance = pd.to_numeric(data["importance"].astype("string"), errors="coerce")
+        traffic = importance.le(TRANSIT).fillna(False).to_numpy(bool)
+        checks.append((r"cours\b", traffic))
+    if public is not None:
+        checks.append((r"square\b", ~public))
+    res = names.copy()
+    for name, wrong in checks:
+        rows = names.str.match(name, case=False).fillna(False).to_numpy(bool)
+        rows = np.flatnonzero(rows)
+        table = pd.DataFrame(
+            {"name": names.iloc[rows].to_numpy(), "town": ""},
+        )
+        if "commune_gauche" in data:
+            table["town"] = data["commune_gauche"].astype("string").iloc[rows].array
+        table["length"] = shapely.length(data.geometry.to_numpy()[rows])
+        table["wrong"] = table["length"].where(wrong[rows], 0.0)
+        total = table.groupby(["name", "town"], dropna=False)[
+            ["length", "wrong"]
+        ].transform("sum")
+        res.iloc[rows[(total["wrong"] > 0.5 * total["length"]).to_numpy()]] = pd.NA
+    return res
+
+
+def split_places(places: gpd.GeoDataFrame | None) -> tuple:
+    """The squares and the outlines of the parks of BDTopoParser.public_spaces, all
+    are squares without type_espace"""
+    if places is None or "type_espace" not in places:
+        return places, np.array([], dtype=object)
+    park = places["type_espace"].eq(PARK).fillna(False).to_numpy(bool)
+    return places[~park], shapely.force_2d(places.geometry.to_numpy()[park])
 
 
 def to_geoparquet_safe(

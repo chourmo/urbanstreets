@@ -226,6 +226,111 @@ def test_a_roundabout_makes_a_square_up_to_the_buildings():
     assert not square.intersects(box(-30, 21, 30, 24))
 
 
+def squares_around(lines=(), names=(), drawn=(), walls=None, parks=()):
+    """Squares of streets that do not meet, between walls 40 m apart"""
+    if walls is None:
+        walls = [box(-30, 20, 30, 25), box(-30, -25, 30, -20)]
+        walls += [box(20, -18, 25, 18), box(-25, -18, -20, 18)]
+    # a street far away, for the lists that are empty
+    lines = [*lines, [(900, 0), (950, 0)]]
+    return square_polygons(
+        np.array([LineString(x) for x in lines], dtype=object),
+        2 * np.arange(len(lines)),
+        2 * np.arange(len(lines)) + 1,
+        np.zeros(len(lines), dtype=bool),
+        pd.Series([*names, "Rue Z"], dtype="string"),
+        np.array(drawn, dtype=object),
+        np.array(walls, dtype=object),
+        parks=np.array(parks, dtype=object),
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        # two sides that do not meet, a lone street, an abbreviated name
+        {
+            "lines": [[(-10, 9), (10, 9)], [(-10, -9), (10, -9)]],
+            "names": ["Place A", "Place A"],
+        },
+        {"lines": [[(-10, 0), (10, 0)]], "names": ["Place A"]},
+        {"lines": [[(-10, 0), (10, 0)]], "names": ["PL A"]},
+        {"lines": [[(-10, 0), (10, 0)]], "names": ["Cours A"]},
+        # drawn on the map: an outline, a symbol
+        {"drawn": [box(-10, -10, 10, 10)]},
+        {"drawn": [box(-2, -2, 3, 3)]},
+    ],
+)
+def test_a_square_goes_up_to_the_buildings(options):
+    [square] = squares_around(**options)
+
+    assert square.covers(box(-15, -15, 15, 15))
+    assert square.area < 45 * 45
+
+
+@pytest.mark.parametrize("name", ["Rue A", "SQ A", "Plage A", "Allée A"])
+def test_other_streets_do_not_make_a_square(name):
+    assert len(squares_around([[(-10, 0), (10, 0)]], [name])) == 0
+
+
+def test_streets_around_buildings_make_a_square_only_for_a_cours():
+    sides = [[(-15, 15), (15, 15)], [(-15, -15), (15, -15)]]
+    walls = [box(-12, -12, 12, 12), box(-40, 30, 40, 35), box(-40, -35, 40, -30)]
+    walls += [box(30, -30, 35, 30), box(-35, -30, -30, 30)]
+
+    assert len(squares_around(sides, ["Esplanade A"] * 2, walls=walls)) == 0
+    # each side of a "place" is a square
+    assert len(squares_around(sides, ["Place A"] * 2, walls=walls)) == 2
+    assert len(squares_around(sides, ["Cours A"] * 2, walls=walls)) == 1
+
+
+def test_a_square_drawn_keeps_its_outline_where_it_is_open():
+    drawn, wall = box(0, 0, 40, 40), box(-10, 50, 50, 55)
+
+    [square] = squares_around(drawn=[drawn], walls=[wall])
+
+    assert square.covers(box(5, 5, 35, 49))
+    assert square.bounds[1] == pytest.approx(0)
+    # a symbol says nothing of the outline
+    assert len(squares_around(drawn=[box(18, 18, 23, 23)], walls=[wall])) == 0
+
+
+def test_an_open_street_takes_the_square_drawn_beside_it():
+    # 3 m away, the street alone is too far from the buildings on its long sides
+    drawn = [box(-60, -10, 60, 10)]
+    walls = [box(-80, 60, 80, 65), box(-80, -30, 80, -25)]
+    walls += [box(75, -25, 80, 60), box(-80, -25, -75, 60)]
+    street = {"lines": [[(-60, 13), (60, 13)]], "names": ["Cours A"]}
+    assert len(squares_around(**street, walls=walls)) == 0
+
+    [square] = squares_around(**street, drawn=drawn, walls=walls)
+
+    assert square.covers(box(-60, -20, 60, 13))
+
+
+def test_a_square_stops_at_a_park():
+    street = {"lines": [[(-10, 0), (10, 0)]], "names": ["Place A"]}
+
+    [square] = squares_around(**street, parks=[box(12, -30, 60, 30)])
+
+    assert square.covers(box(-15, -15, 11, 15))
+    assert square.intersection(box(12, -30, 60, 30)).area == pytest.approx(0)
+    # a park is not a facade
+    parks = [box(-30, 12, 30, 40), box(-30, -40, 30, -12)]
+    assert len(squares_around(**street, walls=[box(60, 0, 61, 1)], parks=parks)) == 0
+
+
+def test_neighbouring_squares_stay_apart():
+    lines = [[(-10, 0), (10, 0)], [(-10, 45), (10, 45)]]
+    walls = [box(-30, 68, 30, 70), box(-30, -25, 30, -20)]
+    walls += [box(20, -18, 25, 66), box(-25, -18, -20, 66)]
+
+    found = squares_around(lines, ["Place A", "Place B"], walls=walls)
+
+    assert len(found) == 2
+    assert found[0].intersection(found[1]).area == pytest.approx(0, abs=1e-6)
+
+
 def test_streets_following_each_other_are_merged():
     lines = np.array(
         [LineString([(0, 0), (10, 0)]), LineString([(30, 0), (10, 0)])], dtype=object
@@ -469,3 +574,27 @@ def test_the_last_facade_is_kept_to_the_end_of_the_street():
     # a yard at the end of the street is not stretched
     yard = facade_street([box(-10, 1010, 60, 1020), box(60, 1025, 80, 1030)])
     assert yard.intersection(end).area == pytest.approx(10, abs=0.1)
+
+
+def test_a_square_stops_at_a_main_street_beside_it():
+    walls = [box(-30, 20, 30, 25), box(-30, -25, 30, -20)]
+    walls += [box(20, -18, 25, 18), box(-25, -18, -20, 18)]
+    ends = np.arange(2)
+
+    def found(*axes):
+        [square] = square_polygons(
+            np.array([LineString([(-10, 0), (10, 0)])], dtype=object),
+            ends[:1],
+            ends[1:],
+            np.array([False]),
+            pd.Series(["Place A"], dtype="string"),
+            np.array([], dtype=object),
+            np.array(walls, dtype=object),
+            main=(np.array(axes, dtype=object), shapely.buffer(axes, 3.0)),
+        )
+        return square
+
+    beside = found(LineString([(-30, 12), (30, 12)]))
+    assert beside.bounds[3] == pytest.approx(9)
+    # the street of the square itself
+    assert found(LineString([(-10, 0), (10, 0)])).bounds[3] > 15

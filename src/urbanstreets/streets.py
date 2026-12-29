@@ -20,12 +20,16 @@ from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.rightofway import right_of_way
 from urbanstreets.utils import (
+    ESTATE_NAME,
     PLACE_NAME,
     ROW_GROUP_SIZE,
+    SYMBOL,
     align_arrow,
     from_geoparquet_safe,
     linear_rules,
     longest_value,
+    split_places,
+    street_names,
     to_geoparquet_safe,
 )
 
@@ -1473,15 +1477,17 @@ class Streets:
         first ones at start along each street. The indexes of the obstacles and of
         the squares are built once"""
         areas = None
+        places, _ = split_places(places)
         if places is not None and len(places):
             if places.crs != self.data.crs:
                 raise ValueError("places and streets must have the same CRS")
-            areas = shapely.STRtree(shapely.buffer(places.geometry.to_numpy(), margin))
-        named = np.zeros(len(self.data), dtype=bool)
-        if "nom_voie" in self.data:
-            names = self.data["nom_voie"].astype("string")
-            named = names.str.match(PLACE_NAME, case=False).fillna(False)
-            named = named.to_numpy(bool)
+            drawn = places.geometry.to_numpy()
+            drawn = drawn[shapely.area(drawn) >= SYMBOL]
+            areas = shapely.STRtree(shapely.buffer(drawn, margin))
+        named = street_names(
+            self.data, self.is_public_acces("vl").to_numpy(bool)
+        ).str.match(PLACE_NAME, case=False)
+        named = named.fillna(False).to_numpy(bool)
         geometry = self.geometry
         shapes = obstacles.geometry
         tree = shapely.STRtree(shapes.to_numpy())
@@ -1693,12 +1699,15 @@ class Streets:
         oneway = direction.notna()
         if self.bidi is not None:
             oneway &= direction.ne(self.bidi).fillna(False)
+        # the streets of a housing estate do not make a square
+        estate = names.str.match(ESTATE_NAME, case=False).fillna(False)
+        public = self.is_public_acces("vl").to_numpy(bool) & ~estate.to_numpy(bool)
         found = find_islands(
             self.geometry.to_numpy()[rows],
             names.iloc[rows],
             importance.to_numpy()[rows],
             oneway.to_numpy(bool)[rows],
-            self.is_public_acces("vl").to_numpy(bool)[rows],
+            public[rows],
             self._level().eq(0).to_numpy(bool)[rows],
             obstacles,
         )
@@ -1757,7 +1766,8 @@ class Streets:
         Parameters
         ----------
         places : geopandas.GeoDataFrame, optional
-            Squares drawn, see BDTopoParser.public_spaces.
+            Squares and parks drawn, see BDTopoParser.public_spaces. The squares
+            stop at the parks.
         overlap : bool, default True
             False to share the areas of the junctions between the rectangles, the
             largest first, so that the areas can be summed by emprise.

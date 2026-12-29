@@ -7,6 +7,7 @@ from test_streets import make_data
 
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.streets import Streets
+from urbanstreets.utils import street_names
 
 STATE = "etat_de_l_objet"
 LEVEL = "position_par_rapport_au_sol"
@@ -120,13 +121,18 @@ def test_public_spaces_are_named_squares_with_a_real_outline(tmp_path):
 
     places = parser.public_spaces()
 
-    assert places["toponyme"].tolist() == ["Place A", "Place D"]
+    # the symbolic square of 25 m² too
+    names = ["Place A", "place B", "Jardin C", "Place D"]
+    assert places["toponyme"].tolist() == names
+    assert places["type_espace"].tolist() == ["Place", "Place", "Parc", "Place"]
+    places = parser.public_spaces(min_area=100)
+    assert places["toponyme"].tolist() == ["Place A", "Jardin C", "Place D"]
 
 
 def test_facade_rays_flag_squares_by_name_and_polygon():
     data = make_data()
     data["nom_voie"] = pd.array(
-        ["Rue A", "Placette B", None, None, None, "Cours C"], dtype="string[pyarrow]"
+        ["Rue A", "Placette B", None, None, None, "Allée C"], dtype="string[pyarrow]"
     )
     data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
     wall = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8)], crs=2154)
@@ -140,6 +146,35 @@ def test_facade_rays_flag_squares_by_name_and_polygon():
     # within 5 m of the square: the first 20 m and 4 m beyond it
     flagged = of[0][of[0]["place"].eq("polygone").fillna(False)]
     assert sorted(flagged["position"].unique()) == [0, 5, 10, 15, 20]
+
+
+def test_a_square_not_open_to_all_is_a_housing_estate():
+    data = make_data()
+    data["nom_voie"] = pd.array(
+        ["Square A", "Square B", "Place C", None, None, None], dtype="string[pyarrow]"
+    )
+    public = np.array([False, True, False, True, True, True])
+
+    names = street_names(data, public)
+
+    assert names.isna().tolist() == [True, False, False, True, True, True]
+
+
+def test_a_cours_with_traffic_is_a_street():
+    data = make_data()
+    data["nom_voie"] = pd.array(
+        ["Cours A", "Cours A", "Cours B", "Place C", "Cours D", None],
+        dtype="string[pyarrow]",
+    )
+    data["importance"] = [3, 3, 5, 3, 5, 3]
+    data["commune_gauche"] = "Ville"
+
+    names = street_names(data)
+
+    assert names.isna().tolist() == [True, True, False, False, False, True]
+    # without the importance every cours is a square
+    names = street_names(data.drop(columns="importance"))
+    assert names.isna().tolist() == [False] * 5 + [True]
 
 
 def test_add_facades_smooths_and_writes_linear_rules():
