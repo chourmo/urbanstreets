@@ -539,7 +539,9 @@ class _BranchMerge(Arcs):
             pairs["med_end"].to_numpy(),
             normalized=False,
         ).to_numpy()
-        lines = _replace_last(median, self.points(p_node))
+        lines = gh.replace_ends(
+            gpd.GeoSeries(median), end=self.points(p_node)
+        ).to_numpy()
 
         # paths met by a branch between its ends join the new arc
         arcs = self.pair_arcs(pairs)
@@ -919,24 +921,9 @@ def _mean_distance(a: np.ndarray, b: np.ndarray, n: int = 20) -> np.ndarray:
 def _angle(a: np.ndarray, b: np.ndarray, reach: float = 15.0) -> np.ndarray:
     """Angle in degrees between the starts of the lines a and b, in the direction
     of the point reach metres away, or of the middle of a short line"""
-    move = []
+    ways = []
     for lines in (a, b):
         far = np.minimum(reach, shapely.length(lines) / 2)
-        start = shapely.get_coordinates(shapely.get_point(lines, 0))
-        end = shapely.get_coordinates(shapely.line_interpolate_point(lines, far))
-        move.append(end - start)
-    one, two = move
-    cross = np.abs(one[:, 0] * two[:, 1] - one[:, 1] * two[:, 0])
-    return np.degrees(np.arctan2(cross, (one * two).sum(axis=1)))
-
-
-def _replace_last(lines: np.ndarray, points: np.ndarray) -> np.ndarray:
-    """Lines with their last point replaced"""
-    include_z = bool(shapely.has_z(lines).all())
-    coords, idx = shapely.get_coordinates(lines, include_z=include_z, return_index=True)
-    last = np.r_[idx[1:] != idx[:-1], True]
-    p = shapely.get_coordinates(points, include_z=include_z)
-    if include_z:
-        p[:, 2] = np.where(np.isnan(p[:, 2]), coords[last, 2], p[:, 2])
-    coords[last] = p
-    return shapely.linestrings(coords, indices=idx)
+        way = gh.line_vectors(gpd.GeoSeries(lines), end=far)
+        ways.append(gh.bearing(way["dx"], way["dy"]))
+    return gh.angle_diff(*ways).to_numpy()

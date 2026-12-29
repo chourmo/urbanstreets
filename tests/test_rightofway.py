@@ -9,7 +9,7 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import join_streets, split_streets
-from urbanstreets.facadeline import _side_shapes, other_streets, side_rays, street_axes
+from urbanstreets.facadeline import _side_shapes, other_streets, street_axes
 from urbanstreets.geometry import closed, polygonal, share, without_holes
 from urbanstreets.rightofway import (
     side_widths,
@@ -431,14 +431,14 @@ def test_facade_lines_and_metrics_by_side():
 
 
 def test_a_street_side_by_side_limits_the_measure_and_a_crossing_one_does_not():
-    normal, mini = np.array([[0.0, 1.0]]), np.array([2.0])
-    rays = side_rays(np.array([[50.0, 0.0]]), normal, 30.0)
+    mini = np.array([2.0])
+    rays = pd.DataFrame({"x": [50.0], "y": 0.0, "dx": 0.0, "dy": 30.0})
 
     def limits(line, sides=(2.0, 2.0)):
         lines = np.array([LineString(line)], dtype=object)
         sides = np.array([sides])
         axes = street_axes(lines, sides)
-        limit, crossing = other_streets(rays, normal, mini, axes)
+        limit, crossing = other_streets(rays, mini, axes)
         return limit[0], crossing[0]
 
     assert limits([(0, 10), (100, 10)]) == (5.0, np.inf)
@@ -605,9 +605,8 @@ def test_a_street_turning_back_shares_the_space_with_itself():
     line = np.array([LineString([(0, 0), (100, 0), (100, 20), (0, 20)])], dtype=object)
     axes = street_axes(line, np.array([[2.0, 2.0]]))
     x = np.linspace(1, 90, 50)
-    normal = np.tile([0.0, 1.0], (50, 1))
-    rays = side_rays(np.stack([x, 0 * x], axis=1), normal, 30.0)
-    limit, crossing = other_streets(rays, normal, np.full(50, 2.0), axes)
+    rays = pd.DataFrame({"x": x, "y": 0.0, "dx": 0.0, "dy": 30.0})
+    limit, crossing = other_streets(rays, np.full(50, 2.0), axes)
     assert limit == pytest.approx(np.full(50, 10.0))
     assert np.isinf(crossing).all()
 

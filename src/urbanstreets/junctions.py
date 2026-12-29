@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import components, in_threads, union, without_holes
+from urbanstreets.geometry import THREADS, components, union, without, without_holes
 
 # largest angle between a street and its continuation, in degrees
 STRAIGHT = 30.0
@@ -55,10 +55,9 @@ def _angles(lines: np.ndarray, at_end: int) -> np.ndarray:
     """Direction of the lines from one of their ends, over their first metres"""
     size = shapely.length(lines)
     reach = np.minimum(size / 2, 8.0)
-    far = shapely.line_interpolate_point(lines, size - reach if at_end else reach)
-    tip = shapely.get_point(lines, -1 if at_end else 0)
-    vector = shapely.get_coordinates(far) - shapely.get_coordinates(tip)
-    return np.arctan2(vector[:, 1], vector[:, 0])
+    ends = (size, size - reach) if at_end else (0.0, reach)
+    way = gh.line_vectors(gpd.GeoSeries(lines), *ends)
+    return np.arctan2(way["dy"], way["dx"]).to_numpy()
 
 
 def plan(
@@ -313,16 +312,17 @@ def merge_overlaps(
 def _carve(polygons: np.ndarray, layers: list) -> np.ndarray:
     """Polygons with small gaps and holes filled, without the layers"""
     for distance in (1.0, -1.0):
-        polygons = in_threads(
-            shapely.buffer, polygons, distance, join_style="mitre", mitre_limit=2
+        polygons = gh.in_threads(
+            shapely.buffer,
+            polygons,
+            distance,
+            join_style="mitre",
+            mitre_limit=2,
+            threads=THREADS,
         )
     polygons = without_holes(polygons)
     for layer in layers:
-        layer = layer[~shapely.is_missing(layer)]
-        i, j = shapely.STRtree(layer).query(polygons, predicate="intersects")
-        others = union(layer[j], i, len(polygons))
-        cut = ~shapely.is_missing(others)
-        polygons[cut] = in_threads(shapely.difference, polygons[cut], others[cut])
+        polygons = without(polygons, layer)
     # the largest part is the junction
     parts, index = shapely.get_parts(polygons, return_index=True)
     order = np.lexsort((-shapely.area(parts), index))

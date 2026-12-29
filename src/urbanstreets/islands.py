@@ -1,6 +1,8 @@
 """Islands: the areas enclosed by streets, without obstacle, that are a square or
 lie between a street and its service lane (contre-allée)."""
 
+import geometryhelpers as gh
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -110,18 +112,13 @@ def _beside(lanes: np.ndarray, mains: np.ndarray) -> np.ndarray:
         mains, shapely.line_interpolate_point(lanes, along)
     )
 
-    def direction(lines, at):
-        ends = [
-            shapely.get_coordinates(
-                shapely.line_interpolate_point(lines, np.maximum(at + move, 0))
-            )
-            for move in (-STEP, STEP)
-        ]
-        return ends[1] - ends[0]
-
-    one, two = direction(lanes, along), direction(mains, across)
-    cross = np.abs(one[:, 0] * two[:, 1] - one[:, 1] * two[:, 0])
-    angle = np.degrees(np.arctan2(cross, np.abs((one * two).sum(axis=1))))
+    ways = [
+        gh.line_vectors(gpd.GeoSeries(lines), at - STEP, at + STEP)
+        for lines, at in ((lanes, along), (mains, across))
+    ]
+    angle = gh.angle_diff(
+        *(gh.bearing(way["dx"], way["dy"]) for way in ways), symmetric=True
+    ).to_numpy()
     good = (angle <= BESIDE_ANGLE) & (across > 0)
     good &= across < shapely.length(mains) - 1e-6
     # the runs of good positions, a new one at each lane

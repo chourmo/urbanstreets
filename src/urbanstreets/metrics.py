@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.facadeline import other_streets, samples, side_rays, street_axes
-from urbanstreets.geometry import THREADS, union
+from urbanstreets.facadeline import other_streets, street_axes
+from urbanstreets.geometry import THREADS, without
 from urbanstreets.utils import carriageway_width
 
 # names of the sides, 1 is the left of the geometry
@@ -40,10 +40,7 @@ def outside_junctions(streets, emprise: gpd.GeoDataFrame) -> gpd.GeoSeries:
     crossed = emprise["emprise"].isin(["carrefour", "place"])
     areas = emprise.geometry[crossed].to_numpy()
     if len(areas):
-        i, j = shapely.STRtree(areas).query(lines, predicate="intersects")
-        over = union(areas[j], i, len(lines))
-        cut = ~shapely.is_missing(over)
-        lines[cut] = shapely.difference(lines[cut], over[cut])
+        lines = without(lines, areas)
     return gpd.GeoSeries(lines, index=rows, crs=data.crs)
 
 
@@ -61,10 +58,13 @@ def _hits(
     kept = shapely.length(parts) >= step
     parts, owner = parts[kept], owner[kept]
     start = shapely.line_locate_point(axes[owner], shapely.get_point(parts, 0))
-    points = samples(parts, step)
-    part = points["row"].to_numpy()
+    both = gh.perpendicular_rays(
+        gpd.GeoSeries(parts), step, length, fit=True, tangent=1.0, geometry=False
+    )
+    # the same points on both sides
+    part = both.loc[both["side"] == 1, "row"].to_numpy()
     count = np.bincount(part)[part]
-    rank = points.groupby("row").cumcount().to_numpy()
+    rank = pd.Series(part).groupby(part).cumcount().to_numpy()
 
     # a building over a street does not bound it
     walls = buildings.geometry.to_numpy()
@@ -78,19 +78,18 @@ def _hits(
     caster = gh.RayCaster(buildings.geometry, threads=THREADS)
     others = street_axes(axes, np.stack([half, half], axis=1))
 
-    xy = points[["x", "y"]].to_numpy()
     frames = []
     for side in SIDES:
-        normal = side * points[["nx", "ny"]].to_numpy()
-        rays = side_rays(xy, normal, length)
+        rays = both[both["side"] == side].reset_index(drop=True)
+        xy, vector = rays[["x", "y"]].to_numpy(), rays[["dx", "dy"]].to_numpy()
         hits = caster.first(rays)
         # an axis inside a building has no facade of its own
         distance = hits["distance"].mask(hits["covered"]).to_numpy("float64")
         found = buildings.index.get_indexer(hits["obstacle"])
         # behind another street, the building bounds that one
-        limit, crossing = other_streets(rays, normal, half[owner[part]], others)
+        limit, crossing = other_streets(rays, half[owner[part]], others)
         seen = distance <= np.minimum(np.minimum(limit, crossing), length)
-        facade = xy + np.where(seen, distance, 0)[:, None] * normal
+        facade = xy + (np.where(seen, distance, 0) / length)[:, None] * vector
         frames.append(
             pd.DataFrame(
                 {
@@ -98,7 +97,7 @@ def _hits(
                     "arc": outside.index.to_numpy()[owner[part]],
                     "side": side,
                     "rank": rank,
-                    "step": points["size"].to_numpy() / count,
+                    "step": shapely.length(parts)[part] / count,
                     "start": start[part],
                     "distance": np.where(seen, distance, np.nan),
                     "hauteur": np.where(seen & (found >= 0), height[found], np.nan),

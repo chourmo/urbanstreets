@@ -11,17 +11,19 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets.chains import join_streets, split_streets
-from urbanstreets.facadeline import SIMPLIFY, facade_polygons
+from urbanstreets.facadeline import facade_polygons
 from urbanstreets.geometry import (
     CRUMB,
     MIN_AREA,
+    THREADS,
     attached_parts,
     closed,
-    in_threads,
     polygonal,
     share,
+    simplified,
     trim_short_streets,
     union,
+    without,
     without_holes,
 )
 from urbanstreets.islands import ISLAND_COLUMNS, square_cores
@@ -229,16 +231,13 @@ def side_widths(
 
 def _without_overlaps(polygons: np.ndarray) -> np.ndarray:
     """Give the area shared by polygons to the largest one"""
-    rank = np.empty(len(polygons), dtype=int)
-    rank[np.argsort(-shapely.area(polygons), kind="stable")] = np.arange(len(polygons))
-    tree = shapely.STRtree(polygons)
-    i, j = tree.query(polygons, predicate="intersects")
-    keep = rank[j] < rank[i]
-    others = union(polygons[j[keep]], i[keep], len(polygons))
-    cut = ~shapely.is_missing(others)
-    res = polygons.copy()
-    res[cut] = shapely.difference(polygons[cut], others[cut])
-    return res
+    # of two equal areas, the first one wins
+    priority = np.empty(len(polygons), dtype=int)
+    order = np.argsort(-shapely.area(polygons), kind="stable")
+    priority[order] = -np.arange(len(polygons))
+    return gh.remove_overlaps(
+        gpd.GeoSeries(polygons), priority, threads=THREADS
+    ).to_numpy()
 
 
 def _side_polygons(
@@ -391,7 +390,7 @@ def _facade_right_of_way(
         gap=gap,
         opening=opening,
     )
-    shapes = polygonal(in_threads(shapely.simplify, closed(shapes), SIMPLIFY))
+    shapes = polygonal(simplified(closed(shapes)))
     facades = table[["left", "right"]].to_numpy(float)[out]
     half = table["half"].to_numpy()[out]
     shapes = trim_short_streets(shapes, short, facades, half)
@@ -414,10 +413,11 @@ def _facade_right_of_way(
         main = pd.to_numeric(importance, errors="coerce").le(MAIN_STREET)
         main = main.fillna(False).to_numpy(bool) & ~ring
         taken = shapely.buffer(lines, table["half"].to_numpy(float), cap_style="flat")
-        taken[out] = in_threads(
+        taken[out] = gh.in_threads(
             shapely.union,
             taken[out],
             np.where(shapely.is_missing(shapes), taken[out], shapes),
+            threads=THREADS,
         )
         main = lines[main], taken[main]
     islands = square_cores(data.geometry.to_numpy(), *columns)
@@ -427,17 +427,15 @@ def _facade_right_of_way(
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
     count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
     count = count.value_counts().reindex(groups).to_numpy()
-    local, junctions = merge_overlaps(
-        polygonal(in_threads(shapely.simplify, junctions, SIMPLIFY))
-    )
+    local, junctions = merge_overlaps(polygonal(simplified(junctions)))
     junctions = pd.DataFrame(
         {
             "troncons": pd.Series(count).groupby(local).sum().to_numpy(),
             "geometry": polygonal(junctions),
         }
     )
-    shapes = polygonal(in_threads(shapely.simplify, shapes, SIMPLIFY))
-    squares = polygonal(in_threads(shapely.simplify, squares, SIMPLIFY))
+    shapes = polygonal(simplified(shapes))
+    squares = polygonal(simplified(squares))
 
     # the merged streets are given back to their own arcs, then nothing overlaps
     merged = np.isin(out, members["row"].to_numpy())
@@ -480,7 +478,7 @@ def _bridge_polygons(
     data = streets.data
     nodes = data[[streets.source, streets.target]].to_numpy()
     lines = shapely.force_2d(data.geometry.to_numpy()[rows])
-    res = polygons.copy()
+    res = polygons
     for owners, shapes in others:
         i, j = shapely.STRtree(shapes).query(res, predicate="intersects")
         if owners is None:
@@ -490,10 +488,10 @@ def _bridge_polygons(
         else:
             a, b = nodes[rows[i]], nodes[owners[j]]
             joined = (a[:, :, None] == b[:, None, :]).any(axis=(1, 2))
-        i, j = i[joined], j[joined]
-        near = union(shapes[j], i, len(res))
-        cut = ~shapely.is_missing(near)
-        res[cut] = shapely.difference(res[cut], near[cut])
+        pairs = pd.DataFrame({"row": i[joined], "polygon": j[joined]})
+        res = gh.remove_polygons(
+            gpd.GeoSeries(res), gpd.GeoSeries(shapes), pairs, THREADS
+        ).to_numpy()
     return polygonal(res)
 
 
@@ -591,11 +589,7 @@ def right_of_way(
     if drawn.any():
         shapes = squares[drawn]
         if len(covered):
-            i, j = shapely.STRtree(covered).query(shapes, predicate="intersects")
-            others = union(covered[j], i, len(shapes))
-            cut = ~shapely.is_missing(others)
-            shapes = shapes.copy()
-            shapes[cut] = shapely.difference(shapes[cut], others[cut])
+            shapes = without(shapes, covered)
         res = frame("place", polygonal(shapes))
         if "toponyme" in places:
             res["nom_voie"] = places["toponyme"].to_numpy()[drawn]

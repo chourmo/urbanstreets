@@ -867,11 +867,11 @@ class _CarriagewayMerge(Arcs):
         if len(moved):
             # the end point moves to the node point: the last segment turns, no
             # segment is added (no kink, no repeated point when it stays)
-            geoms[moved] = _move_ends(
-                self.geo[moved],
+            geoms[moved] = gh.replace_ends(
+                gpd.GeoSeries(self.geo[moved]),
                 np.where(at_src[moved], point_of.reindex(src[moved]).to_numpy(), None),
                 np.where(at_tgt[moved], point_of.reindex(tgt[moved]).to_numpy(), None),
-            )
+            ).to_numpy()
 
         out = df.copy()
         out[sc.source] = pd.array(src, dtype=df[sc.source].dtype)
@@ -1033,12 +1033,12 @@ class _CarriagewayMerge(Arcs):
         k = np.flatnonzero(np.r_[cp[1:] == cp[:-1], False] & (np.r_[ct[1:], -1] != ct))
         geom = gh.line_substrings(
             gpd.GeoSeries(med[cp[k]]), cpos[k], cpos[k + 1], normalized=False
-        ).to_numpy()
-        geom = _set_ends(
+        )
+        geom = gh.replace_ends(
             geom,
             point_of.reindex(ct[k]).to_numpy(),
             point_of.reindex(ct[k + 1]).to_numpy(),
-        )
+        ).to_numpy()
         # the carriageway arc at the middle of the part gives the attributes
         frac = (cpos[k] + cpos[k + 1]) / 2 / np.maximum(med_len[cp[k]], 1e-9)
         if side == "B":
@@ -1175,31 +1175,3 @@ def _arc_at(arcs: pd.DataFrame, chain, pos) -> pd.DataFrame:
         direction="backward",
     ).sort_values("k")
     return m.reset_index(drop=True)
-
-
-def _move_ends(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-    """Lines with their first and / or last points replaced by the points given,
-    missing points change nothing; a point without Z keeps the Z of the line"""
-    coords, idx = shapely.get_coordinates(lines, include_z=True, return_index=True)
-    first = np.flatnonzero(np.r_[True, idx[1:] != idx[:-1]])
-    last = np.r_[first[1:], len(idx)] - 1
-    for pos, pts in ((first, start), (last, end)):
-        pts = np.asarray(pts, dtype=object)
-        has = ~shapely.is_missing(pts)
-        if has.any():
-            new = shapely.get_coordinates(pts[has], include_z=True)
-            new[:, 2] = np.where(np.isnan(new[:, 2]), coords[pos[has], 2], new[:, 2])
-            coords[pos[has]] = new
-    if np.isnan(coords[:, 2]).all():
-        coords = coords[:, :2]
-    return shapely.linestrings(coords, indices=idx)
-
-
-def _set_ends(lines: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-    """Lines with their first and last points replaced"""
-    coords, idx = shapely.get_coordinates(lines, include_z=True, return_index=True)
-    first = np.r_[True, idx[1:] != idx[:-1]]
-    last = np.r_[idx[1:] != idx[:-1], True]
-    coords[first] = shapely.get_coordinates(start, include_z=True)
-    coords[last] = shapely.get_coordinates(end, include_z=True)
-    return shapely.linestrings(coords, indices=idx)
