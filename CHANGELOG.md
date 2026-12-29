@@ -8,6 +8,19 @@ from a BD TOPO geopackage are marked **output**.
 
 - numpy (`>=2.5.1,<3`), shapely (`>=2.1.2,<3`) and pyogrio (`>=0.12,<0.14`),
   which the package imports, are declared as dependencies.
+- `Streets.right_of_way` and `Streets.facade_lines`: the streets side by side and
+  the crossing ones were taken for each other when a measure met another street.
+  Two carriageways side by side now share the space between them, instead of one
+  taking it all with the other left at its carriageway, and a crossing street no
+  longer stops the measure halfway. Many polygons change, not only those of
+  the dual carriageways.
+- `Streets.add_facades`, `facade_rays` and `right_of_way` also measure the urban
+  roads closed to cars with a name (pedestrian or tramway streets), of any
+  length.
+- The bridges have a right-of-way, their known width: the maximum is the minimum.
+  They have no facade, and do not cut the streets under them.
+- A street turning back beside itself is shared between its arcs, instead of
+  leaving some of them without a maximum.
 
 ## 0.11.0 (2026-12-28)
 

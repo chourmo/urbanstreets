@@ -1390,11 +1390,12 @@ class Streets:
         service_roads: bool = False,
     ) -> pd.DataFrame:
         """Distance from the street axis to the first obstacle, on both sides,
-        every step along the urban streets open to cars.
+        every step along the urban streets.
 
-        Tunnels and bridges are left out, the buildings around them do not bound
-        them. Restricted streets are kept, as well as the roads of 40 m or less
-        closed to cars that join two of these streets.
+        These are the streets open to cars, even restricted, the roads closed to
+        cars with a name, and the others of 40 m or less that join two streets
+        open to cars. Tunnels and bridges are left out, the buildings around them
+        do not bound them.
 
         Parameters
         ----------
@@ -1431,18 +1432,32 @@ class Streets:
         ]
         return pd.concat(blocks, ignore_index=True)
 
-    def _facade_streets(self, service_roads: bool) -> np.ndarray:
-        """Flag of the streets measured by facade_rays"""
-        keep = self.data[self.urbain].eq(True).fillna(False).astype(bool)
-        keep &= self.is_full_acces("vl")
-        ground = pd.Series(True, index=self.data.index)
-        if "position_par_rapport_au_sol" in self.data:
-            level = self.data["position_par_rapport_au_sol"]
-            ground = level.fillna(0).eq(0).astype(bool)
-        keep &= ground
+    def _level(self) -> pd.Series:
+        """Position relative to the ground, 0 when unknown"""
+        if "position_par_rapport_au_sol" not in self.data:
+            return pd.Series(0, index=self.data.index)
+        level = self.data["position_par_rapport_au_sol"]
+        return level.fillna(0).astype("int64")
+
+    def _built_streets(self, service_roads: bool) -> pd.Series:
+        """Flag of the urban streets with a right-of-way, at any level: open to
+        cars, or closed to them with a name"""
+        urban = self.data[self.urbain].eq(True).fillna(False).astype(bool)
+        cars = self.is_full_acces("vl")
+        keep = urban & cars
         if not service_roads:
             keep &= ~self.service_roads()
-        keep |= self._links(keep) & ground
+        if "nature" in self.data and "nom_voie" in self.data:
+            road = self.data["nature"].astype("string").str.startswith("Route")
+            road = road.fillna(False).astype(bool)
+            keep |= urban & ~cars & road & self.data["nom_voie"].notna()
+        return keep
+
+    def _facade_streets(self, service_roads: bool) -> np.ndarray:
+        """Flag of the streets measured by facade_rays"""
+        ground = self._level().eq(0)
+        keep = self._built_streets(service_roads) & ground
+        keep |= self._links(keep & self.is_full_acces("vl")) & ground
         return keep.to_numpy(bool)
 
     def _ray_caster(
@@ -1529,6 +1544,9 @@ class Streets:
         the layer) with its ``precision_gauche`` and ``precision_droite``, in
         metres.
 
+        The bridges only get their setbacks: they have no facade, but they have a
+        right-of-way.
+
         Parameters
         ----------
         obstacles : geopandas.GeoDataFrame
@@ -1597,6 +1615,9 @@ class Streets:
             values.append(part)
             rules.append(part_rules)
 
+        bridges = self._built_streets(service_roads) & self._level().gt(0)
+        measured |= bridges.to_numpy(bool)
+
         def column(series, dtype):
             series = series.reindex(self.data.index)
             array = pa.array(series.to_numpy(), type=dtype, from_pandas=True)
@@ -1630,8 +1651,8 @@ class Streets:
 
         The minimum is the carriageway with the known bike and bus lanes beside
         it (up to 5 m beyond it, see rightofway.side_widths), without
-        sidewalks. The maximum goes to the facades; on open sides and in squares
-        it is the minimum.
+        sidewalks. The maximum goes to the facades; on open sides, in squares and
+        on bridges it is the minimum.
 
         Without obstacles, the maximum is made of rectangles, from the distances
         of add_facades, and places are the squares drawn.
@@ -1648,6 +1669,9 @@ class Streets:
           streets. Close junctions are grouped, see JunctionOptions.
         - ``"place"``, the squares: roundabouts and streets named as a square, up
           to the buildings around them, and the other squares drawn.
+
+        Side by side streets share the space between their carriageways. A bridge
+        may cover the polygons of the streets under it.
 
         These polygons do not enter the obstacles, except the ones over a street.
         Away from dense areas, the line of the facades includes private gardens
