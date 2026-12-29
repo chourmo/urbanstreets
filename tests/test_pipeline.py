@@ -492,12 +492,15 @@ def bridge_cache(tmp_path_factory) -> Path:
 @pytest.fixture(scope="module")
 def dead_end_cache(tmp_path_factory) -> Path:
     # the path that joins the bike paths along the canal street is a dead end
-    # street: its end is an entry, without a road path to the canal street
+    # street: its end is an entry, without a road path to the canal street close to
+    # the bike paths; its other end is on the avenue
     folder = tmp_path_factory.mktemp("dead_end")
     gpkg = folder / "bdtopo.gpkg"
     street = {k: DEFAULT[k] for k in PATH} | {"nature": "Route à 1 chaussée"}
     street["acces_vehicule_leger"] = "Libre"
     street["sens_de_circulation"] = "Double sens"
+    route = [(850, -10, 10), (850, -200, 10), (400, -200, 10), (400, 0, 10)]
+    street["geometry"] = shapely.LineString([(X0 + x, Y0 + y, z) for x, y, z in route])
     write_gpkg(gpkg, {"canal_path": street})
     BDTopoParser(str(gpkg), SCHEMA).to_parquet(folder / "cache")
     return folder / "cache"
@@ -1140,7 +1143,7 @@ def test_bike_paths_skip(dead_end_cache):
     df = BDTopoFilter(dead_end_cache, SCHEMA, merge_arcs=False).data
     assert rows(df, "canal_bike_a").empty
     assert rows(df, "canal_bike_b").empty
-    options = {"skip": 0}
+    options = {"skip": 0, "facing": False}
     df = BDTopoFilter(dead_end_cache, SCHEMA, merge_arcs=False, bike_paths=options)
     assert len(rows(df.data, "canal_bike_a")) == 1
     assert len(rows(df.data, "canal_bike_b")) == 1
@@ -1216,7 +1219,7 @@ def test_partial_transfer(departure_cache):
     assert [X0 + 1000, Y0] in end.tolist()
     assert [X0 + 990, Y0 - 40] in end.round(6).tolist()
     # without the cut, the bike paths are not transferred
-    options = {"departure_length": 0}
+    options = {"departure_length": 0, "facing": False}
     df = BDTopoFilter(departure_cache, SCHEMA, merge_arcs=False, bike_paths=options)
     assert len(rows(df.data, "canal_bike_a")) == 1
     assert rows(df.data, "canal")["amenagement_cyclable_droit"].isna().all()

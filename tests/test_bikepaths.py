@@ -163,3 +163,121 @@ def test_transfer_without_any_side():
     assert counts["few_lanes"] == 1
     assert counts["accepted"] == 0
     assert len(res) == 2
+
+
+def full_network(rows: list[tuple]) -> gpd.GeoDataFrame:
+    """Arcs (key, source, target, nature_detaillee, points), with all the columns of
+    the transfer; an arc with None as nature_detaillee is a road"""
+    df = gpd.GeoDataFrame(
+        [
+            {
+                "cleabs": key,
+                "nature": "Sentier" if way else "Route",
+                SCHEMA.source: source,
+                SCHEMA.target: target,
+                SCHEMA.nature_detaillee: None if way == "Sentier" else way,
+                SCHEMA.nom_rue: None,
+                SCHEMA.acces_vl: way is None,
+                SCHEMA.acces_velo: True,
+                SCHEMA.acces_pieton: True,
+                SCHEMA.dir_velo: None,
+                SCHEMA.position_sol: "0",
+                "geometry": shapely.LineString(points),
+            }
+            for key, source, target, way, points in rows
+        ],
+        crs=2154,
+    )
+    for col in [SCHEMA.acces_vl, SCHEMA.acces_velo, SCHEMA.dir_velo]:
+        df[col] = df[col].astype("boolean")
+    df[SCHEMA.nature_detaillee] = df[SCHEMA.nature_detaillee].astype("string")
+    df[SCHEMA.dir_transit] = None
+    for columns in SCHEMA.side_lanes().values():
+        for col in columns.values():
+            df[col] = None
+    return df
+
+
+ROAD = ("road", 0, 1, None, [(0, 0), (300, 0)])
+# beside the road, far from its nodes
+BESIDE = [(100, 12), (200, 12)]
+RIGHT, LEFT = "amenagement_cyclable_droit", "amenagement_cyclable_gauche"
+
+
+def test_facing():
+    # the road is cut in front of the ends of the bike path, its middle gets the lane
+    df = full_network([ROAD, ("bike", 2, 3, SCHEMA.bike_paths[0], BESIDE)])
+    res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+    assert set(res["cleabs"]) == {"road"}
+    assert counts["facing_accepted"] == 1
+    assert counts["road_cuts"] == 2
+    lane = res.loc[res[LEFT].notna()]
+    assert lane.geometry.iloc[0].equals(shapely.LineString([(100, 0), (200, 0)]))
+    assert len(lane) == 1
+    assert res[RIGHT].isna().all()
+    assert sorted(res.length) == [100, 100, 100]
+    assert set(res.columns) == set(df.columns)
+
+
+def test_facing_off_and_too_far():
+    df = full_network([ROAD, ("bike", 2, 3, SCHEMA.bike_paths[0], BESIDE)])
+    for options in ({"facing": False}, {"facing_distance": 10}):
+        res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions(**options))
+        assert set(res["cleabs"]) == {"road", "bike"}
+        assert len(res) == 2
+        assert counts["facing_accepted"] == counts["road_cuts"] == 0
+
+
+def test_facing_cuts_joined_again():
+    # both ends face the road, but the bike path goes too far from it
+    away = [(100, 5), (120, 6), (150, 90), (180, 6), (200, 5)]
+    df = full_network([ROAD, ("bike", 2, 3, SCHEMA.bike_paths[0], away)])
+    options = BikePathOptions(departure_length=0)
+    res, counts = transfer_bike_paths(df, SCHEMA, options)
+    assert counts["facing_paths"] == 1
+    assert counts["facing_accepted"] == counts["road_cuts"] == 0
+    assert len(res) == 2
+    road = res.loc[res["cleabs"] == "road"].iloc[0]
+    assert (road[SCHEMA.source], road[SCHEMA.target]) == (0, 1)
+    assert road.geometry.length == 300
+
+
+def test_facing_from_a_side_road():
+    # the bike path starts on a side road, 12 m from the road it runs along
+    side = [("side_a", 0, 2, None, [(0, 0), (0, 12)])]
+    side += [("side_b", 2, 4, None, [(0, 12), (0, 80)])]
+    bike = ("bike", 2, 3, SCHEMA.bike_paths[0], [(0, 12), (200, 12)])
+    df = full_network([ROAD, *side, bike])
+    res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+    assert "bike" not in set(res["cleabs"])
+    assert counts["facing_accepted"] == 1
+    assert res.loc[res[LEFT].notna()].geometry.length.tolist() == [200]
+
+
+def test_sentiers_left():
+    # flagged as a bike path, not transferred: the sentier gets its nature back
+    df = full_network([ROAD, ("way", 2, 3, "Sentier", BESIDE)])
+    res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+    assert counts["sentiers"] == counts["sentiers_left"] == 1
+    assert len(res) == 2
+    assert res[SCHEMA.nature_detaillee].isna().all()
+    assert set(res.columns) == set(df.columns)
+
+
+def test_only_link_to_a_road():
+    # the bike paths are the only link to the street at node 2: they are kept
+    bikes = [
+        ("bike_a", 0, 2, SCHEMA.bike_paths[0], [(0, 0), (10, 10), (150, 10)]),
+        ("bike_b", 2, 1, SCHEMA.bike_paths[0], [(150, 10), (290, 10), (300, 0)]),
+    ]
+    street = ("street", 2, 3, None, [(150, 10), (150, 100)])
+    res, counts = transfer_bike_paths(
+        full_network([ROAD, *bikes, street]), SCHEMA, BikePathOptions()
+    )
+    assert {"bike_a", "bike_b"} <= set(res["cleabs"])
+    # a street also joined to the road by another street
+    link = ("link", 3, 1, None, [(150, 100), (300, 100), (300, 0)])
+    res, counts = transfer_bike_paths(
+        full_network([ROAD, *bikes, street, link]), SCHEMA, BikePathOptions()
+    )
+    assert not {"bike_a", "bike_b"} & set(res["cleabs"])
