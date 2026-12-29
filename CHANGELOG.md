@@ -19,6 +19,24 @@ from a BD TOPO geopackage are marked **output**.
   street and its service lane (`Contre-allée`). The streets are not changed.
 - `Streets.right_of_way`: an island that is a square makes a `place`, instead of
   junctions and pieces of streets.
+- `Streets.right_of_way`: more squares, up to the facades. The streets of a square
+  that do not meet are taken together, a lone one is enough, and the names in `PL`
+  and `ESP` are read. The squares drawn away from these streets go up to the
+  facades less than 30 m away, instead of being what the streets left of them. A
+  symbolic square of 25 m² is a starting point. Neighbouring squares that share
+  less than half of the smaller one are no longer merged. The "cours" are squares,
+  also in the `place` column of `add_facades`, but the ones that carry traffic
+  (importance 4 or higher on most of their length); the squares stop at the parks.
+  A "square" whose streets are not open to all is a housing estate, not a square,
+  and neither are streets around buildings (more than 20 % of the area between
+  them, 30 % for a "place"), but for a "cours", and each street of a "place". A
+  square stops at the right-of-way of the main streets along it (importance 3 or
+  higher).
+- `Streets.add_islands`: the streets named as a housing estate (`RES`, `LOT`…), or
+  one street around the island without the name of a square, do not make a square.
+- `BDTopoParser.public_spaces`: the symbolic squares are read too, `min_area` is 0
+  by default instead of 100 m², and the gardens and parks, with the new column
+  `type_espace` (`Place` or `Parc`). `facade_rays` and `add_facades` ignore both.
 
 ## 0.12.0 (2026-12-29)
 
