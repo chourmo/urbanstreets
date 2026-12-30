@@ -10,12 +10,14 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from urbanstreets.geometry import THREADS, without
+from urbanstreets.geometry import THREADS, side_shapes, union, without
 
 # points read at once, to bound the memory
 POINTS = 1_000_000
 # what gives the limit of a side at a point of the axis
 FACADE, IMAGE, MINIMUM = 0, 1, 2
+# farthest origins of two rays that follow each other, in metres
+NEXT = 2.0
 # distance between the rays around a roundabout, in metres, and angle between the
 # ones turning around a corner, in degrees
 RING_STEP, RING_TURN = 0.5, 7.0
@@ -117,11 +119,70 @@ class Ground:
                 raise ValueError(f"{name} cannot be negative")
 
 
+class _NoImage:
+    """In the place of an image, never read"""
+
+    def sample(self, points: gpd.GeoSeries) -> pd.DataFrame:
+        raise NotImplementedError
+
+
+class Rays(Ground):
+    """Thresholds of a Ground without images, that keeps the rays read in them: the
+    limits are those of the facades"""
+
+    def __init__(self, **options) -> None:
+        super().__init__(_NoImage(), (0,), **options)
+        # origin, unit vector and length of the rays; the streets are measured in
+        # several threads, and the calls are not in order
+        object.__setattr__(self, "kept", [])
+
+    def polygons(self) -> np.ndarray:
+        """What the rays cover, one polygon by continuous part of a side"""
+        if not self.kept:
+            return np.array([], dtype=object)
+        shapes, owners, number = [], [], 0
+        for origin, normal, length in self.kept:
+            # the rays of a side follow each other
+            apart = np.hypot(*np.diff(origin, axis=0, prepend=np.inf).T) > NEXT
+            group = np.cumsum(apart) - 1
+            first = np.flatnonzero(apart)
+            last = np.r_[first[1:], len(group)] - 1
+            # around a roundabout, the last ray is beside the first one
+            closed = np.hypot(*(origin[last] - origin[first]).T) <= NEXT
+            closed &= last - first > 2
+            several = np.repeat(last > first, last - first + 1)
+            order = np.r_[np.flatnonzero(several), first[closed]]
+            order = order[np.argsort(group[order], kind="stable")]
+            ends = origin + length[:, None] * normal
+            if len(order):
+                sides = side_shapes(origin[order], ends[order], group[order])
+                owners.append(sides[0] + number)
+                shapes.append(sides[1])
+            alone = first[first == last]
+            pair = np.stack([origin[alone], ends[alone]], axis=1)
+            owners.append(group[alone] + number)
+            thin = shapely.linestrings(pair)
+            shapes.append(shapely.buffer(thin, 0.01, cap_style="flat"))
+            number += len(first)
+        return union(np.concatenate(shapes), np.concatenate(owners), number)
+
+
 def _ends(
-    origin: np.ndarray, normal: np.ndarray, low: np.ndarray, ground: Ground, crs
+    origin: np.ndarray,
+    normal: np.ndarray,
+    low: np.ndarray,
+    far: np.ndarray,
+    ground: Ground,
+    crs,
 ) -> np.ndarray:
     """Distance to the end of the ground on each ray beyond low: infinite when it
-    goes on up to the reach, NaN without image"""
+    goes on up to far, where the image is not needed any more, NaN without image"""
+    far = np.minimum(far, ground.reach)
+    if isinstance(ground, Rays):
+        if len(origin):
+            # up to the length without ground that ends it
+            ground.kept.append((origin, normal, far + ground.edge))
+        return np.full(len(origin), np.nan)
     away = np.arange(ground.step / 2, ground.reach, ground.step)
     size = max(int(round(ground.edge / ground.step)), 1)
     res = np.full(len(origin), np.nan)
@@ -131,14 +192,15 @@ def _ends(
         for image in ground.images:
             if not len(left):
                 break
-            xy = origin[left, None] + away[None, :, None] * normal[left, None]
-            points = gpd.GeoSeries(
-                gpd.points_from_xy(xy[..., 0].ravel(), xy[..., 1].ravel()), crs=crs
-            )
+            read = away <= far[left, None] + ground.edge
+            ray, place = np.nonzero(read)
+            xy = origin[left[ray]] + away[place, None] * normal[left[ray]]
+            points = gpd.GeoSeries(gpd.points_from_xy(*xy.T), crs=crs)
             values = image.sample(points).iloc[:, 0]
-            known = values.notna().to_numpy(bool).reshape(len(left), -1)
-            other = ~values.isin(ground.classes).fillna(False).to_numpy(bool)
-            other = other.reshape(len(left), -1) & (away > low[left, None])
+            known, other = np.ones(read.shape, bool), np.zeros(read.shape, bool)
+            known[read] = values.notna().to_numpy(bool)
+            other[read] = ~values.isin(ground.classes).fillna(False).to_numpy(bool)
+            other &= away > low[left, None]
             # length without ground from each point on
             count = np.cumsum(np.pad(other, ((0, 0), (1, 0))), axis=1)
             stop = count[:, size:] - count[:, :-size] == size
@@ -207,12 +269,13 @@ def ground_limits(
     asked = np.flatnonzero(~regular | (behind > ground.setback))
     if not len(asked):
         return limit, source
-    end = np.full(len(use), np.nan)
-    end[asked] = _ends(origin[use[asked]], normal[use[asked]], low[asked], ground, crs)
-
     # no farther than the facades; the ground without end up to an open side, as a
     # car park, tells nothing
     far = np.minimum(seen.fillna(ground.reach).to_numpy(), ground.reach)
+    end = np.full(len(use), np.nan)
+    rays = use[asked]
+    end[asked] = _ends(origin[rays], normal[rays], low[asked], far[asked], ground, crs)
+
     known = np.isfinite(end) | (~np.isnan(end) & seen.notna().to_numpy())
     end = pd.Series(np.where(known, np.minimum(end, far), np.nan))
     size = max(int(round(ground.window / step)) // 2 * 2 + 1, 1)
@@ -293,11 +356,13 @@ def roundabout_polygons(
         distance = hits["distance"].mask(hits["covered"], 0.0)
         return distance.fillna(np.inf).to_numpy(float)
 
-    end = _ends(origin, normal, low, ground, crs)
+    wall, street = first(solid), first(streets)
+    # the streets are not known yet when the images are not
+    far = wall if isinstance(ground, Rays) else np.minimum(wall, street)
+    end = _ends(origin, normal, low, far, ground, crs)
     seen = pd.Series(~np.isnan(end)).groupby(row).mean()
     seen = seen.reindex(range(len(cores)), fill_value=0) >= RING_SEEN
-    end = np.fmin(end, first(solid))
-    street = first(streets)
+    end = np.fmin(end, wall)
     mouth = np.isfinite(street) & ~(street > end)
     # the ground without end, as a car park, tells nothing
     limit = np.where(mouth | ~np.isfinite(end), np.nan, end)

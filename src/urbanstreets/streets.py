@@ -1,6 +1,7 @@
 """Street network written by BDTopoFilter, for routing and analysis by mode."""
 
 import logging
+from dataclasses import fields
 from pathlib import Path
 
 import geometryhelpers as gh
@@ -10,7 +11,7 @@ import pandasgraph as pg
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.facades import add_facades, facade_rays, service_roads
-from urbanstreets.ground import Ground
+from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
@@ -1231,6 +1232,51 @@ class Streets:
         return right_of_way(
             self, places, overlap, obstacles, gap, opening, junctions, ground, **widths
         )
+
+    def ground_area(
+        self,
+        obstacles: gpd.GeoDataFrame,
+        places: gpd.GeoDataFrame | None = None,
+        margin: float = 1.0,
+        **options,
+    ) -> gpd.GeoSeries:
+        """Where right_of_way reads the images of its ground, to make the images
+        only there.
+
+        The sides with regular facades close to the street are left out, as well as
+        what is behind the first facade.
+
+        Parameters
+        ----------
+        obstacles, places : geopandas.GeoDataFrame
+            As in right_of_way.
+        margin : float, default 1
+            Distance added around, in metres: more than the size of the pixels.
+        **options
+            The other arguments of right_of_way and those of Ground, without the
+            images and the classes: the same as for the right-of-way.
+
+        Returns
+        -------
+        geopandas.GeoSeries
+            Polygons, one by continuous part of a side, which may overlap. Empty when
+            no image is needed.
+
+        Examples
+        --------
+        >>> area = streets.ground_area(obstacles)  # doctest: +SKIP
+        >>> photo.segment_to_folder(
+        ...     model, "land_cover/", area, layout="bands"
+        ... )  # doctest: +SKIP
+        """
+        if not margin >= 0:
+            raise ValueError(f"margin cannot be negative, not {margin}")
+        names = {x.name for x in fields(Ground)} - {"images", "classes"}
+        rules = {x: options.pop(x) for x in names & set(options)}
+        rays = Rays(**rules)
+        self.right_of_way(places, obstacles=obstacles, ground=rays, **options)
+        area = gpd.GeoSeries(rays.polygons(), crs=self.data.crs)
+        return area.buffer(margin)
 
     def facade_lines(
         self,

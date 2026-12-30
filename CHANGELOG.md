@@ -13,6 +13,9 @@ from a BD TOPO geopackage are marked **output**.
 - `Streets.right_of_way`: a group of junctions cut in several parts by one of its
   streets keeps all the parts around a node, not only the largest one: they left holes
   between the streets.
+- `Streets.ground_area`: where `right_of_way` reads the images of its ground, to make
+  the land cover only there.
+- `Streets.right_of_way(ground=)`: the images are read only up to the first facade.
 
 ## 0.14.0 (2026-12-29)
 

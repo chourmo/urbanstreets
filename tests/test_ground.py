@@ -11,6 +11,7 @@ from test_streets import make_data
 
 from urbanstreets import Ground, Streets
 from urbanstreets.geometry import without_spikes
+from urbanstreets.ground import Rays, _ends
 
 PAVED, GRASS = 3, 8
 
@@ -33,10 +34,9 @@ class Cover:
         return pd.DataFrame({"class": res.mask((x < self.xmin) | (x > self.xmax))})
 
 
-def street(obstacles, ground, lines=None, **options):
-    """Right-of-way of a street of 100 m along y = 1000, 6 m wide, or of several"""
+def measured(lines, obstacles):
+    """Streets of 6 m along lines, with their facades, and the obstacles"""
     data = make_data()
-    lines = lines or [((0, 1000), (100, 1000))]
     for i, line in enumerate(lines):
         data.loc[data.index[i], "geometry"] = LineString(line)
         data.loc[data.index[i], [SCHEMA.source, SCHEMA.target]] = [
@@ -47,8 +47,15 @@ def street(obstacles, ground, lines=None, **options):
     streets = Streets(data)
     walls = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
     streets.add_facades(walls)
+    return streets, walls
+
+
+def street(obstacles, ground, lines=None, **options):
+    """Right-of-way of a street of 100 m along y = 1000, 6 m wide, or of several"""
+    lines = lines or [((0, 1000), (100, 1000))]
+    streets, walls = measured(lines, obstacles)
     res = streets.right_of_way(obstacles=walls, ground=ground, **options)
-    mine = data.index[: len(lines)]
+    mine = streets.data.index[: len(lines)]
     return res[res["arc"].isin(mine) & (res["emprise"] != "mini")].set_index("arc")
 
 
@@ -221,8 +228,8 @@ class Disc(Cover):
         return pd.DataFrame({"class": res.mask(x + CENTRE[0] > self.xmax)})
 
 
-def roundabout(ground, obstacles=(), **options):
-    """Right-of-way of a roundabout of 15 m of radius, in two arcs, and of a street
+def roundabout_streets(obstacles=()):
+    """A roundabout of 15 m of radius, in two arcs, and of a street
     of 100 m that meets it on the left"""
     turn = np.linspace(np.pi, -np.pi, 41)
     ring = np.c_[CENTRE[0] + 15 * np.cos(turn), CENTRE[1] + 15 * np.sin(turn)]
@@ -241,6 +248,12 @@ def roundabout(ground, obstacles=(), **options):
     streets = Streets(data)
     walls = gpd.GeoDataFrame(geometry=[box(0, 900, 1, 901), *obstacles], crs=2154)
     streets.add_facades(walls)
+    return streets, walls
+
+
+def roundabout(ground, obstacles=(), **options):
+    """Right-of-way of the streets of roundabout_streets"""
+    streets, walls = roundabout_streets(obstacles)
     res = streets.right_of_way(obstacles=walls, ground=ground, **options)
     return res[res.intersects(Point(CENTRE).buffer(100)) & (res["emprise"] != "mini")]
 
@@ -287,3 +300,89 @@ def test_a_roundabout_without_image_or_in_a_square_does_not_change():
     [before] = square.loc[square["emprise"] == "place", "geometry"]
     [after] = same.loc[same["emprise"] == "place", "geometry"]
     assert after.equals(before)
+
+
+class Masked:
+    """An image without data out of an area"""
+
+    def __init__(self, image, area):
+        self.image, self.area = image, area.union_all()
+
+    def sample(self, points):
+        res = self.image.sample(points)
+        away = ~points.intersects(self.area).to_numpy()
+        return pd.DataFrame({"class": res["class"].mask(away)})
+
+
+def ground_area(lines, obstacles, **options):
+    streets, walls = measured(lines, obstacles)
+    return streets.ground_area(walls, **options)
+
+
+def test_images_only_in_the_ground_area():
+    # regular facades on the left of the first half, a house on the right
+    walls = [box(-5, 1010, 100, 1015), box(130, 980, 150, 990)]
+    lines = [((0, 1000), (200, 1000))]
+    cover = Cover(7, 7)
+
+    area = ground_area(lines, walls)
+    whole = street(walls, Ground(cover, [PAVED]), lines=lines)
+    masked = street(walls, Ground(Masked(cover, area), [PAVED]), lines=lines)
+
+    assert isinstance(area, gpd.GeoSeries) and area.crs == 2154
+    assert masked.geometry.geom_equals(whole.geometry).all()
+    near = area.union_all()
+    # neither beside the regular facades, nor behind the house
+    assert not near.intersects(box(10, 1003, 80, 1010))
+    assert not near.intersects(box(134, 980, 146, 987))
+    assert near.covers(box(5, 976, 125, 999)) and near.covers(box(110, 1001, 195, 1024))
+
+
+def test_ground_area_of_a_roundabout():
+    wall = box(1070, 990, 1075, 1010)
+    streets, walls = roundabout_streets([wall])
+
+    area = streets.ground_area(walls)
+    whole = roundabout(Ground(Disc(24), [PAVED]), [wall])
+    masked = roundabout(Ground(Masked(Disc(24), area), [PAVED]), [wall])
+
+    assert masked.geometry.geom_equals(whole.geometry).all()
+    assert area.union_all().covers(
+        Point(CENTRE).buffer(38)
+        - Point(CENTRE).buffer(17)
+        - box(1060, 950, 1100, 1050)
+        - box(900, 960, 1040, 1040)
+    )
+
+
+def test_polygons_of_rays():
+    rays = Rays(edge=1)
+    assert not len(rays.polygons())
+    up, x = np.array([[0.0, 1.0]]), np.r_[0, 1, 2, 50, 80, 81]
+    for origin in (np.c_[x, 0 * x], np.array([[500.0, 0.0]])):
+        size = len(origin)
+        end = _ends(origin, up.repeat(size, 0), None, np.full(size, 9.0), rays, None)
+        assert np.isnan(end).all()
+
+    shapes = rays.polygons()
+
+    # two sides, and two rays alone
+    assert np.round(np.sort(shapely.area(shapes))).tolist() == [0, 0, 10, 20]
+    assert (np.ptp(shapely.bounds(shapes)[:, [1, 3]], axis=1) == 10).all()
+
+
+def test_ground_area_options():
+    walls = [box(-5, 1015, 105, 1020), box(-5, 980, 105, 985)]
+    lines = [((0, 1000), (100, 1000))]
+
+    # the other streets are 1000 m away
+    here = box(-100, 900, 200, 1100)
+
+    assert not ground_area(lines, walls, setback=20).intersects(here).any()
+    assert ground_area(lines, walls, setback=10).intersects(here).any()
+    short = ground_area(lines, walls, reach=5, margin=0).clip(here)
+    assert short.total_bounds[1] == pytest.approx(1000 - 6)
+    with pytest.raises(ValueError, match="margin"):
+        ground_area(lines, walls, margin=-1)
+    with pytest.raises(TypeError):
+        ground_area(lines, walls, classes=[3])
