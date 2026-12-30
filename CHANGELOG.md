@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Not released
+## 0.16.0 (2026-12-30)
 
 - `Streets.right_of_way`: the squares on several sides of one block of buildings, as
   around a church, are one square when streets of the same name made them. The junctions
