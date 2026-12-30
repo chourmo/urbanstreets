@@ -1,7 +1,7 @@
 """Limit of the ground of the streets in images, where the facades do not tell it."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import geometryhelpers as gh
@@ -42,6 +42,36 @@ class Image(Protocol):
 
     def sample(self, points: gpd.GeoSeries) -> pd.DataFrame:
         """Value under each point in the first column, NA without data"""
+
+
+class _Land:
+    """Private land and walls, prepared once"""
+
+    def __init__(self, shapes: gpd.GeoSeries) -> None:
+        self.crs = shapes.crs
+        self.caster = gh.RayCaster(shapes)
+        values = shapely.make_valid(shapes.to_numpy())
+        self.polygons = values[shapely.get_dimensions(values) == 2]
+        self.tree = shapely.STRtree(self.polygons)
+
+    def first(
+        self, origin: np.ndarray, normal: np.ndarray, low: np.ndarray, reach: float
+    ) -> np.ndarray:
+        """Distance from the origin of each ray to the first land beyond low, infinite
+        without any. The polygons that hold the origin are ignored"""
+        begin = origin + low[:, None] * normal
+        length = np.maximum(reach - low, 0.0)
+        vector = length[:, None] * normal
+        rays = {"x": begin[:, 0], "y": begin[:, 1]}
+        rays |= {"dx": vector[:, 0], "dy": vector[:, 1]}
+        hit = self.caster.first(pd.DataFrame(rays))["distance"].to_numpy(float)
+        res = low + np.where(np.isnan(hit), np.inf, hit)
+        # the minimum ends inside a polygon that the axis is out of
+        ray, land = self.tree.query(shapely.points(begin), predicate="intersects")
+        axis = shapely.points(origin[ray])
+        out = ray[~shapely.intersects(self.polygons[land], axis)]
+        res[out] = low[out]
+        return res
 
 
 @dataclass(frozen=True)
@@ -87,6 +117,13 @@ class Ground:
     step : float, default 0.2
         Distance between two points read along a ray, in metres: the resolution of
         the images.
+    private : geopandas.GeoSeries or geopandas.GeoDataFrame, optional
+        Land that is not part of the streets though its ground is the same: polygons
+        of private car parks, schools, sports grounds or industrial areas, and lines
+        of walls and fences, in the CRS of the streets. The ground ends where a ray
+        meets one, beyond the minimum of the street. A polygon around the axis is
+        ignored there: the street goes through it. Only for the sides read in the
+        images. The public car parks belong to the public space, leave them out.
 
     Examples
     --------
@@ -105,6 +142,9 @@ class Ground:
     stretch: float = 100.0
     window: float = 30.0
     step: float = 0.2
+    private: gpd.GeoSeries | gpd.GeoDataFrame | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         images = self.images
@@ -124,6 +164,17 @@ class Ground:
         for name in ("spread", "setback"):
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} cannot be negative")
+        land = None
+        if self.private is not None:
+            if not isinstance(self.private, gpd.GeoSeries | gpd.GeoDataFrame):
+                raise TypeError("private is a GeoSeries or a GeoDataFrame")
+            shapes = self.private.geometry
+            if shapes.crs is None:
+                raise ValueError("private has no CRS")
+            shapes = shapes[~(shapes.isna() | shapes.is_empty)].force_2d()
+            shapes = shapes.reset_index(drop=True)
+            land = _Land(shapes) if len(shapes) else None
+        object.__setattr__(self, "land", land)
 
 
 class _NoImage:
@@ -191,6 +242,11 @@ def _ends(
             ground.kept.append((origin, normal, far + ground.edge))
         return np.full(len(origin), np.nan)
     away = np.arange(ground.step / 2, ground.reach, ground.step)
+    land = np.full(len(origin), np.inf)
+    if ground.land is not None and len(origin):
+        if ground.land.crs != crs:
+            raise ValueError("private and streets must have the same CRS")
+        land = ground.land.first(origin, normal, low, ground.reach)
     size = max(int(round(ground.edge / ground.step)), 1)
     res = np.full(len(origin), np.nan)
     rows = max(POINTS // len(away), 1)
@@ -207,6 +263,9 @@ def _ends(
             known, other = np.ones(read.shape, bool), np.zeros(read.shape, bool)
             known[read] = values.notna().to_numpy(bool)
             other[read] = ~values.isin(ground.classes).fillna(False).to_numpy(bool)
+            behind = away > land[left, None]
+            known |= behind
+            other |= behind
             other &= away > low[left, None]
             # length without ground from each point on
             count = np.cumsum(np.pad(other, ((0, 0), (1, 0))), axis=1)

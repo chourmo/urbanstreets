@@ -133,6 +133,21 @@ regular grid, and so does an `overlap` of 64 pixels instead of 128: the
 limits were as accurate in our tests, with one model. With several images,
 `Ground([best, other], classes)` reads the next one where the first has no data.
 
+The images do not tell a street from the paved land beside it. `private` gives the land
+and the walls where the ground ends, from any source, in the CRS of the streets. Leave
+the public car parks out: they belong to the public space.
+
+```py
+import geopandas as gpd
+
+land = gpd.read_parquet("private_land.parquet").to_crs(streets.data.crs)
+real = streets.right_of_way(
+    places=places,
+    obstacles=obstacles,
+    ground=Ground(cover, classes, private=land),
+)
+```
+
 The streets are `"reelle"` instead of `"maxi"`. A side keeps its facades where they
 are regular, about 100 m at a time: most of the rays touch one, at the same distance,
 at most 8 m behind the end of the ground. Else the limit is read in the images,

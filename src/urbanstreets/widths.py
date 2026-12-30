@@ -126,7 +126,10 @@ def _bridges(streets, measured: np.ndarray, **widths) -> pd.DataFrame:
 
 def _add_step(streets, name: str, ground: Ground | None) -> None:
     images = 0 if ground is None else len(ground.images)
-    streets.attrs = add_step(streets.attrs, name, {"images": images})
+    values = {"images": images}
+    if ground is not None and ground.land is not None:
+        values["private"] = len(ground.land.caster)
+    streets.attrs = add_step(streets.attrs, name, values)
 
 
 def add_right_of_way(
