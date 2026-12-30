@@ -114,8 +114,10 @@ from urbanstreets import Ground
 
 photo = rh.RasterSeries.from_folder("orthophoto/", bands=["r", "g", "b"])
 model = rh.Model.from_json("land_cover.json")
-around = streets.data.buffer(30)
-cover = photo.segment_to_folder(model, "land_cover/", around)
+area = streets.ground_area(obstacles, places)
+cover = photo.segment_to_folder(
+    model, "land_cover/", area, overlap=64, layout="bands"
+)
 
 # positions of the paved and bare ground in model.classes
 classes = [model.classes.index(name) for name in ("impervious", "bare")]
@@ -124,7 +126,11 @@ real = streets.right_of_way(
 )
 ```
 
-`around` keeps the model close to the streets. With several images,
+`ground_area` gives where the images are needed: not behind the first facade, nor on
+the sides with regular facades close to the street. Give it the same options as
+`right_of_way` and `Ground`. `layout="bands"` uses fewer images of the model than a
+regular grid, and so does an `overlap` of 64 pixels instead of 128: the
+limits were as accurate in our tests, with one model. With several images,
 `Ground([best, other], classes)` reads the next one where the first has no data.
 
 The streets are `"reelle"` instead of `"maxi"`. A side keeps its facades where they

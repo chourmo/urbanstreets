@@ -9,8 +9,8 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import join_streets, split_streets
-from urbanstreets.facadeline import _side_shapes, other_streets, street_axes
-from urbanstreets.geometry import closed, polygonal, share, without_holes
+from urbanstreets.facadeline import other_streets, street_axes
+from urbanstreets.geometry import closed, polygonal, share, side_shapes, without_holes
 from urbanstreets.rightofway import (
     side_widths,
 )
@@ -625,7 +625,7 @@ def test_a_bend_crossing_itself_covers_the_same_area_with_few_pieces():
     facade[40, 0] -= 5
     group = np.zeros(len(axis), dtype=int)
 
-    owner, shapes = _side_shapes(axis, facade, group)
+    owner, shapes = side_shapes(axis, facade, group)
     corners = np.stack([axis[:-1], axis[1:], facade[1:], facade[:-1]], axis=1)
     pairs = shapely.union_all(shapely.convex_hull(shapely.multipoints(corners)))
     covered = shapely.union_all(shapes)
