@@ -14,7 +14,7 @@ from urbanstreets.geometry import closed, polygonal, share, side_shapes, without
 from urbanstreets.rightofway import (
     side_widths,
 )
-from urbanstreets.squares import square_polygons
+from urbanstreets.squares import join_around_buildings, square_polygons
 from urbanstreets.streets import Streets
 
 
@@ -632,3 +632,57 @@ def test_a_bend_crossing_itself_covers_the_same_area_with_few_pieces():
     assert (owner == 0).all()
     assert len(shapes) < len(corners) / 2
     assert shapely.area(shapely.symmetric_difference(covered, pairs)) < 1e-6
+
+
+def around_a_building(
+    names=("Place A", "Place A"), main=None, between=True, far=False, walls=None
+):
+    """Two squares north and south of a building, a junction and a street beside it"""
+    lines = [[(0, 45), (60, 45)], [(0, 5), (60, 5)], [(5, 5), (5, 45)]]
+    if far:
+        lines[1] = [(900, 0), (950, 0)]
+    squares = [box(0, 40, 60, 50), box(0, 0, 60, 10)]
+    junctions = [box(0, 20, 10, 30), box(-40, 20, -10, 30)]
+    streets = [None, None, box(2, 10, 8, 20)]
+    if not between:
+        junctions, streets = junctions[1:], [None] * 3
+    return join_around_buildings(
+        np.array(squares, dtype=object),
+        np.array(streets, dtype=object),
+        np.array(junctions, dtype=object),
+        np.array([LineString(x) for x in lines], dtype=object),
+        np.zeros(3, dtype=bool),
+        pd.Series([*names, "Rue B"], dtype="string"),
+        np.array(walls or [box(12, 10, 48, 40)], dtype=object),
+        main=main,
+    )
+
+
+def test_the_squares_around_a_building_are_one():
+    squares, streets, junctions = around_a_building()
+
+    [square] = squares
+    # up to the building, that is not a part of it
+    assert square.area == pytest.approx(60 * 50 - 36 * 30)
+    assert shapely.is_missing(streets).all()
+    # the other junction stays
+    assert shapely.is_missing(junctions).tolist() == [True, False]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"names": ("Place A", "Place B")},
+        {"between": False},
+        # two blocks and the street between them
+        {"walls": [box(12, 10, 25, 40), box(35, 10, 48, 40)]},
+        # squares that no street of their name crosses
+        {"names": ("Rue A", "Place C"), "far": True},
+        {"main": np.array([LineString([(5, 5), (5, 45)])], dtype=object)},
+    ],
+)
+def test_other_squares_beside_a_building_stay_apart(options):
+    squares, streets, junctions = around_a_building(**options)
+
+    assert shapely.area(squares).tolist() == [600, 600]
+    assert not shapely.is_missing(junctions).any()

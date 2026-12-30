@@ -37,7 +37,7 @@ from urbanstreets.junctions import (
     merge_overlaps,
     plan,
 )
-from urbanstreets.squares import absorb, square_polygons
+from urbanstreets.squares import absorb, join_around_buildings, square_polygons
 from urbanstreets.utils import (
     MAIN_STREET,
     SYMBOL,
@@ -500,6 +500,10 @@ def _facade_right_of_way(
         original, a, b, round_, names, drawn, solid, islands, parks, main
     )
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
+    squares, shapes, junctions = join_around_buildings(
+        *(squares, shapes, junctions, original, round_, names, solid, parks),
+        None if main is None else main[0],
+    )
     local, junctions = merge_overlaps(polygonal(simplified(junctions)))
     junctions = pd.DataFrame(
         {
