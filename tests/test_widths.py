@@ -220,6 +220,18 @@ def test_widths_read_in_the_images():
     assert area.union_all().covers(box(5, 980, 95, 996))
 
 
+def test_widths_stop_at_the_private_land():
+    streets, obstacles = measured(LINE, [box(0, 900, 1, 901)])
+    streets.add_right_of_way(obstacles)
+    land = gpd.GeoSeries([box(-20, 1012, 120, 1060)], crs=2154)
+
+    streets.refine_right_of_way(Ground(Cover(20, 20), [PAVED], private=land))
+
+    row = streets.data.iloc[0]
+    assert row["emprise_gauche"] == pytest.approx(120, abs=5)
+    assert row["emprise_droite"] == pytest.approx(200, abs=5)
+
+
 def test_width_of_a_roundabout():
     streets, obstacles = roundabout_streets()
     streets.add_right_of_way(obstacles)

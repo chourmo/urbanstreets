@@ -4,6 +4,13 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `Ground(..., private=land)`: private land and walls, polygons and lines, where the
+  ground of a street ends though it looks the same in the images, as private car parks,
+  schools, sports grounds or industrial areas. Used by `right_of_way`,
+  `add_right_of_way` and `refine_right_of_way`.
+
 ## 0.16.0 (2026-12-30)
 
 - `Streets.right_of_way`: the squares on several sides of one block of buildings, as

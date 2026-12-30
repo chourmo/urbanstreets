@@ -168,6 +168,73 @@ def test_sides_of_streets_measured_together():
     assert second.geometry.area == pytest.approx(70 * 15, abs=20)
 
 
+def land(*shapes):
+    return gpd.GeoSeries(shapes, crs=2154)
+
+
+def test_private_land_ends_the_ground():
+    # no facade: a car park 12 m on the left, a wall 8 m on the right
+    cover, far = Cover(20, 20), [box(0, 900, 1, 901)]
+    park, wall = box(-20, 1012, 120, 1060), LineString([(-20, 992), (120, 992)])
+
+    whole = street(far, Ground(cover, [PAVED])).iloc[0]
+    res = street(far, Ground(cover, [PAVED], private=land(park, wall))).iloc[0]
+
+    assert whole.geometry.area == pytest.approx(100 * 40, abs=60)
+    assert res.geometry.area == pytest.approx(100 * (12 + 8), abs=60)
+    assert not res.geometry.intersects(box(10, 1012.5, 90, 1015))
+    assert not res.geometry.intersects(box(10, 985, 90, 991.5))
+
+
+def test_private_land_around_or_beside_the_axis():
+    cover, far = Cover(20, 20), [box(0, 900, 1, 901)]
+    # the street goes through an industrial area, with a school 9 m on the left
+    area, school = box(-50, 900, 150, 1100), box(-20, 1009, 120, 1030)
+    res = street(far, Ground(cover, [PAVED], private=land(area, school))).iloc[0]
+    assert res.geometry.area == pytest.approx(100 * (9 + 20), abs=60)
+
+    # land and wall over the carriageway: the minimum stays, and only a wall may be
+    # behind the limit
+    near = land(box(-20, 1002, 120, 1030), LineString([(-20, 999), (120, 999)]))
+    res = street(far, Ground(cover, [PAVED], private=near)).iloc[0]
+    assert res.geometry.area == pytest.approx(100 * (3 + 20), abs=60)
+
+
+def test_private_land_does_not_move_the_regular_facades():
+    houses = [box(-5, 1010, 105, 1015)]
+    park = land(box(-20, 1006, 120, 1030))
+    res = street(houses, Ground(Cover(5, 20), [PAVED], private=park)).iloc[0]
+
+    assert res["part_image_gauche"] == 0
+    assert res.geometry.covers(box(5, 1001, 95, 1009))
+
+
+def test_private_land_of_a_roundabout():
+    park = land(box(1068, 900, 1100, 1100))
+    res = roundabout(Ground(Disc(24), [PAVED], private=park))
+
+    [junction] = res.loc[res["emprise"] == "carrefour", "geometry"]
+    assert not junction.intersects(box(1070, 990, 1074, 1010))
+    assert junction.contains(Point(1030, 1000))
+
+
+def test_private_land_arguments():
+    cover = Cover(5, 5)
+    frame = gpd.GeoDataFrame({"name": ["a", "b"]}, geometry=[box(0, 0, 1, 1), None])
+    assert Ground(cover, [3], private=frame.set_crs(2154)).land is not None
+    # no land, or nothing in it
+    assert Ground(cover, [3]).land is None
+    assert Ground(cover, [3], private=land()).land is None
+    assert Ground(cover, [3]) == Ground(cover, [3])
+    with pytest.raises(TypeError, match="GeoSeries"):
+        Ground(cover, [3], private=[box(0, 0, 1, 1)])
+    with pytest.raises(ValueError, match="no CRS"):
+        Ground(cover, [3], private=frame)
+    other = gpd.GeoSeries([box(0, 0, 1, 1)], crs=3857)
+    with pytest.raises(ValueError, match="same CRS"):
+        street([box(0, 900, 1, 901)], Ground(cover, [PAVED], private=other))
+
+
 def test_ground_arguments():
     cover = Cover(5, 5)
     assert Ground(cover, [3, 7]).images == (cover,)
