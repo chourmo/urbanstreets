@@ -11,7 +11,8 @@ import shapely
 from numpy.lib.stride_tricks import sliding_window_view
 
 from urbanstreets.geometry import THREADS, side_shapes, union
-from urbanstreets.ground import MINIMUM, Ground, ground_limits
+from urbanstreets.ground import FACADE, MINIMUM, Ground, ground_limits
+from urbanstreets.steps import right_angles, step_limits, swept
 
 logger = logging.getLogger(__name__)
 
@@ -142,12 +143,63 @@ def other_streets(
     return res, crossing
 
 
+def _measure(
+    rays: pd.DataFrame, group: np.ndarray, mini: np.ndarray, options: dict
+) -> tuple[np.ndarray, np.ndarray]:
+    """Distance to the line of the facades of the rays of a side, and where there is
+    one: the recesses and the openings are closed"""
+    step, length, gap = (options[x] for x in ("step", "length", "gap"))
+    hits = options["caster"].first(rays)
+    # from inside a building, over a street running under it, nothing is seen
+    distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
+    limit, crossing = other_streets(rays, mini, options["axes"])
+    distance = np.minimum(distance, limit)
+    # a ray going through another street does not measure this one, unless
+    # all the rays of its street do
+    clear = crossing >= np.minimum(distance, length)
+    some = pd.Series(clear).groupby(group).transform("any").to_numpy()
+
+    # the nearest measure replaces the others
+    known = np.flatnonzero(clear | ~some)
+    after = np.searchsorted(known, np.arange(len(rays)))
+    right = known[np.minimum(after, len(known) - 1)]
+    left = known[np.maximum(after - 1, 0)]
+    nearest = np.where(group[right] == group, right, left)
+    distance = _close_recesses(distance[nearest], group, int(gap / step))
+    wall = distance <= length
+    wall &= ~_isolated(wall, group, gap / step)
+    return _bridge_openings(distance, wall, group, step, options["opening"])
+
+
+def _stored(
+    stored: pd.DataFrame,
+    row: np.ndarray,
+    side: int,
+    position: np.ndarray,
+    mini: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Stored width of the side at some positions along the streets, the closest one
+    where there is none, and where it is not the minimum"""
+    part = stored[stored["side"] == side]
+    if not len(part):
+        return mini.copy(), np.zeros(len(row), dtype=bool)
+    # the parts of a street are sorted: a single increasing key
+    owner, start = part["row"].to_numpy(int), part["start"].to_numpy(float)
+    size = max(start.max(), position.max()) + 1
+    found = np.searchsorted(owner * size + start, row * size + position, "right") - 1
+    before = np.maximum(found, 0)
+    after = np.minimum(found + 1, len(owner) - 1)
+    found = np.where(owner[before] == row, before, after)
+    distance = np.where(owner[found] == row, part["value"].to_numpy()[found], mini)
+    return distance, distance > mini + 0.05
+
+
 def _block(
     lines: np.ndarray, table: pd.DataFrame, options: dict
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, np.ndarray, np.ndarray]:
     """Ends of the streets of a block, limits read with the ground, row number in
     table and polygons from the axis to the facades"""
-    step, length, gap = (options[x] for x in ("step", "length", "gap"))
+    step, length = options["step"], options["length"]
     both = gh.perpendicular_rays(
         gpd.GeoSeries(lines), step, length, fit=True, tangent=1.0, geometry=False
     )
@@ -173,28 +225,16 @@ def _block(
         rays = both[both["side"] == side].iloc[use].reset_index(drop=True)
         o, n = rays[["x", "y"]].to_numpy(), rays[["dx", "dy"]].to_numpy() / length
         g, mini = row[use], mini[use]
-        hits = options["caster"].first(rays)
-        # from inside a building, over a street running under it, nothing is seen
-        distance = hits["distance"].mask(hits["covered"]).fillna(2 * length).to_numpy()
-        limit, crossing = other_streets(rays, mini, options["axes"])
-        distance = np.minimum(distance, limit)
-        # a ray going through another street does not measure this one, unless
-        # all the rays of its street do
-        clear = crossing >= np.minimum(distance, length)
-        some = pd.Series(clear).groupby(g).transform("any").to_numpy()
-
-        # the nearest measure replaces the others
-        known = np.flatnonzero(clear | ~some)
-        after = np.searchsorted(known, np.arange(len(use)))
-        right = known[np.minimum(after, len(known) - 1)]
-        left = known[np.maximum(after - 1, 0)]
-        nearest = np.where(g[right] == g, right, left)
-        distance = _close_recesses(distance[nearest], g, int(gap / step))
-        wall = distance <= length
-        wall &= ~_isolated(wall, g, gap / step)
-        distance, wall = _bridge_openings(distance, wall, g, step, options["opening"])
-        wall &= ~square[use]
-        limit = np.where(wall, distance, mini)
+        number = table["arc"].to_numpy()[g]
+        along = table["begin"].to_numpy()[g] + position[use]
+        if options["stored"] is None:
+            distance, wall = _measure(rays, g, mini, options)
+            wall &= ~square[use]
+            limit = np.where(wall, distance, mini)
+        else:
+            distance, wall = _stored(options["stored"], number, side, along, mini)
+            limit = distance
+        source = np.where(wall, FACADE, MINIMUM)
         if options["ground"] is not None:
             ring = table["ring"].to_numpy()[g]
             limit, source = ground_limits(
@@ -203,21 +243,29 @@ def _block(
             )
             # a limit read in an image bounds the junctions as a facade does
             wall = wall | (source != MINIMUM)
+        axis, facade, owner = o, o + limit[:, None] * n, g
+        if options["steps"]:
+            weight = swept(o, n, limit, g)
+            limit = step_limits(limit, g, along, weight, mini)
+            facade = o + limit[:, None] * n
+        if options["steps"] or options["stored"] is not None:
+            axis, corners, owner = right_angles(o, limit, n, g)
+        else:
+            corners = facade
+        if options["steps"] or options["ground"] is not None:
             limits.append(
                 pd.DataFrame(
                     {
-                        "row": table["arc"].to_numpy()[g],
+                        "row": number,
                         "side": side,
-                        "position": table["begin"].to_numpy()[g] + position[use],
+                        "position": along,
                         "limit": limit,
                         "source": source,
                         "square": square[use],
                     }
                 )
             )
-        facade = o + limit[:, None] * n
-
-        owner, shape = side_shapes(o, facade, g)
+        owner, shape = side_shapes(axis, corners, owner)
         rows.append(owner)
         shapes.append(shape)
 
@@ -254,6 +302,8 @@ def facade_polygons(
     gap: float = 10.0,
     opening: float = 50.0,
     ground: Ground | None = None,
+    steps: bool = False,
+    stored: pd.DataFrame | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame, np.ndarray, pd.DataFrame | None]:
     """Polygons of the streets up to the line of their facades, see
     Streets.right_of_way.
@@ -270,25 +320,33 @@ def facade_polygons(
     obstacles : geopandas.GeoSeries
         What bounds the streets.
     places : pandas.DataFrame or None
-        Parts of the streets with their square flag (rightofway._intervals).
+        Parts of the streets with their square flag (rightofway.intervals).
     parallel, parallel_mini : numpy.ndarray
         Axes of the streets which may stop a facade measure, and their half
         widths, left and right in columns.
     ground : Ground, optional
         Images that bound the sides without regular facades.
+    steps : bool, default False
+        Limits as steps parallel to the streets, see step_limits.
+    stored : pandas.DataFrame, optional
+        Widths already known, instead of the distance to the obstacles: ``row`` (arc
+        in table), ``side``, ``start`` and ``end`` (in metres before the cuts) and
+        ``value``, sorted.
 
     Returns
     -------
     tuple
         One geometry per line, None without area; the ends of the sides of the
-        streets; the obstacles that are not over a street; and with ground, the
+        streets; the obstacles that are not over a street; and with ground or steps, the
         limits: ``row`` (arc in table), ``side``, ``position``, ``limit``,
         ``source`` (see ground_limits) and ``square``.
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
     options |= {"opening": opening, "ground": ground, "crs": obstacles.crs}
-    options["axes"] = street_axes(parallel, parallel_mini)
-    options["caster"] = gh.RayCaster(obstacles)
+    options |= {"steps": steps, "stored": stored}
+    if stored is None:
+        options["axes"] = street_axes(parallel, parallel_mini)
+        options["caster"] = gh.RayCaster(obstacles)
     # what crosses the axis of a street is over it and does not bound it
     shapes = obstacles.to_numpy()
     solid = shapes[np.isin(shapely.get_type_id(shapes), (3, 6))]
@@ -326,9 +384,10 @@ def facade_polygons(
 
     ends = pd.concat([x for x, _ in found], ignore_index=True)
     limits = None
-    if ground is not None:
+    if steps or ground is not None:
         limits = pd.concat([x for _, x in found if x is not None], ignore_index=True)
 
-    with ThreadPoolExecutor(THREADS) as pool:
-        list(pool.map(cut, starts))
+    if stored is None:
+        with ThreadPoolExecutor(THREADS) as pool:
+            list(pool.map(cut, starts))
     return res, ends, solid, limits

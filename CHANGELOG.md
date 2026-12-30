@@ -9,6 +9,17 @@ from a BD TOPO geopackage are marked **output**.
 - `Streets.right_of_way`: the squares on several sides of one block of buildings, as
   around a church, are one square when streets of the same name made them. The junctions
   and streets between them are part of it, except on the main streets.
+- `Streets.add_right_of_way` keeps the right-of-way in the columns of the streets:
+  `emprise_gauche` and `emprise_droite`, the distances from the axis to the limits, in
+  decimetres, as steps parallel to the street with redents of 90 degrees (details in
+  `lineaire`); `place_id` and `emprise_place`, the squares, each polygon on one street.
+  `add_facades` is not needed before.
+- `Streets.refine_right_of_way(ground)` replaces these widths by the end of the ground
+  in images, where the facades are not regular.
+- `Streets.right_of_way()` without obstacles draws the polygons from these columns, and
+  `Streets.ground_area()` gives where the images are needed.
+- `split_linear` keeps the polygon of a square on one sub-arc.
+- The format version of the files is 0.8.
 
 ## 0.15.0 (2026-12-30)
 

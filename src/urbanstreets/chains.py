@@ -44,7 +44,7 @@ def _walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
     return chains
 
 
-MEMBERS = ["row", "arc", "start", "line"]
+MEMBERS = ["row", "arc", "start", "line", "size", "back"]
 
 
 def join_streets(
@@ -59,7 +59,8 @@ def join_streets(
     longest street. Returns the lines, table, flags and ring, ``count`` being the
     number of streets of each row, and the members of the merged rows, in order:
     ``row`` in the new table, ``arc``, ``start`` (position of the street along the
-    merged line, in metres) and ``line``, see split_streets.
+    merged line, in metres), ``line``, ``size`` (its length) and ``back`` (read
+    backwards), see split_streets.
     """
     n = len(lines)
     size = shapely.length(lines)
@@ -84,6 +85,8 @@ def join_streets(
             "arc": table["arc"].to_numpy()[index],
             "start": start,
             "line": lines[index],
+            "size": size[index],
+            "back": back,
         }
     )
 
@@ -156,22 +159,19 @@ def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
 
 
 def member_limits(
-    limits: pd.DataFrame, arcs: np.ndarray, lines: np.ndarray, members: pd.DataFrame
+    limits: pd.DataFrame, arcs: np.ndarray, members: pd.DataFrame
 ) -> pd.DataFrame:
     """The limits of facade_polygons given back to the streets the rows are made of.
 
-    arcs are the street of each row, lines and members come from join_streets. Adds
-    ``arc``, and turns ``side`` for a street read backwards."""
+    arcs are the street of each row, members come from join_streets. Adds ``arc``, and
+    turns ``side`` for a street read backwards."""
     row = limits["row"].to_numpy(int)
     arc, side = arcs[row], limits["side"].to_numpy()
     if len(members):
         # the members are sorted by row then start: a single increasing key
         parts = members.sort_values(["row", "start"])
         owner, start = parts["row"].to_numpy(int), parts["start"].to_numpy(float)
-        line = parts["line"].to_numpy()
-        at = shapely.line_interpolate_point(lines[owner], start)
-        gap = [shapely.distance(at, shapely.get_point(line, end)) for end in (0, -1)]
-        back = gap[0] > gap[1]
+        back = parts["back"].to_numpy(bool)
         size = max(start.max(), limits["position"].max()) + 1
         found = np.searchsorted(
             owner * size + start, row * size + limits["position"].to_numpy(), "right"
@@ -181,6 +181,61 @@ def member_limits(
         arc = np.where(mine, parts["arc"].to_numpy(int)[found], arc)
         side = np.where(mine & back[found], -side, side)
     return limits.assign(arc=arc, side=side)
+
+
+def arc_intervals(
+    steps: pd.DataFrame, arcs: np.ndarray, sizes: np.ndarray, members: pd.DataFrame
+) -> pd.DataFrame:
+    """Parts of the rows of join_streets as parts of the streets they are made of.
+
+    steps has the ``row``, ``side``, ``start`` and ``end`` (in metres along the row)
+    and other columns, arcs and sizes are the street and the length of each row.
+    Returns them with ``arc``, ``side`` turned for a street read backwards, and
+    ``start`` and ``end`` from 0 to 1, sorted along the streets."""
+    row = steps["row"].to_numpy(int)
+    alone = ~steps["row"].isin(members["row"]).to_numpy(bool)
+    single = steps[alone].drop(columns="row")
+    single.insert(0, "arc", arcs[row[alone]])
+    for name in ("start", "end"):
+        single[name] = single[name] / sizes[row[alone]]
+    if alone.all():
+        return single.sort_values(["arc", "side", "start"], ignore_index=True)
+    parts = members[["row", "arc", "start", "size", "back"]]
+    parts = parts.rename(columns={"start": "from"}).astype({"row": int})
+    found = steps[~alone].astype({"row": int}).merge(parts, on="row")
+    size, back = found["size"].to_numpy(float), found["back"].to_numpy(bool)
+    origin = found["from"].to_numpy(float)
+    low = np.clip((found["start"].to_numpy() - origin) / size, 0, 1)
+    high = np.clip((found["end"].to_numpy() - origin) / size, 0, 1)
+    found["start"] = np.where(back, 1 - high, low)
+    found["end"] = np.where(back, 1 - low, high)
+    found["side"] = np.where(back, -found["side"], found["side"])
+    found = found[(high - low) * size > 1e-6][single.columns]
+    res = pd.concat([single, found], ignore_index=True)
+    return res.sort_values(["arc", "side", "start"], ignore_index=True)
+
+
+def row_intervals(
+    parts: pd.DataFrame, arcs: np.ndarray, sizes: np.ndarray, members: pd.DataFrame
+) -> pd.DataFrame:
+    """Parts of the streets as parts of the rows of join_streets, the inverse of
+    arc_intervals; the streets that are in no row are left out"""
+    alone = np.setdiff1d(np.arange(len(arcs)), members["row"].to_numpy(int))
+    table = pd.DataFrame({"row": alone, "arc": arcs[alone], "from": 0.0})
+    table = table.assign(size=sizes[alone], back=False)
+    if len(members):
+        chains = members.rename(columns={"start": "from"})[table.columns]
+        table = pd.concat([table, chains], ignore_index=True)
+    table = table.astype({"row": int, "arc": int, "size": float, "back": bool})
+    found = parts.merge(table, on="arc")
+    size, origin = found["size"].to_numpy(), found["from"].to_numpy(float)
+    back = found["back"].to_numpy()
+    low, high = found["start"].to_numpy(float), found["end"].to_numpy(float)
+    found["start"] = origin + np.where(back, 1 - high, low) * size
+    found["end"] = origin + np.where(back, 1 - low, high) * size
+    found["side"] = np.where(back, -found["side"], found["side"])
+    found = found.drop(columns=["arc", "from", "size", "back"])
+    return found.sort_values(["row", "side", "start"], ignore_index=True)
 
 
 def split_streets(

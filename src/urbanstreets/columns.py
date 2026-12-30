@@ -18,6 +18,10 @@ _CALCULE = (
     "vrai sur une partie de l'arc, le détail dans lineaire"
 )
 _FACADES = " (Streets.add_facades)"
+_EMPRISE = (
+    "Largeur de l'emprise de la rue à {cote} de la géométrie, depuis l'axe, par "
+    "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
+)
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
     "Sens de circulation {mode} : vrai pour un seul sens dans le sens de la "
@@ -194,7 +198,7 @@ _NETWORK = {
     },
 }
 
-# added by Streets.add_facades and Streets.add_islands
+# added by Streets.add_facades, Streets.add_islands and Streets.add_right_of_way
 STREETS_COLUMNS = {
     "facade_gauche": {
         "description": "Distance de l'axe à la première façade ou au premier "
@@ -253,6 +257,24 @@ STREETS_COLUMNS = {
         "un polygone d'espace public (« polygone »), NA hors d'une place"
         + _FACADES
         + _LINEAIRE
+    },
+    "emprise_gauche": {
+        "description": _EMPRISE.format(cote="gauche") + _LINEAIRE,
+        "unit": "dm",
+    },
+    "emprise_droite": {
+        "description": _EMPRISE.format(cote="droite") + _LINEAIRE,
+        "unit": "dm",
+    },
+    "place_id": {
+        "description": "Identifiant de la place qui contient la plus grande partie "
+        "de l'arc : le cleabs de l'arc qui porte son polygone, NA hors d'une place "
+        "(Streets.add_right_of_way)"
+    },
+    "emprise_place": {
+        "description": "Polygone de la place, sur un seul de ses arcs, ou sur "
+        "l'arc le plus proche pour une place sans arc, NA pour les autres "
+        "(Streets.add_right_of_way)"
     },
     "ilot_gauche": {"description": _ILOT.format(cote="gauche")},
     "ilot_droit": {"description": _ILOT.format(cote="droit")},

@@ -178,6 +178,12 @@ def _facade_streets(streets, service_roads: bool) -> np.ndarray:
     return keep.to_numpy(bool)
 
 
+def right_of_way_streets(streets, service_roads: bool = False) -> np.ndarray:
+    """Flag of the streets with a right-of-way: those of facade_rays and the bridges"""
+    bridges = _built_streets(streets, service_roads) & streets._level().gt(0)
+    return _facade_streets(streets, service_roads) | bridges.to_numpy(bool)
+
+
 def _ray_caster(
     streets,
     obstacles: gpd.GeoDataFrame,
@@ -364,10 +370,10 @@ def add_facades(
     place = joined["place"].reindex(streets.data.index)
     streets.data["place"] = place.mask(place.eq(""))
     names = rules[0].keys()
-    _set_linear(streets, {x: pd.concat([part[x] for part in rules]) for x in names})
+    set_linear(streets, {x: pd.concat([part[x] for part in rules]) for x in names})
 
 
-def _set_linear(streets, rules: dict[str, pd.Series]) -> None:
+def set_linear(streets, rules: dict[str, pd.Series]) -> None:
     """Set the fields of rules in the lineaire column, keeping the others"""
     arrays = {}
     if "lineaire" in streets.data:

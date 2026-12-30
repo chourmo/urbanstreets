@@ -89,7 +89,8 @@ def split_linear(
     restriction column gets the restrictions of the sub-arc. The address numbers
     of each side and the BD TOPO arcs (troncons) are kept on the sub-arc that
     contains them, with positions along the sub-arc. New nodes get ids after the
-    largest node id. The ``lineaire`` column is NA on every sub-arc;
+    largest node id. The polygon of a square (``emprise_place``) is on the first
+    sub-arc. The ``lineaire`` column is NA on every sub-arc;
     ``vitesse_moyenne_vl`` and ``cleabs`` stay the values of the merged arc.
 
     Parameters
@@ -184,6 +185,10 @@ def split_linear(
         parts[sc.troncons] = pd.arrays.ArrowExtensionArray(
             _items_in_parts(to_arrow(parts[sc.troncons].array), s_debut, s_fin, between)
         )
+
+    # the polygon of a square stays once
+    if "emprise_place" in parts.columns:
+        parts["emprise_place"] = parts["emprise_place"].where(first)
 
     # geometry and length of each sub-arc
     geometry = gh.line_substrings(parts.geometry, s_debut, s_fin)

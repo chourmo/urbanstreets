@@ -11,6 +11,13 @@ import pandas as pd
 import shapely
 
 from urbanstreets.geometry import THREADS, side_shapes, union, without
+from urbanstreets.steps import (
+    WIDEST,
+    right_angles,
+    step_intervals,
+    step_limits,
+    swept,
+)
 
 # points read at once, to bound the memory
 POINTS = 1_000_000
@@ -387,4 +394,95 @@ def roundabout_polygons(
     order = np.lexsort((-shared, index))
     keys, best = np.unique(index[order], return_index=True)
     res[found[keys]] = parts[order[best]]
+    return res
+
+
+def ring_widths(
+    lines: np.ndarray, cores: np.ndarray, polygons: np.ndarray, half: np.ndarray
+) -> pd.DataFrame:
+    """Widths of the outer side of the arcs of roundabouts, as steps, from the core and
+    the polygon of the roundabout of each one and its half carriageway: ``row`` in
+    lines, ``side``, ``start``, ``end`` (from 0 to 1) and ``value``"""
+    rays = gh.perpendicular_rays(
+        gpd.GeoSeries(lines), 1.0, WIDEST, fit=True, tangent=1.0, geometry=False
+    )
+    row, side = rays["row"].to_numpy(int), rays["side"].to_numpy()
+    origin = rays[["x", "y"]].to_numpy(float)
+    vector = rays[["dx", "dy"]].to_numpy(float)
+    segments = shapely.linestrings(np.stack([origin, origin + vector], axis=1))
+    # the rays of the inner side go through the roundabout
+    inside = shapely.length(shapely.intersection(segments, cores[row]))
+    inside = pd.Series(inside).groupby([row, side]).sum().unstack()
+    outer = np.where(inside[1] <= inside[-1], 1, -1)
+    kept = np.flatnonzero(side == pd.Series(outer, index=inside.index)[row].to_numpy())
+    kept = kept[np.lexsort((rays["position"].to_numpy()[kept], row[kept]))]
+    row, side, origin = row[kept], side[kept], origin[kept]
+    position = rays["position"].to_numpy()[kept]
+    normal = vector[kept] / WIDEST
+
+    pieces, ray = shapely.get_parts(
+        shapely.intersection(segments[kept], polygons[row]), return_index=True
+    )
+    near = shapely.distance(shapely.points(origin[ray]), pieces) < 0.3
+    limit = np.zeros(len(kept))
+    np.maximum.at(limit, ray[near], shapely.length(pieces[near]))
+    limit = np.maximum(limit, half[row])
+    limit = step_limits(
+        limit, row, position, swept(origin, normal, limit, row), half[row]
+    )
+    size = shapely.length(lines)
+    limits = {"row": row, "side": side, "position": position, "limit": limit}
+    ends = pd.DataFrame({"begin": 0.0, "stop": size})
+    res = step_intervals(pd.DataFrame(limits), ends)
+    res[["start", "end"]] /= size[res["row"].to_numpy()][:, None]
+    return res
+
+
+def ring_polygons(
+    lines: np.ndarray,
+    number: np.ndarray,
+    cores: np.ndarray,
+    half: np.ndarray,
+    arcs: np.ndarray,
+    stored,
+) -> np.ndarray:
+    """Polygons of the roundabouts from the stored widths of their arcs (see
+    StoredWidths), None without any. number is the roundabout of each line, -1 for
+    none, cores and half are those of each roundabout"""
+    res = np.full(len(cores), None, dtype=object)
+    rows = pd.Series(np.arange(len(arcs)), index=arcs)[number >= 0]
+    parts = stored.parts[stored.parts["arc"].isin(rows.index)]
+    if not len(parts):
+        return res
+    parts = parts.assign(row=rows.reindex(parts["arc"]).to_numpy(int))
+    parts = parts.sort_values(["row", "side", "start"])
+    rays = gh.perpendicular_rays(
+        gpd.GeoSeries(lines), 1.0, 1.0, fit=True, tangent=1.0, geometry=False
+    )
+    # the width of each ray, whose part starts before it
+    size = shapely.length(lines)
+    rays["at"] = np.minimum(rays["position"] / size[rays["row"].to_numpy(int)], 1)
+    rays = pd.merge_asof(
+        rays.astype({"row": int, "side": int}).sort_values("at"),
+        parts[["row", "side", "start", "value"]]
+        .astype({"row": int, "side": int})
+        .sort_values("start"),
+        left_on="at",
+        right_on="start",
+        by=["row", "side"],
+    )
+    rays = rays.dropna(subset="value").sort_values(["row", "side", "at"])
+    group = (rays["row"] * 2 + rays["side"].eq(1)).to_numpy()
+    axis, facade, group = right_angles(
+        rays[["x", "y"]].to_numpy(float),
+        rays["value"].to_numpy(float),
+        rays[["dx", "dy"]].to_numpy(float),
+        group,
+    )
+    owner, shapes = side_shapes(axis, facade, group)
+    owner = number[owner // 2]
+    found = np.unique(owner)
+    around = shapely.union(shapely.buffer(cores[found], half[found]), cores[found])
+    joined = union(np.r_[shapes, around], np.r_[owner, found], len(cores))
+    res[found] = joined[found]
     return res

@@ -31,6 +31,13 @@ from urbanstreets.utils import (
     from_geoparquet_safe,
     to_geoparquet_safe,
 )
+from urbanstreets.widths import (
+    add_right_of_way,
+    has_widths,
+    refine_right_of_way,
+    stored_ground_area,
+    stored_right_of_way,
+)
 
 # modes and their access and direction attributes, as named in the attrs
 MODES = {
@@ -1191,6 +1198,12 @@ class Streets:
         ``"maxi"``. They also bound the roundabouts that are not squares, then
         ``"carrefour"``. The squares do not use them.
 
+        After add_right_of_way, and without obstacles, the polygons are drawn from
+        its columns: the streets (``"reelle"``), with steps at right angles, the
+        junctions between them and the squares. They cover the buildings that enter
+        the right-of-way, and the other arguments but junctions are not used. The
+        minimum is not drawn.
+
         Parameters
         ----------
         places : geopandas.GeoDataFrame, optional
@@ -1229,13 +1242,94 @@ class Streets:
             images, ``part_defaut_gauche`` and ``part_defaut_droite`` the share
             bounded by nothing, left at the minimum.
         """
+        if obstacles is None and ground is None and has_widths(self):
+            return stored_right_of_way(self, junctions, **widths)
         return right_of_way(
             self, places, overlap, obstacles, gap, opening, junctions, ground, **widths
         )
 
-    def ground_area(
+    def add_right_of_way(
         self,
         obstacles: gpd.GeoDataFrame,
+        places: gpd.GeoDataFrame | None = None,
+        ground: Ground | None = None,
+        gap: float = 10.0,
+        opening: float = 50.0,
+        junctions: JunctionOptions | None = None,
+        **widths,
+    ) -> None:
+        """Add the widths of the right-of-way on both sides of the axis, and the
+        squares, to the columns of the streets.
+
+        The limits are those of right_of_way with the same arguments, as steps
+        parallel to the street: they are joined by redents of 90 degrees, at least 1 m
+        deep, and a step is at least 3 m long. Of two widths as good as each other,
+        the closest to the axis is kept. The columns are:
+
+        - ``emprise_gauche`` and ``emprise_droite``: distance from the axis to the
+          limit on the left and on the right of the geometry, in decimetres, for the
+          longest part of the street. The details along the street are in the
+          ``lineaire`` column: they stop at the junctions. NA for a street inside a
+          junction, without right-of-way, and on the other side of a dual
+          carriageway. In a square, it is the minimum of right_of_way. A roundabout
+          bounded by ground has the width of its outer side.
+        - ``place_id``: on the streets with most of their length in a square, the
+          smallest ``cleabs`` of the streets of the square open to cars.
+        - ``emprise_place``: polygon of the square, on the street which gives its id
+          only. A square without a street is on the closest street, which has no
+          ``place_id``.
+
+        right_of_way then draws the polygons again without the obstacles, as after
+        reading a file, and refine_right_of_way improves the widths with images. The
+        columns of add_facades are used when they are there. If not, the facades
+        are measured, but not kept.
+
+        Parameters
+        ----------
+        obstacles, places : geopandas.GeoDataFrame
+            Obstacles and squares in the CRS of the streets, see
+            BDTopoParser.obstacles and BDTopoParser.public_spaces.
+        ground : Ground, optional
+            Images of the land cover, and thresholds. Given here, they are a little
+            more accurate than with refine_right_of_way.
+        gap, opening, junctions, **widths
+            See right_of_way.
+
+        Examples
+        --------
+        >>> streets.add_right_of_way(obstacles, places)  # doctest: +SKIP
+        >>> streets.to_parquet("streets.parquet")  # doctest: +SKIP
+        >>> polygons = streets.right_of_way()  # doctest: +SKIP
+        """
+        add_right_of_way(
+            *(self, obstacles, places, ground, gap, opening, junctions), **widths
+        )
+
+    def refine_right_of_way(
+        self, ground: Ground, junctions: JunctionOptions | None = None, **widths
+    ) -> None:
+        """Replace the widths of add_right_of_way by the end of the ground in images,
+        where the facades are missing, irregular or set back, see Ground.
+
+        The widths stay between the minimum of the street and their former values.
+        The squares do not change. The same call with other images starts from the new
+        widths, which can only be reduced: call add_right_of_way again before.
+
+        Parameters
+        ----------
+        ground : Ground
+            Images of the land cover, and thresholds. With several images, the first
+            one that has data is read: the most accurate one comes first.
+        junctions : JunctionOptions, optional
+            The ones of add_right_of_way.
+        **widths
+            The ones of add_right_of_way.
+        """
+        refine_right_of_way(self, ground, junctions, **widths)
+
+    def ground_area(
+        self,
+        obstacles: gpd.GeoDataFrame | None = None,
         places: gpd.GeoDataFrame | None = None,
         margin: float = 1.0,
         **options,
@@ -1249,7 +1343,8 @@ class Streets:
         Parameters
         ----------
         obstacles, places : geopandas.GeoDataFrame
-            As in right_of_way.
+            As in right_of_way. Without obstacles, the area is the one of
+            refine_right_of_way, after add_right_of_way.
         margin : float, default 1
             Distance added around, in metres: more than the size of the pixels.
         **options
@@ -1274,7 +1369,10 @@ class Streets:
         names = {x.name for x in fields(Ground)} - {"images", "classes"}
         rules = {x: options.pop(x) for x in names & set(options)}
         rays = Rays(**rules)
-        self.right_of_way(places, obstacles=obstacles, ground=rays, **options)
+        if obstacles is None and has_widths(self):
+            stored_ground_area(self, rays, **options)
+        else:
+            self.right_of_way(places, obstacles=obstacles, ground=rays, **options)
         area = gpd.GeoSeries(rays.polygons(), crs=self.data.crs)
         return area.buffer(margin)
 

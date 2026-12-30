@@ -12,6 +12,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
 
+# sides of the streets in the tables of measures, and their name in the columns
+SIDES = {1: "gauche", -1: "droite"}
+
 
 def is_true(values: pd.Series) -> np.ndarray:
     """Mask of the true values, without the missing ones"""
@@ -369,6 +372,8 @@ def to_geoparquet_safe(
 ) -> None:
     """Save to GeoParquet with the attrs, without the index, geometry last.
 
+    The other geometry columns come after it: GDAL shows the first one by default.
+
     The ``provenance`` of the attrs is written in the ``provenance`` key of the
     Parquet metadata (see provenancehelpers), the other attrs by geopandas.
 
@@ -393,7 +398,8 @@ def to_geoparquet_safe(
         (see ``provenancehelpers.attach_columns``), None for none.
     """
     geom = df.geometry.name
-    df = df[[c for c in df.columns if c != geom] + [geom]]
+    others = [c for c in df if c != geom and df[c].dtype == "geometry"]
+    df = df[[c for c in df.columns if c not in (geom, *others)] + [geom, *others]]
     if hilbert and len(df) > 1:
         order = df.geometry.hilbert_distance().to_numpy().argsort(kind="stable")
         df = df.iloc[order]

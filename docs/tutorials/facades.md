@@ -147,6 +147,47 @@ over the sidewalks hide the ground, and a car park beside a street looks like th
 street: the limit of a roundabout passes in front of it, between the limits on both
 sides.
 
+## Right-of-way in the file of the streets
+
+`add_right_of_way` keeps the right-of-way in the columns of the streets, without their
+polygons: `right_of_way` draws them again when they are needed, without the obstacles.
+It measures the facades itself when `add_facades` was not called.
+
+```python
+streets.add_right_of_way(obstacles, places=places)
+print(streets.data[["nom_voie", "emprise_gauche", "emprise_droite", "place_id"]])
+streets.to_parquet("streets_right_of_way.parquet")
+
+again = us.Streets.from_parquet("streets_right_of_way.parquet")
+drawn = again.right_of_way()
+print(drawn["emprise"].value_counts())
+```
+
+- `emprise_gauche`, `emprise_droite`: distance from the axis to the limit of the
+  right-of-way, in decimetres, for the longest part of the street. The limit is made of
+  steps parallel to the street, at least 3 m long, with redents of 90 degrees at least
+  1 m deep. The details are in `lineaire`, and stop at the junctions;
+- `place_id`: the square the street is in;
+- `emprise_place`: the polygon of the square, on one of its streets only.
+
+The polygons are `"reelle"`, `"carrefour"` and `"place"`. They are simpler than the
+ones drawn with the obstacles, and cover the corners of buildings that enter the
+right-of-way.
+
+The images come next, from the same columns:
+
+```py
+area = streets.ground_area()
+cover = photo.segment_to_folder(
+    model, "land_cover/", area, overlap=64, layout="bands"
+)
+streets.refine_right_of_way(Ground(cover, classes))
+```
+
+With an accurate orthophoto on a part of the area only, give it first:
+`Ground([best, other], classes)`. A new call can only reduce the widths: start again
+from `add_right_of_way` to replace the images.
+
 ## Facade lines and measures
 
 `facade_lines` draws the facades seen from each street, outside the junctions
