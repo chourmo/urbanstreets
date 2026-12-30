@@ -19,6 +19,7 @@ from urbanstreets.geometry import (
     THREADS,
     attached_parts,
     closed,
+    components,
     polygonal,
     share,
     simplified,
@@ -26,8 +27,9 @@ from urbanstreets.geometry import (
     union,
     without,
     without_holes,
+    without_spikes,
 )
-from urbanstreets.ground import IMAGE, MINIMUM, Ground
+from urbanstreets.ground import IMAGE, MINIMUM, Ground, roundabout_polygons
 from urbanstreets.islands import ISLAND_COLUMNS, island_columns, square_cores
 from urbanstreets.junctions import (
     JunctionOptions,
@@ -341,6 +343,50 @@ def _limit_quality(limits: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(res)
 
 
+def _roundabouts(
+    lines: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    half: np.ndarray,
+    squares: np.ndarray,
+) -> pd.DataFrame:
+    """Roundabouts that are not squares, from the axes of their arcs: ``core``, the
+    hull of the axes, ``half`` width of the carriageway and number of ``troncons``"""
+    number = components(a, b, int(max(a.max(), b.max())) + 1)[a]
+    local = pd.factorize(number)[0]
+    res = pd.Series(half).groupby(local).agg(half="max", troncons="size")
+    axes = pd.Series(lines).groupby(local).agg(list)
+    core = shapely.convex_hull([shapely.multilinestrings(x) for x in axes])
+    res["core"] = core
+    # an arc alone is not a roundabout, the others being out of the network
+    kept = shapely.area(core) > MIN_AREA
+    kept[shapely.STRtree(squares).query(core, predicate="intersects")[0]] = False
+    return res[kept].reset_index(drop=True)
+
+
+def _add_roundabouts(
+    junctions: pd.DataFrame, polygons: np.ndarray, troncons: np.ndarray
+) -> pd.DataFrame:
+    """Junctions with the polygons of the roundabouts, each one joined to the junction
+    it shares most with, without overlaps"""
+    shapes = junctions["geometry"].to_numpy()
+    i, j = shapely.STRtree(shapes).query(polygons, predicate="intersects")
+    shared = shapely.area(shapely.intersection(polygons[i], shapes[j]))
+    best = pd.DataFrame({"i": i, "j": j, "shared": shared})
+    best = best.loc[best.groupby("i")["shared"].idxmax()].set_index("i")["j"]
+    group = best.reindex(range(len(polygons))).to_numpy(float)
+    alone = np.isnan(group)
+    group[alone] = len(shapes) + np.arange(alone.sum())
+    group = group.astype(int)
+    size = len(shapes) + alone.sum()
+    shapes = union(np.r_[shapes, polygons], np.r_[np.arange(len(shapes)), group], size)
+    # the other junctions stop at the roundabouts
+    order = np.isin(np.arange(size), group).astype(int)
+    shapes = gh.remove_overlaps(gpd.GeoSeries(shapes), order).to_numpy()
+    count = np.r_[junctions["troncons"].to_numpy(), troncons[alone]]
+    return pd.DataFrame({"troncons": count, "geometry": polygonal(shapes)})
+
+
 def _facade_right_of_way(
     streets,
     parts: pd.DataFrame,
@@ -426,7 +472,7 @@ def _facade_right_of_way(
     shapes = attached_parts(shapes, short)
 
     # junctions, then squares that absorb what they cover
-    groups, junctions = junction_polygons(
+    count, junctions = junction_polygons(
         lines, table, pairs, ends, solid, shapes, options
     )
     # the islands of add_islands, found here when it was not called
@@ -454,14 +500,29 @@ def _facade_right_of_way(
         original, a, b, round_, names, drawn, solid, islands, parks, main
     )
     squares, shapes, junctions = absorb(squares, shapes, short, junctions)
-    count = pd.Series(table[["group_0", "group_1"]].to_numpy().ravel())
-    count = count.value_counts().reindex(groups).to_numpy()
     local, junctions = merge_overlaps(polygonal(simplified(junctions)))
     junctions = pd.DataFrame(
         {
             "troncons": pd.Series(count).groupby(local).sum().to_numpy(),
             "geometry": polygonal(junctions),
         }
+    )
+    if ground is not None and round_.any():
+        halves = own["half"].to_numpy(float)[round_]
+        found = _roundabouts(original[round_], a[round_], b[round_], halves, squares)
+        beside = shapes[~ring[out] & ~shapely.is_missing(shapes)]
+        core, halves = found["core"].to_numpy(), found["half"].to_numpy()
+        rounds = roundabout_polygons(core, halves, beside, solid, ground, data.crs)
+        rounds = polygonal(simplified(without(rounds, squares)))
+        kept = ~shapely.is_missing(rounds)
+        if kept.any():
+            rounds, count = rounds[kept], found["troncons"].to_numpy()[kept]
+            junctions = _add_roundabouts(junctions, rounds, count)
+            shapes = without(shapes, rounds)
+    # the carriageways stay, even narrow
+    roads = shapely.buffer(original, own["half"].to_numpy(float))
+    junctions["geometry"] = polygonal(
+        without_spikes(junctions["geometry"].to_numpy(), roads)
     )
     shapes = polygonal(simplified(shapes))
     squares = polygonal(simplified(squares))
@@ -487,6 +548,7 @@ def _facade_right_of_way(
     shapes = np.r_[shapes[~merged], polygonal(pieces)]
     axes = shapely.force_2d(data.geometry.to_numpy()[arc])
     shapes = polygonal(share(shapes, axes, own.loc[arc, "half"].to_numpy()))
+    shapes = polygonal(without_spikes(shapes, roads))
     # a part cut off its street does not belong to it
     shapes = attached_parts(shapes, axes)
     logger.info(

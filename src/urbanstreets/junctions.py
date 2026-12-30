@@ -234,8 +234,9 @@ def junction_polygons(
     streets: np.ndarray,
     options: JunctionOptions,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Group number and polygon of the junctions, from the ends of the streets
-    (row number in lines as arc) and without the solid obstacles nor the streets"""
+    """Number of ends of streets and polygon of the junctions, from the ends of the
+    streets (row number in lines as arc) and without the solid obstacles nor the
+    streets. A group cut by a street gives several junctions"""
     n = len(lines)
     size = shapely.length(lines)
     half = table["half"].to_numpy()
@@ -292,7 +293,13 @@ def junction_polygons(
     owner, pieces = np.concatenate(owner), np.concatenate(pieces)
     flat = (shapely.get_type_id(pieces) == 3) & (owner >= 0)
     groups, local = np.unique(owner[flat], return_inverse=True)
-    return groups, _carve(union(pieces[flat], local, len(groups)), [solid, streets])
+    polygons = _carve(union(pieces[flat], local, len(groups)), [solid, streets])
+
+    # the nodes of the groups, once for each end of a street
+    nodes = np.r_[shapely.get_point(lines, 0), shapely.get_point(lines, -1)]
+    group = number.T.ravel()
+    kept = np.isin(group, groups)
+    return _around_nodes(polygons, nodes[kept], np.searchsorted(groups, group[kept]))
 
 
 def merge_overlaps(
@@ -309,6 +316,28 @@ def merge_overlaps(
     return local, union(polygons[kept], local[kept], len(keys))
 
 
+def _around_nodes(
+    polygons: np.ndarray, nodes: np.ndarray, group: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Number of nodes and polygon of the junctions: the largest part of the polygon
+    of each group, and its other parts that have a node"""
+    parts, index = shapely.get_parts(polygons, return_index=True)
+    order = np.lexsort((-shapely.area(parts), index))
+    parts, index = parts[order], index[order]
+    keys, first = np.unique(index, return_index=True)
+    largest = np.full(len(polygons), -1)
+    largest[keys] = first
+    # the nodes out of the parts, as under a building, go with the largest one
+    part = largest[group]
+    i, j = shapely.STRtree(parts).query(nodes, predicate="intersects")
+    own = index[j] == group[i]
+    part[i[own]] = j[own]
+    count = np.bincount(part[part >= 0], minlength=len(parts))
+    kept = count > 0
+    kept[first] = True
+    return count[kept], parts[kept]
+
+
 def _carve(polygons: np.ndarray, layers: list) -> np.ndarray:
     """Polygons with small gaps and holes filled, without the layers"""
     for distance in (1.0, -1.0):
@@ -323,10 +352,4 @@ def _carve(polygons: np.ndarray, layers: list) -> np.ndarray:
     polygons = without_holes(polygons)
     for layer in layers:
         polygons = without(polygons, layer)
-    # the largest part is the junction
-    parts, index = shapely.get_parts(polygons, return_index=True)
-    order = np.lexsort((-shapely.area(parts), index))
-    keys, first = np.unique(index[order], return_index=True)
-    res = np.full(len(polygons), None, dtype=object)
-    res[keys] = parts[order[first]]
-    return res
+    return polygons

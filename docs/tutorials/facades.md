@@ -135,8 +135,11 @@ the share of each side read in the images, `part_defaut_gauche` and
 `part_defaut_droite` the share without facade nor image, left at the minimum: check
 these streets first.
 
-The images are not used for roundabouts, squares and bridges. Trees over the sidewalks
-hide the ground, and a car park beside a street looks like the street.
+A roundabout that is not a square is a `"carrefour"` up to the end of the ground around
+it, or to the first building. The images are not used for squares and bridges. Trees
+over the sidewalks hide the ground, and a car park beside a street looks like the
+street: the limit of a roundabout passes in front of it, between the limits on both
+sides.
 
 ## Facade lines and measures
 

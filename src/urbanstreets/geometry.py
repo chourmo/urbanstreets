@@ -12,6 +12,8 @@ import shapely
 SLIT = 0.05
 # simplification of the polygons, in metres
 SIMPLIFY = 0.1
+# width under which a part of a polygon is a spike, in metres
+SPIKE = 2.0
 # smallest part or hole of a polygon, in m²
 MIN_AREA = 1.0
 # smallest part kept of a square, or of a street around it, in m²
@@ -88,6 +90,26 @@ def polygonal(geometries: np.ndarray) -> np.ndarray:
     return gh.clean_polygons(
         gpd.GeoSeries(geometries), MIN_AREA, MIN_AREA, THREADS
     ).to_numpy()
+
+
+def without_spikes(polygons: np.ndarray, kept: np.ndarray) -> np.ndarray:
+    """Polygons without their parts narrower than SPIKE, as where a facade is seen
+    between two buildings. Their corners are not rounded, and what the polygons of
+    kept cover stays"""
+    options = {"join_style": "mitre", "mitre_limit": 2, "threads": THREADS}
+    wide = gh.in_threads(shapely.buffer, polygons, -SPIKE / 2, **options)
+    wide = gh.in_threads(shapely.buffer, wide, SPIKE / 2 + SLIT, **options)
+    thin = gh.in_threads(shapely.difference, polygons, wide, threads=THREADS)
+    thin = without(thin, kept)
+    parts, index = shapely.get_parts(thin, return_index=True)
+    # a corner is not a spike
+    spike = shapely.area(parts) > MIN_AREA
+    keys, local = np.unique(index[spike], return_inverse=True)
+    res = polygons.copy()
+    if len(keys):
+        spikes = union(parts[spike], local, len(keys))
+        res[keys] = shapely.difference(polygons[keys], spikes)
+    return res
 
 
 def attached_parts(polygons: np.ndarray, lines: np.ndarray) -> np.ndarray:
