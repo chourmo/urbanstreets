@@ -9,6 +9,7 @@ import pytest
 import shapely
 
 from urbanstreets import BDTopoRouteSchema, Streets
+from urbanstreets.junctions import _around_nodes
 
 SCHEMA = BDTopoRouteSchema()
 
@@ -527,3 +528,17 @@ def test_strokes_roundabout_threshold():
     strokes = Streets(bend).strokes()
     assert strokes[3] != strokes[4]
     assert Streets(bend).strokes(angle_threshold=140)[[3, 4]].nunique() == 1
+
+
+def test_a_junction_cut_by_a_street_keeps_its_nodes():
+    # two nodes of a group, on both sides of a street, and a corner without node
+    whole = shapely.box(0, 0, 50, 10).difference(shapely.box(30, 0, 38, 10))
+    corner = shapely.box(60, 0, 65, 5)
+    polygons = np.array([None, whole.union(corner), shapely.box(100, 0, 110, 10)])
+    # the last node of the first group is under a building
+    nodes = shapely.points([(5, 5), (5, 5), (45, 5), (90, 90), (105, 5)])
+
+    count, parts = _around_nodes(polygons, nodes, np.array([1, 1, 1, 1, 2]))
+
+    assert count.tolist() == [3, 1, 1]
+    assert [x.bounds[0] for x in parts] == [0, 38, 100]

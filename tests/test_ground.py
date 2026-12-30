@@ -4,11 +4,13 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import LineString, box
+import shapely
+from shapely.geometry import LineString, Point, Polygon, box
 from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets import Ground, Streets
+from urbanstreets.geometry import without_spikes
 
 PAVED, GRASS = 3, 8
 
@@ -176,3 +178,112 @@ def test_ground_arguments():
     streets = Streets(make_data())
     with pytest.raises(ValueError, match="needs the obstacles"):
         streets.right_of_way(ground=Ground(cover, [3]))
+
+
+def test_narrow_parts_are_removed():
+    # a street of 20 m, with a corner, a spike and a narrow path
+    street = shapely.union_all(
+        [
+            box(0, 0, 100, 20),
+            Polygon([(40, 20), (41.5, 20), (41, 35)]),
+            box(100, 9, 130, 10),
+            box(70, 20, 74, 25),
+        ]
+    )
+    path = LineString([(90, 9.5), (130, 9.5)]).buffer(0.5, cap_style="flat")
+
+    streets, nowhere = np.array([street, None]), box(0, 90, 1, 91)
+    [res, missing] = without_spikes(streets, np.array([path]))
+    [alone, _] = without_spikes(streets, np.array([nowhere]))
+
+    expected = shapely.union_all([box(0, 0, 100, 20), path, box(70, 20, 74, 25)])
+    assert res.symmetric_difference(expected).area < 0.5
+    assert alone.symmetric_difference(expected.difference(path)).area < 20.5
+    assert not alone.intersects(box(105, 0, 130, 20))
+    # the corners stay
+    assert alone.intersects(Point(0, 0)) and missing is None
+
+
+CENTRE = (1050, 1000)
+
+
+class Disc(Cover):
+    """An image: paved up to a distance from the centre of the roundabout and along
+    the street, grass elsewhere. Without data on one side of x = xmax"""
+
+    def __init__(self, radius, xmax=np.inf):
+        self.radius, self.xmax = radius, xmax
+
+    def sample(self, points):
+        x, y = points.x.to_numpy() - CENTRE[0], points.y.to_numpy() - CENTRE[1]
+        paved = (np.hypot(x, y) < self.radius) | (np.abs(y) < 4)
+        res = pd.Series(np.where(paved, PAVED, GRASS), dtype="uint8[pyarrow]")
+        return pd.DataFrame({"class": res.mask(x + CENTRE[0] > self.xmax)})
+
+
+def roundabout(ground, obstacles=(), **options):
+    """Right-of-way of a roundabout of 15 m of radius, in two arcs, and of a street
+    of 100 m that meets it on the left"""
+    turn = np.linspace(np.pi, -np.pi, 41)
+    ring = np.c_[CENTRE[0] + 15 * np.cos(turn), CENTRE[1] + 15 * np.sin(turn)]
+    lines = [ring[:21], ring[20:], [(935, 1000), ring[0]]]
+    data = make_data()
+    for i, (line, ends) in enumerate(
+        zip(lines, [(50, 51), (51, 50), (52, 50)], strict=True)
+    ):
+        data.loc[data.index[i], "geometry"] = LineString(line)
+        data.loc[data.index[i], [SCHEMA.source, SCHEMA.target]] = ends
+    data["largeur_de_chaussee"] = 6.0
+    data["nature_detaillee"] = pd.Series(
+        ["Rond-point"] * 2 + [None] * (len(data) - 2), dtype="string[pyarrow]"
+    )
+    data[SCHEMA.urbain] = True
+    streets = Streets(data)
+    walls = gpd.GeoDataFrame(geometry=[box(0, 900, 1, 901), *obstacles], crs=2154)
+    streets.add_facades(walls)
+    res = streets.right_of_way(obstacles=walls, ground=ground, **options)
+    return res[res.intersects(Point(CENTRE).buffer(100)) & (res["emprise"] != "mini")]
+
+
+def test_a_roundabout_stops_at_the_end_of_the_ground():
+    res = roundabout(Ground(Disc(24), [PAVED]))
+
+    [junction] = res.loc[res["emprise"] == "carrefour", "geometry"]
+    around = Point(CENTRE).buffer(24)
+    assert junction.symmetric_difference(around).area < 0.06 * around.area
+    # the street stops at the roundabout
+    assert shapely.area(shapely.union_all(res.geometry)) == pytest.approx(
+        res.geometry.area.sum(), abs=0.1
+    )
+    street = res.geometry[res["emprise"].isin(["reelle", "maxi"])].union_all()
+    assert street.covers(box(945, 998, 1020, 1002))
+
+
+def test_a_roundabout_stops_at_the_buildings_and_not_in_a_car_park():
+    wall = box(1070, 990, 1075, 1010)
+    built = roundabout(Ground(Disc(24), [PAVED]), [wall])
+    # ground without end on all sides, only the carriageway is known
+    endless = roundabout(Ground(Disc(90), [PAVED]))
+
+    [junction] = built.loc[built["emprise"] == "carrefour", "geometry"]
+    assert junction.intersection(wall).area == pytest.approx(0, abs=1e-6)
+    assert not junction.contains(Point(1073, 1000))
+    [junction] = endless.loc[endless["emprise"] == "carrefour", "geometry"]
+    assert junction.area == pytest.approx(np.pi * 18**2, rel=0.1)
+
+
+def test_a_roundabout_without_image_or_in_a_square_does_not_change():
+    plain = roundabout(None)
+    missing = roundabout(Ground(Disc(24, xmax=0), [PAVED]))
+
+    assert shapely.equals(missing.geometry.to_numpy(), plain.geometry.to_numpy()).all()
+
+    # buildings all around make a square of the roundabout
+    ring = Point(CENTRE).buffer(35).difference(Point(CENTRE).buffer(28))
+    walls = [ring.difference(box(900, 994, 1050, 1006))]
+    square = roundabout(None, walls)
+    same = roundabout(Ground(Disc(24), [PAVED]), walls)
+
+    [before] = square.loc[square["emprise"] == "place", "geometry"]
+    [after] = same.loc[same["emprise"] == "place", "geometry"]
+    assert after.equals(before)

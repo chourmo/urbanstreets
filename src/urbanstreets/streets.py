@@ -1168,8 +1168,8 @@ class Streets:
         - ``"maxi"``, the streets between the junctions, following the facades:
           they are found every metre and joined in their order along the street,
           a recess shorter than gap is closed, a lone facade shorter than gap is
-          ignored. Streets only following each other are measured as one, then
-          cut back into their arcs.
+          ignored, a part of less than 2 m of width is removed. Streets only
+          following each other are measured as one, then cut back into their arcs.
         - ``"carrefour"``, the junctions, cut at the facades of the crossing
           streets. Close junctions are grouped, see JunctionOptions.
         - ``"place"``, the squares: roundabouts, streets named as a square and
@@ -1187,7 +1187,8 @@ class Streets:
         With ground, the images of the land cover bound the sides of the streets
         whose facades are missing, irregular or set back: the polygons are the
         ``"reelle"`` right-of-way, sidewalks included, instead of the
-        ``"maxi"``. The roundabouts and squares do not use them.
+        ``"maxi"``. They also bound the roundabouts that are not squares, then
+        ``"carrefour"``. The squares do not use them.
 
         Parameters
         ----------

@@ -4,14 +4,28 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+import geometryhelpers as gh
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
+
+from urbanstreets.geometry import THREADS, without
 
 # points read at once, to bound the memory
 POINTS = 1_000_000
 # what gives the limit of a side at a point of the axis
 FACADE, IMAGE, MINIMUM = 0, 1, 2
+# distance between the rays around a roundabout, in metres, and angle between the
+# ones turning around a corner, in degrees
+RING_STEP, RING_TURN = 0.5, 7.0
+# length of the running median of the limits around a roundabout, in metres
+RING_WINDOW = 3.0
+# half width of the narrowest part of a roundabout, in metres: the rays going between
+# two cars or down a path make spikes
+RING_OPENING = 4.0
+# smallest share of the rays with an image around a roundabout
+RING_SEEN = 0.5
 
 
 class Image(Protocol):
@@ -30,6 +44,9 @@ class Ground:
     Else the limit of the side is the end of the ground in the images: the
     carriageway, the parking lanes and the sidewalks, up to the plants, the walls or
     the buildings. It stays between the minimum of the street and its facades.
+
+    The roundabouts that are not squares stop at the end of the ground around them, or
+    at the first obstacle.
 
     Parameters
     ----------
@@ -209,3 +226,100 @@ def ground_limits(
     limit[use] = np.where(kept, limit[use], end)
     source[use] = np.where(kept, source[use], IMAGE)
     return limit, source
+
+
+def _around(limit: np.ndarray, row: np.ndarray, low: np.ndarray) -> np.ndarray:
+    """Limits smoothed around each closed line, the unknown ones between their
+    neighbours, low where a line has none. The rays of a row follow each other"""
+    size = len(limit)
+    # three turns, the middle one has neighbours on both sides
+    turn = np.repeat([0, 1, 2], size)
+    index = np.tile(np.arange(size), 3)
+    order = np.lexsort((turn, row[index]))
+    index, turn = index[order], turn[order]
+    empty = pd.Series(limit).groupby(row).transform("count").eq(0).to_numpy()
+    values = pd.Series(np.where(empty, low, limit)[index])
+    window = int(round(RING_WINDOW / RING_STEP)) // 2 * 2 + 1
+    near = values.groupby(row[index]).rolling(window, center=True, min_periods=1)
+    near = near.median().droplevel(0).sort_index()
+    values = near.where(values.notna()).interpolate(limit_direction="both")
+    res = np.empty(size)
+    res[index[turn == 1]] = values[turn == 1]
+    return res
+
+
+def roundabout_polygons(
+    cores: np.ndarray,
+    half: np.ndarray,
+    streets: np.ndarray,
+    solid: np.ndarray,
+    ground: Ground,
+    crs,
+) -> np.ndarray:
+    """Right-of-way of the roundabouts, up to the end of the ground around them.
+
+    Parameters
+    ----------
+    cores : numpy.ndarray
+        Convex hull of the axes of each roundabout.
+    half : numpy.ndarray
+        Half width of the carriageway of each roundabout, its smallest limit.
+    streets, solid : numpy.ndarray
+        Polygons of the streets that meet the roundabouts, where they stop, and
+        obstacles.
+
+    Returns
+    -------
+    numpy.ndarray
+        One polygon for each core, None when most of it has no image.
+    """
+    res = np.full(len(cores), None, dtype=object)
+    if not len(cores):
+        return res
+    reach = ground.reach
+    rays = gh.outward_rays(gpd.GeoSeries(cores), RING_STEP, reach, RING_TURN)
+    row = rays["row"].to_numpy(int)
+    origin = rays[["x", "y"]].to_numpy(float)
+    normal = rays[["dx", "dy"]].to_numpy(float) / reach
+    low = half[row]
+
+    def first(polygons):
+        """Distance to the first polygon of each ray, 0 inside of one"""
+        near = shapely.STRtree(polygons).query(cores, "dwithin", distance=reach)[1]
+        near = polygons[np.unique(near)]
+        if not len(near):
+            return np.full(len(rays), np.inf)
+        hits = gh.RayCaster(gpd.GeoSeries(near)).first(rays)
+        distance = hits["distance"].mask(hits["covered"], 0.0)
+        return distance.fillna(np.inf).to_numpy(float)
+
+    end = _ends(origin, normal, low, ground, crs)
+    seen = pd.Series(~np.isnan(end)).groupby(row).mean()
+    seen = seen.reindex(range(len(cores)), fill_value=0) >= RING_SEEN
+    end = np.fmin(end, first(solid))
+    street = first(streets)
+    mouth = np.isfinite(street) & ~(street > end)
+    # the ground without end, as a car park, tells nothing
+    limit = np.where(mouth | ~np.isfinite(end), np.nan, end)
+    limit = np.where(mouth, street, _around(limit, row, low))
+    limit = np.maximum(limit, low)
+
+    found = np.flatnonzero(seen)
+    kept = np.isin(row, found)
+    if not len(found):
+        return res
+    corners = (origin + limit[:, None] * normal)[kept]
+    rings = shapely.linearrings(corners, indices=pd.factorize(row[kept])[0])
+    polygons = shapely.union(shapely.make_valid(shapely.polygons(rings)), cores[found])
+    polygons = without(polygons, solid)
+    for distance in (-RING_OPENING, RING_OPENING):
+        polygons = gh.in_threads(shapely.buffer, polygons, distance, threads=THREADS)
+    around = shapely.buffer(cores[found], half[found])
+    polygons = without(shapely.union(polygons, around), solid)
+    # the part of the roundabout, without what an obstacle cuts from it
+    parts, index = shapely.get_parts(polygons, return_index=True)
+    shared = shapely.area(shapely.intersection(parts, cores[found][index]))
+    order = np.lexsort((-shared, index))
+    keys, best = np.unique(index[order], return_index=True)
+    res[found[keys]] = parts[order[best]]
+    return res

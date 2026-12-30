@@ -4,6 +4,16 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Not released
+
+- `Streets.right_of_way(ground=)`: the roundabouts that are not squares stop at the end
+  of the ground around them, instead of the polygon of their junctions.
+- `Streets.right_of_way`: the spikes of less than 2 m of width, where a facade is seen
+  between two buildings, are removed from the streets and the junctions.
+- `Streets.right_of_way`: a group of junctions cut in several parts by one of its
+  streets keeps all the parts around a node, not only the largest one: they left holes
+  between the streets.
+
 ## 0.14.0 (2026-12-29)
 
 - `Streets.right_of_way(ground=Ground(images, classes))`: the real right-of-way,
