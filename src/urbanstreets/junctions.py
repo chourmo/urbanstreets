@@ -61,9 +61,17 @@ def _angles(lines: np.ndarray, at_end: int) -> np.ndarray:
 
 
 def plan(
-    lines: np.ndarray, table: pd.DataFrame, ring: np.ndarray, options: JunctionOptions
+    lines: np.ndarray,
+    table: pd.DataFrame,
+    ring: np.ndarray,
+    options: JunctionOptions,
+    known: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Cuts of the streets and sides of the junctions.
+
+    known are the ``start`` and ``end`` of the streets out of the junctions, in metres
+    along the lines, by row number: the cuts are then those, and the missing streets
+    are inside a junction.
 
     Returns the table with ``cut_0`` and ``cut_1`` (length left to the junction at
     each end), ``inner`` (inside a junction) and ``group_0``, ``group_1`` (-1
@@ -122,8 +130,11 @@ def plan(
     # close junctions whose cuts meet at the facades are one
     short = size < options.inner
     inner |= both & short & (size - reach.sum(axis=0) < options.rest)
+    if known is not None:
+        inner = ring | ~np.isin(np.arange(n), known.index)
     group = components(a[inner], b[inner], len(nodes))
-    inner |= both & (group[a] == group[b]) & (size < options.inner)
+    if known is None:
+        inner |= both & (group[a] == group[b]) & (size < options.inner)
 
     # around each node: right side then left side of each branch
     sides = pd.concat([ends.assign(left=0), ends.assign(left=1)], ignore_index=True)
@@ -186,6 +197,10 @@ def plan(
     total = cut.sum(axis=0)
     room = np.maximum(size - options.rest, size / 2)
     cut = cut * np.minimum(1, room / np.maximum(total, 1e-9))
+    if known is not None:
+        known = known.reindex(range(n))
+        cut = np.stack([known["start"], size - known["end"]])
+        cut = np.maximum(np.nan_to_num(cut), 0)
 
     number = np.where(junction, group[codes], -1).reshape(2, n)
     table = table.assign(

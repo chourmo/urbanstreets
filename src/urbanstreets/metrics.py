@@ -11,10 +11,8 @@ import shapely
 
 from urbanstreets.facadeline import other_streets, street_axes
 from urbanstreets.geometry import THREADS, without
-from urbanstreets.utils import carriageway_width
+from urbanstreets.utils import SIDES, carriageway_width
 
-# names of the sides, 1 is the left of the geometry
-SIDES = {1: "gauche", -1: "droite"}
 COLUMNS = [
     "arc",
     "cote",
