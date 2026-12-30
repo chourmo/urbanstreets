@@ -4,6 +4,12 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Not released
+
+- `Streets.right_of_way`: the squares on several sides of one block of buildings, as
+  around a church, are one square when streets of the same name made them. The junctions
+  and streets between them are part of it, except on the main streets.
+
 ## 0.15.0 (2026-12-30)
 
 - `Streets.right_of_way(ground=)`: the roundabouts that are not squares stop at the end
