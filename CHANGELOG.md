@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Not released
+## 0.15.0 (2026-12-30)
 
 - `Streets.right_of_way(ground=)`: the roundabouts that are not squares stop at the end
   of the ground around them, instead of the polygon of their junctions.
