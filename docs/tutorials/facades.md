@@ -129,8 +129,8 @@ real = streets.right_of_way(
 `ground_area` gives where the images are needed: not behind the first facade, nor on
 the sides with regular facades close to the street. Give it the same options as
 `right_of_way` and `Ground`. `layout="bands"` uses fewer images of the model than a
-regular grid, and so does an `overlap` of 64 pixels instead of 128: it gave the same
-limits in our tests, with one model. With several images,
+regular grid, and so does an `overlap` of 64 pixels instead of 128: the
+limits were as accurate in our tests, with one model. With several images,
 `Ground([best, other], classes)` reads the next one where the first has no data.
 
 The streets are `"reelle"` instead of `"maxi"`. A side keeps its facades where they
