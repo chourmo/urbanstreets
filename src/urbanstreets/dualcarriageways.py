@@ -35,7 +35,7 @@ import pyarrow.compute as pc
 import shapely
 
 from urbanstreets import inspection
-from urbanstreets.network import Arcs, split_arcs
+from urbanstreets.network import Arcs, arcs_around, replace_part, split_arcs
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -187,6 +187,11 @@ def merge_dual_carriageways(
         "junctions": 0,
     }
     records = [] if inspect else None
+    # the passes only look at the one way roads, what is between them, and the rings
+    core = _one_way(df, schema)
+    network, part = df, arcs_around(df, schema, core, options.max_distance)
+    part |= _rings(df, schema)
+    df = network.loc[part]
     df = _merge_pass(df, schema, options, "dual", counts, records)
     if options.eyes:
         eyes = {k: 0 for k in counts} | {"eye_candidates": 0, "eye_refused": 0}
@@ -200,7 +205,28 @@ def merge_dual_carriageways(
         counts["candidates"] = (
             pd.concat(records, ignore_index=True) if records else None
         )
-    return df, counts
+    return replace_part(network, part, df).reset_index(drop=True), counts
+
+
+def _rings(df: gpd.GeoDataFrame, schema: BDTopoRouteSchema) -> np.ndarray:
+    """Mask of the arcs of the roundabouts"""
+    ring = df[schema.nature_detaillee].eq("Rond-point")
+    return ring.fillna(False).to_numpy(bool)
+
+
+def _one_way(df: gpd.GeoDataFrame, schema: BDTopoRouteSchema) -> np.ndarray:
+    """Mask of the arcs that can be a carriageway: one way for cars, not on a
+    roundabout, a slip road or a motorway"""
+    one = df[schema.dir_vl].notna().to_numpy() & ~is_false(df[schema.acces_vl])
+    slip = df[schema.nature_detaillee].eq("Bretelle").fillna(False).to_numpy(bool)
+    motorway = df["type_autoroutier"].fillna(False).to_numpy(bool)
+    return one & ~_rings(df, schema) & ~slip & ~motorway
+
+
+def _new_labels(rows: gpd.GeoDataFrame, df: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """The rows on new labels, after those of df"""
+    start = int(df.index.max()) + 1
+    return rows.set_axis(pd.RangeIndex(start, start + len(rows)))
 
 
 def _merge_pass(
@@ -249,8 +275,7 @@ class _CarriagewayMerge(Arcs):
         super().__init__(df, sc)
         self.fwd = df[sc.dir_vl].to_numpy(dtype=bool, na_value=True)
         self.car = ~is_false(df[sc.acces_vl])
-        detail = df[sc.nature_detaillee]
-        self.ring = detail.eq("Rond-point").fillna(False).to_numpy(bool)
+        self.ring = _rings(df, sc)
         self.ring_nodes = np.unique(np.r_[self.src[self.ring], self.tgt[self.ring]])
 
     # ----------------------------------------------------------------------------
@@ -262,12 +287,9 @@ class _CarriagewayMerge(Arcs):
         one of them in and one out of the same name; for eyes, the arcs not
         merged yet, through the nodes of degree 2 on the roads open to cars"""
         sc, df, opt = self.schema, self.df, self.options
-        one = df[sc.dir_vl].notna().to_numpy() & self.car
-        slip = df[sc.nature_detaillee].eq("Bretelle").fillna(False).to_numpy(bool)
-        motorway = df["type_autoroutier"].fillna(False).to_numpy(bool)
         name = df[sc.nom_rue]
         road = _road_links(df)
-        base = one & ~self.ring & ~slip & ~motorway
+        base = _one_way(df, sc)
         if kind == "dual":
             sep = df["chaussee_separee"].fillna(False).to_numpy(bool)
             known = name.notna().to_numpy() | ~np.isnan(road)
@@ -687,7 +709,7 @@ class _CarriagewayMerge(Arcs):
         split, n_parts = np.unique(part_arc, return_counts=True)
 
         keep = np.setdiff1d(np.arange(len(df)), split)
-        self.df = pd.concat([df.iloc[keep], parts], ignore_index=True)
+        self.df = pd.concat([df.iloc[keep], _new_labels(parts, df)])
         new_pos = pd.Series(np.arange(len(keep)), index=keep)
         part_pos = len(keep) + np.arange(len(parts))
         # chains: a split arc replaced by its parts, in travel order
@@ -879,7 +901,7 @@ class _CarriagewayMerge(Arcs):
         out[sc.target] = pd.array(tgt, dtype=df[sc.target].dtype)
         out = out.set_geometry(gpd.GeoSeries(geoms, index=df.index, crs=df.crs))
         removed = np.union1d(drop, loops)
-        out = pd.concat([out.drop(index=df.index[removed]), new], ignore_index=True)
+        out = pd.concat([out.drop(index=df.index[removed]), _new_labels(new, df)])
         counts.update(
             merged=n,
             arcs_dropped=len(removed),
