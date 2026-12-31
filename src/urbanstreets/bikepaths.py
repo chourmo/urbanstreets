@@ -21,7 +21,13 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets import geometry, inspection
-from urbanstreets.network import Arcs, split_arcs
+from urbanstreets.network import (
+    Arcs,
+    arcs_around,
+    outside_links,
+    replace_part,
+    split_arcs,
+)
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import (
     CUT_SNAP,
@@ -126,6 +132,11 @@ class BikePathOptions:
     sentier_cover: float = 0.8
 
 
+def _in_threads(function, *values, **options) -> np.ndarray:
+    """A function of shapely on the rows of values, on several threads"""
+    return gh.in_threads(function, *values, threads=geometry.THREADS, **options)
+
+
 def flag_lateral_sentiers(
     df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, options: BikePathOptions
 ) -> np.ndarray:
@@ -165,21 +176,29 @@ def flag_lateral_sentiers(
     count = np.maximum(2, np.ceil(length / 5).astype(int) + 1)
     path = np.repeat(np.arange(len(paths)), count)
     step = ranks(count)
-    points = shapely.line_interpolate_point(
-        geo[paths][path], step / (count - 1)[path], normalized=True
+    points = _in_threads(
+        shapely.line_interpolate_point,
+        geo[paths][path],
+        step / (count - 1)[path],
+        normalized=True,
     )
-    named = pd.notna(name[paths])
+
+    def near_same_name(points, names):
+        i, j = tree.query(
+            points, predicate="dwithin", distance=options.sentier_distance
+        )
+        res = np.zeros(len(points), dtype=bool)
+        res[i[names[i] == name[roads[j]]]] = True
+        return res
+
+    named = pd.notna(name[paths])[path]
     found = np.zeros(len(path), dtype=bool)
-    for with_name, distance in (
-        (True, options.sentier_distance),
-        (False, options.unnamed_distance),
-    ):
-        sel = np.flatnonzero(named[path] == with_name)
-        i, j = tree.query(points[sel], predicate="dwithin", distance=distance)
-        if with_name:
-            same = name[paths][path[sel[i]]] == name[roads[j]]
-            i = i[same]
-        found[sel[i]] = True
+    if named.any():
+        found[named] = _in_threads(
+            near_same_name, points[named], name[paths][path[named]]
+        )
+    if not named.all():
+        found[~named] = geometry.near(points[~named], tree, options.unnamed_distance)
     part = np.bincount(path, weights=found, minlength=len(paths)) / count
     return paths[part >= options.sentier_cover]
 
@@ -256,19 +275,55 @@ def transfer_bike_paths(
         (``dropped_cleabs``).
     """
     opt = options or BikePathOptions()
-    flagged = 0
-    nature = schema.nature_detaillee
+    lateral = np.array([], dtype="int64")
     if kind == "bike" and opt.sentiers:
         lateral = flag_lateral_sentiers(df, schema, opt)
-        flagged = len(lateral)
-        if flagged:
-            df = df.copy()
-            # their detailed nature is given back to the sentiers left
-            df[FLAGGED] = np.isin(np.arange(len(df)), lateral)
-            df[ORIGINAL] = df[nature]
-            df.loc[df.index[lateral], nature] = schema.bike_paths[1]
+    core, _ = _dedicated_masks(df, schema, kind)
+    core[lateral] = True
+    if not core.any():
+        return df, _empty_counts() | {
+            "sentiers": 0,
+            "walk_opened": 0,
+            "bike_paths": 0,
+            "bike_paths_km": 0.0,
+        }
+    # every comparison is made near the dedicated ways: on this part only
+    distance = max(
+        2 * opt.max_distance,
+        opt.facing_distance,
+        opt.snap,
+        opt.short_length + opt.short_detour,
+    )
+    part = arcs_around(df, schema, core, distance)
+    flagged = np.isin(np.flatnonzero(part), lateral)
+    links = outside_links(df, schema, part)
+    data, counts = _transfer_part(
+        df.loc[part], schema, opt, kind, flagged, links, inspect
+    )
+    return replace_part(df, part, data), counts
+
+
+def _transfer_part(
+    df: gpd.GeoDataFrame,
+    schema: BDTopoRouteSchema,
+    opt: BikePathOptions,
+    kind: str,
+    lateral: np.ndarray,
+    links: tuple[np.ndarray, np.ndarray],
+    inspect: bool,
+) -> tuple[gpd.GeoDataFrame, dict]:
+    """The transfer on the part of the network around the dedicated ways; lateral is
+    the mask of the sentiers along a road, links the nodes joined outside the part"""
+    flagged = int(lateral.sum())
+    nature = schema.nature_detaillee
+    if flagged:
+        df = df.copy()
+        # their detailed nature is given back to the sentiers left
+        df[FLAGGED] = lateral
+        df[ORIGINAL] = df[nature]
+        df.loc[lateral, nature] = schema.bike_paths[1]
     df, departures, cuts = _cut_departures(df, schema, opt, kind)
-    net = _PathTransfer(df, schema, kind)
+    net = _PathTransfer(df, schema, kind, links)
     net.departures = departures
     counts = {
         "sentiers": flagged,
@@ -276,14 +331,12 @@ def transfer_bike_paths(
         "bike_paths": int(net.dedicated.sum()),
         "bike_paths_km": float(net.length[net.dedicated].sum() / 1000),
     }
-    if not net.dedicated.any():
-        return df, counts | _empty_counts()
     counts["departures"] = len(departures)
     data, found = _transfer(df, net, opt, cuts, opt.skip, inspect)
     counts |= found
     counts |= {"facing_paths": 0, "facing_accepted": 0, "road_cuts": 0}
     if kind == "bike" and opt.facing:
-        data, found = _transfer_facing(data, schema, opt, inspect)
+        data, found = _transfer_facing(data, schema, opt, links, inspect)
         counts["facing_paths"] = found.pop("paths", 0)
         counts["facing_accepted"] = found.pop("accepted", 0)
         counts["road_cuts"] = found.pop("cuts", 0)
@@ -370,7 +423,11 @@ def _transfer(
 
 
 def _transfer_facing(
-    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, opt: BikePathOptions, inspect: bool
+    df: gpd.GeoDataFrame,
+    schema: BDTopoRouteSchema,
+    opt: BikePathOptions,
+    links: tuple[np.ndarray, np.ndarray],
+    inspect: bool,
 ) -> tuple[gpd.GeoDataFrame, dict]:
     """Compare again the bike paths left, but the sentiers, between the points of
     the roads facing the ends of their arcs: at each node, the nearest road within
@@ -429,7 +486,7 @@ def _transfer_facing(
         new = int(max(arcs.src.max(), arcs.tgt.max())) + 1 + np.arange(len(arc))
         facing[cut] = new[np.cumsum(start) - 1]
         df, cuts = _split_arcs(df, schema, arc, where, new)
-    net = _PathTransfer(df, schema)
+    net = _PathTransfer(df, schema, "bike", links)
     if FLAGGED in df:
         net.dedicated &= ~df[FLAGGED].to_numpy(bool)
     net.facing = pd.Series(facing, index=found["node"].to_numpy(), dtype="int64")
@@ -729,10 +786,16 @@ class _PathTransfer(Arcs):
     lanes of the roads and reconnects the ways left, on the arrays of the arcs"""
 
     def __init__(
-        self, df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, kind: str = "bike"
+        self,
+        df: gpd.GeoDataFrame,
+        schema: BDTopoRouteSchema,
+        kind: str,
+        links: tuple[np.ndarray, np.ndarray],
     ):
         sc = self.schema = schema
         self.kind = kind
+        # pairs of nodes joined by the network outside this part
+        self.links = links
         super().__init__(df, schema)
         self.cleabs = df["cleabs"].to_numpy()
         self.crs = df.crs
@@ -937,7 +1000,9 @@ class _PathTransfer(Arcs):
             return np.zeros(0, dtype=bool)
         rest = np.flatnonzero(~self.dedicated)
         part = pg.PandasGraph(
-            pd.Series(self.src[rest]), pd.Series(self.tgt[rest]), directed=False
+            pd.Series(np.r_[self.src[rest], self.links[0]]),
+            pd.Series(np.r_[self.tgt[rest], self.links[1]]),
+            directed=False,
         ).components()
         arcs = paths["arcs"].tolist()
         path = np.repeat(np.arange(len(arcs)), [len(a) for a in arcs])
@@ -1028,7 +1093,9 @@ class _PathTransfer(Arcs):
             [shapely.union_all(self.geo[a]) for a in bike_lists], dtype=object
         )
         road_geom = shapely.multilinestrings(self.geo[ra], indices=rc)
-        dist = shapely.hausdorff_distance(bike_geom, road_geom, densify=0.1)
+        dist = _in_threads(
+            shapely.hausdorff_distance, bike_geom, road_geom, densify=0.1
+        )
         too_far = dist > opt.max_distance
 
         # nearest bike arc of each road arc (from its middle): level and lanes
@@ -1167,20 +1234,22 @@ class _PathTransfer(Arcs):
         )
         p, k = pairs["p"].to_numpy(), pairs["k"].to_numpy()
         g = self.geo[ra][k]
-        d = shapely.distance(points[p], g)
+        d = _in_threads(shapely.distance, points[p], g)
         near = d <= opt.max_distance
-        p, k, g = p[near], k[near], g[near]
+        p, k, g, d = p[near], k[near], g[near], d[near]
         if not len(p):
             return empty
         L = shapely.length(g)
-        pos = shapely.line_locate_point(g, points[p])
-        p0 = shapely.line_interpolate_point(g, np.clip(pos - 1, 0, L))
-        p1 = shapely.line_interpolate_point(g, np.clip(pos + 1, 0, L))
+        pos = _in_threads(shapely.line_locate_point, g, points[p])
+        interpolate = shapely.line_interpolate_point
+        p0 = _in_threads(interpolate, g, np.clip(pos - 1, 0, L))
+        p1 = _in_threads(interpolate, g, np.clip(pos + 1, 0, L))
         tx = shapely.get_x(p1) - shapely.get_x(p0)
         ty = shapely.get_y(p1) - shapely.get_y(p0)
         diff = np.abs(np.degrees(np.arctan2(ty, tx)) % 180 - ang[p])
         ok = np.minimum(diff, 180 - diff) <= opt.angle
-        p, k, g, pos, tx, ty = p[ok], k[ok], g[ok], pos[ok], tx[ok], ty[ok]
+        p, k, g, d = p[ok], k[ok], g[ok], d[ok]
+        pos, tx, ty = pos[ok], tx[ok], ty[ok]
         if not len(p):
             return empty
         # 2 m bins of each road with a point of the way
@@ -1189,12 +1258,12 @@ class _PathTransfer(Arcs):
             pd.DataFrame({"k": k, "b": bins}).drop_duplicates().groupby("k").size()
         )
         covered = covered * 2 / np.maximum(self.length[ra][covered.index], 1e-9)
-        on = shapely.line_interpolate_point(g, pos)
+        on = _in_threads(interpolate, g, pos)
         px, py = mid[p, 0], mid[p, 1]
         cross = tx * (py - shapely.get_y(on)) - ty * (px - shapely.get_x(on))
         left = np.bincount(k[cross > 0], minlength=len(ra))
         right = np.bincount(k[cross < 0], minlength=len(ra))
-        offset = pd.Series(shapely.distance(points[p], g)).groupby(k).median()
+        offset = pd.Series(d).groupby(k).median()
         res = pd.DataFrame({"k": covered.index, "cover": covered.to_numpy()})
         res = res.loc[res["cover"] >= opt.cover]
         kk = res["k"].to_numpy()
@@ -1223,7 +1292,11 @@ class _PathTransfer(Arcs):
     def _compute_near_roads(self, distance: float) -> np.ndarray:
         target = np.flatnonzero(self.target)
         tree = shapely.STRtree(self.geo[self.dedicated])
-        near = target[geometry.near(self.geo[target], tree, distance)]
+        # the ends first: they leave few roads to cover with points
+        near = target
+        for end in (0, -1):
+            points = shapely.get_point(self.geo[near], end)
+            near = near[geometry.near(points, tree, distance)]
         coords, arc = shapely.get_coordinates(
             shapely.segmentize(self.geo[near], 5), return_index=True
         )

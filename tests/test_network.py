@@ -6,7 +6,13 @@ import pandas as pd
 import pytest
 import shapely
 
-from urbanstreets.network import Arcs, split_arcs
+from urbanstreets.network import (
+    Arcs,
+    arcs_around,
+    outside_links,
+    replace_part,
+    split_arcs,
+)
 from urbanstreets.utils import carriageway_width, is_false, is_true, ranks
 
 SCHEMA = SimpleNamespace(source="source", target="target")
@@ -84,3 +90,59 @@ def test_carriageway_width():
     assert carriageway_width(data).tolist() == [7, 6, 3, 3]
     assert carriageway_width(data, 3.5).tolist() == [7, 7, 3.5, 3.5]
     assert carriageway_width(data[[]]).tolist() == [3, 3, 3, 3]
+
+
+@pytest.fixture
+def line():
+    """Ten arcs of 100 m in line, the nodes 0 to 10, the labels 0 to 90"""
+    return gpd.GeoDataFrame(
+        {"source": range(10), "target": range(1, 11), "name": list("abcdefghij")},
+        geometry=[
+            shapely.LineString([(100 * i, 0), (100 * i + 100, 0)]) for i in range(10)
+        ],
+        index=range(0, 100, 10),
+        crs=2154,
+    )
+
+
+def test_arcs_around(line):
+    core = np.arange(10) == 3
+    # the arcs that meet its nodes, and the last one for the numbers
+    part = arcs_around(line, SCHEMA, core, 50)
+    assert np.flatnonzero(part).tolist() == [2, 3, 4, 9]
+    part = arcs_around(line, SCHEMA, core, 150)
+    assert np.flatnonzero(part).tolist() == [1, 2, 3, 4, 5, 9]
+    assert core.sum() == 1
+    # the largest node and label are not on the last row
+    turned = line.iloc[::-1]
+    part = arcs_around(turned, SCHEMA, core[::-1], 50)
+    assert turned.index[part].tolist() == [90, 40, 30, 20, 0]
+
+
+def test_outside_links(line):
+    part = np.isin(np.arange(10), [2, 3, 9])
+    a, b = outside_links(line, SCHEMA, part)
+    # 0-1-2 leaves a single border node, 4 to 9 joins the two sides
+    pairs = {frozenset(x) for x in zip(a.tolist(), b.tolist(), strict=True)}
+    assert {x for x in pairs if len(x) == 2} == {frozenset([4, 9])}
+    assert all(len(x) == 0 for x in outside_links(line, SCHEMA, np.ones(10, bool)))
+
+
+def test_replace_part(line):
+    part = np.isin(np.arange(10), [2, 3, 4, 9])
+    changed = line.loc[[20, 40, 90]].assign(name="z")
+    added = line.loc[[20, 30]].set_axis([91, 30])
+    res = replace_part(line, part, pd.concat([changed, added]))
+    # the rows kept at their place, those added at the end, as the row 30 joined again
+    assert res.index.tolist() == [0, 10, 20, 40, 50, 60, 70, 80, 90, 91, 30]
+    assert "".join(res["name"]) == "abzzfghizcd"
+    assert res.crs == line.crs
+    assert replace_part(line, part, line.loc[part]).equals(line)
+    assert replace_part(line, part, line.iloc[:0]).index.tolist() == [
+        0,
+        10,
+        50,
+        60,
+        70,
+        80,
+    ]

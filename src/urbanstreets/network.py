@@ -7,6 +7,7 @@ import pandas as pd
 import pandasgraph as pg
 import shapely
 
+from urbanstreets import geometry
 from urbanstreets.schema import BDTopoRouteSchema
 
 
@@ -81,3 +82,53 @@ def split_arcs(
         columns = [c for c in df.columns if c.startswith(f"borne_{end}_")]
         rows.loc[~parts[kept].to_numpy(), columns] = pd.NA
     return rows, parts
+
+
+def arcs_around(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, core: np.ndarray, distance: float
+) -> np.ndarray:
+    """Mask of the part of the network that a step needs to change the arcs of core
+    (a mask): the arcs within distance of them, and those that meet their nodes. With
+    the last row, and the largest node and label: the step numbers its new nodes and
+    rows after them, as on the whole network, see replace_part"""
+    arcs = Arcs(df, schema)
+    around = core.copy()
+    nodes = np.unique(np.r_[arcs.src[core], arcs.tgt[core]])
+    around |= np.isin(arcs.src, nodes) | np.isin(arcs.tgt, nodes)
+    around[[arcs.src.argmax(), arcs.tgt.argmax(), df.index.argmax(), -1]] = True
+    left = np.flatnonzero(~around)
+    tree = shapely.STRtree(arcs.geo[core])
+    around[left] = geometry.near(arcs.geo[left], tree, distance)
+    return around
+
+
+def outside_links(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, part: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pairs of nodes of a part of the network (a mask) joined by the arcs outside it:
+    with them, the part has the same connected components as the whole network"""
+    src = df[schema.source].to_numpy(dtype="int64")
+    tgt = df[schema.target].to_numpy(dtype="int64")
+    if part.all():
+        return src[:0], tgt[:0]
+    outside = pg.PandasGraph(
+        pd.Series(src[~part]), pd.Series(tgt[~part]), directed=False
+    ).components()
+    border = outside[outside.index.isin(np.r_[src[part], tgt[part]])]
+    # each node with the first one of its component
+    first = border.index.to_series().groupby(border.to_numpy()).transform("first")
+    return border.index.to_numpy(dtype="int64"), first.to_numpy(dtype="int64")
+
+
+def replace_part(
+    df: gpd.GeoDataFrame, part: np.ndarray, changed: gpd.GeoDataFrame
+) -> gpd.GeoDataFrame:
+    """The network df with a part (a mask) replaced by its rows after a step, in the
+    order of the step on the whole network: the rows kept at their place, then the
+    rows added at the end"""
+    rows = df.index.get_indexer(changed.index)
+    # the rows kept come first, in the order of df
+    kept = np.logical_and.accumulate(np.r_[True, rows[1:] > rows[:-1]] & (rows >= 0))
+    place = np.r_[np.flatnonzero(~part), np.where(kept, rows, len(df))]
+    res = pd.concat([df.loc[~part], changed])
+    return res.iloc[np.argsort(place, kind="stable")]
