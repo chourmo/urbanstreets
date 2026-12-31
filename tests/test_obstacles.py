@@ -5,7 +5,7 @@ from shapely.geometry import LineString, Polygon, box
 from test_pipeline import SCHEMA, write_gpkg
 from test_streets import make_data
 
-from urbanstreets.facades import junction_setbacks, links
+from urbanstreets.facades import facade_distances, links, right_of_way_streets
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.streets import Streets
 from urbanstreets.utils import street_names
@@ -86,22 +86,38 @@ def test_obstacles_keep_what_bounds_a_street(tmp_path):
     assert len(parser.buildings(bbox=box(100, 100, 200, 200).bounds)) == 0
 
 
-def test_facade_rays_on_urban_streets_open_to_cars():
+def test_right_of_way_streets_are_urban_and_open_to_cars():
     data = make_data()
     data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    data["position_par_rapport_au_sol"] = [None, -1, 1, None, None, None]
-    wall = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8)], crs=2154, index=[7])
-
-    rays = Streets(data).facade_rays(wall)
+    data[LEVEL] = [None, -1, 1, None, None, None]
 
     # row 1 is a tunnel, row 2 a bridge, row 4 is closed to cars
-    assert set(rays["arc"]) == set(data.index[[0, 3, 5]])
-    first = rays[rays["arc"] == data.index[0]]
-    left, right = first[first["side"] == 1], first[first["side"] == -1]
-    assert len(left) == len(right) == 21
-    assert left["distance"].round(6).eq(5).all()
-    assert left["obstacle"].eq(7).all()
-    assert right["distance"].isna().all()
+    flags = right_of_way_streets(Streets(data))
+
+    assert np.flatnonzero(flags).tolist() == [0, 2, 3, 5]
+
+
+def test_distance_to_the_facades_is_measured_in_the_middle():
+    # a wall at 5 m on the left, closer near the ends only, and a post on the right
+    walls = [box(-1, 5, 101, 8), box(0, 2, 28, 3), box(72, 2, 100, 3)]
+    walls = gpd.GeoSeries([*walls, box(49, -4, 51, -3)], crs=2154)
+    lines = [[(0, 0), (100, 0)], [(100, 0), (0, 0)], [(40, 0), (44, 0)]]
+    # under a building
+    lines = gpd.GeoSeries(
+        [LineString(x) for x in [*lines, [(0, 6), (100, 6)]]],
+        index=[7, 8, 9, 10],
+        crs=2154,
+    )
+
+    found = facade_distances(lines, walls)
+
+    # the rays that touch nothing do not count
+    assert found.loc[7].tolist() == [5, 3]
+    # the sides are those of the line
+    assert found.loc[8].tolist() == [3, 5]
+    # a street shorter than the step, open on the right
+    assert found.loc[9, 1] == 5 and np.isnan(found.loc[9, -1])
+    assert found.loc[10].isna().all()
 
 
 def test_public_spaces_are_named_squares_with_a_real_outline(tmp_path):
@@ -128,25 +144,6 @@ def test_public_spaces_are_named_squares_with_a_real_outline(tmp_path):
     assert places["type_espace"].tolist() == ["Place", "Place", "Parc", "Place"]
     places = parser.public_spaces(min_area=100)
     assert places["toponyme"].tolist() == ["Place A", "Jardin C", "Place D"]
-
-
-def test_facade_rays_flag_squares_by_name_and_polygon():
-    data = make_data()
-    data["nom_voie"] = pd.array(
-        ["Rue A", "Placette B", None, None, None, "Allée C"], dtype="string[pyarrow]"
-    )
-    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    wall = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8)], crs=2154)
-    square = gpd.GeoDataFrame(geometry=[box(0, -20, 20, -3)], crs=2154)
-
-    rays = Streets(data).facade_rays(wall, places=square)
-
-    of = {row: rays[rays["arc"] == data.index[row]] for row in (0, 1, 5)}
-    assert of[1]["place"].eq("nom").all()
-    assert of[5]["place"].isna().all()
-    # within 5 m of the square: the first 20 m and 4 m beyond it
-    flagged = of[0][of[0]["place"].eq("polygone").fillna(False)]
-    assert sorted(flagged["position"].unique()) == [0, 5, 10, 15, 20]
 
 
 def test_a_square_not_open_to_all_is_a_housing_estate():
@@ -176,89 +173,6 @@ def test_a_cours_with_traffic_is_a_street():
     # without the importance every cours is a square
     names = street_names(data.drop(columns="importance"))
     assert names.isna().tolist() == [False] * 5 + [True]
-
-
-def test_add_facades_smooths_and_writes_linear_rules():
-    data = make_data()
-    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    # a wall at 5 m, a facade at 3 m on a part, a single post at 2 m
-    obstacles = gpd.GeoDataFrame(
-        geometry=[box(-1, 5, 101, 8), box(39, 3, 61, 4), box(79, 2, 81, 2.5)],
-        crs=2154,
-    )
-    streets = Streets(data)
-
-    streets.add_facades(obstacles)
-
-    row = streets.data.iloc[0]
-    # node 1 is a dead end, node 2 joins three streets
-    assert row["recul_debut"] == 0 and row["recul_fin"] == 5
-    assert row["facade_gauche"] == 5 and pd.isna(row["facade_droite"])
-    assert pd.isna(row["place"])
-    rules = row["lineaire"]["facade_gauche"]
-    assert [r["valeur"] for r in rules] == [5, 3, 5]
-    np.testing.assert_allclose(
-        [r["entre"] for r in rules], [[0, 0.375], [0.375, 0.625], [0.625, 1]]
-    )
-    assert row["lineaire"]["facade_droite"] is None
-    # a second call keeps the other fields of lineaire
-    square = gpd.GeoDataFrame(geometry=[box(-10, -20, 20, -3)], crs=2154)
-    streets.add_facades(obstacles, places=square)
-    row = streets.data.iloc[0]
-    assert pd.isna(row["place"])
-    assert [r["valeur"] for r in row["lineaire"]["place"]] == ["polygone"]
-    assert [r["valeur"] for r in row["lineaire"]["facade_gauche"]] == [5, 3, 5]
-
-
-def test_junction_setback_follows_the_widest_other_street():
-    data = make_data()
-    data["largeur_de_chaussee"] = [6.0, 8.0, None, None, None, None]
-    streets = Streets(data)
-
-    setbacks = junction_setbacks(streets, streets.geometry.length, 5.0)
-
-    # node 2: street 0 (6 m), street 1 (8 m) and street 3
-    assert setbacks["recul_fin"].iloc[0] == 9
-    assert setbacks["recul_debut"].iloc[1] == 8
-    assert setbacks["recul_debut"].iloc[0] == 0
-
-
-def test_facades_quality_of_each_side():
-    data = make_data()
-    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    wall = gpd.GeoDataFrame(
-        {
-            "type_obstacle": ["batiment"],
-            "origine_du_batiment": ["Cadastre"],
-            "precision_planimetrique": [3.0],
-        },
-        geometry=[box(-1, 5, 101, 8)],
-        crs=2154,
-    )
-    streets = Streets(data)
-
-    streets.add_facades(wall)
-
-    row = streets.data.iloc[0]
-    assert row["part_ouverte_gauche"] == 0 and row["part_ouverte_droite"] == 1
-    assert row["obstacle_gauche"] == "Cadastre" and row["precision_gauche"] == 3
-    assert pd.isna(row["obstacle_droite"]) and row["part_couverte"] == 0
-    res = streets.right_of_way()
-    assert res.loc[res["arc"] == data.index[0], "part_ouverte_droite"].eq(1).all()
-
-
-def test_a_street_shorter_than_its_setbacks_is_measured_in_its_middle():
-    data = make_data()
-    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    # both ends of street 1 are junctions, rays at 0 and 5 m fall in the setbacks
-    data.loc[data.index[1], "geometry"] = LineString([(100, 0), (108, 0)])
-    wall = gpd.GeoDataFrame(geometry=[box(99, 5, 109, 8)], crs=2154)
-    streets = Streets(data)
-
-    streets.add_facades(wall)
-
-    row = streets.data.iloc[1]
-    assert row["facade_gauche"] == 5 and row["part_ouverte_gauche"] == 0
 
 
 def test_service_roads_hang_on_the_network_by_less_than_two_nodes():

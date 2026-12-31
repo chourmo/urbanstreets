@@ -94,8 +94,7 @@ def test_widths_and_polygons_from_the_columns(tmp_path):
     assert [x["valeur"] for x in rules] == [100, 60]
     assert rules[0]["entre"][1] == pytest.approx(0.5, abs=0.02)
     assert row["lineaire"]["emprise_droite"] is None
-    # the columns of add_facades are kept, they were there
-    assert rules[0]["entre"][1] == rules[1]["entre"][0] and "facade_gauche" in data
+    assert rules[0]["entre"][1] == rules[1]["entre"][0]
 
     [shape] = polygons(streets)["geometry"]
     expected = box(0, 997, 50, 1010).union(box(50, 997, 100, 1006))
@@ -110,24 +109,6 @@ def test_widths_and_polygons_from_the_columns(tmp_path):
     before, after = streets.right_of_way(), again.right_of_way()
     assert after.area.sum() == pytest.approx(before.area.sum(), rel=1e-6)
     assert set(before["emprise"]) <= {"reelle", "carrefour", "place"}
-
-
-def test_facades_measured_are_not_kept():
-    streets, obstacles = measured(LINE, [box(-5, 1010, 105, 1015)])
-    alone = Streets(streets.data.drop(columns=["recul_debut", "lineaire"]).pipe(attrs))
-    alone.data = alone.data.drop(
-        columns=[x for x in alone.data if x.startswith(("facade_", "recul_"))]
-    )
-    streets.add_right_of_way(obstacles)
-
-    alone.add_right_of_way(obstacles)
-
-    assert "facade_gauche" not in alone.data and "recul_debut" not in alone.data
-    assert alone.data["lineaire"].struct.dtypes.index.tolist() == [
-        "emprise_gauche",
-        "emprise_droite",
-    ]
-    assert alone.data["emprise_gauche"].equals(streets.data["emprise_gauche"])
 
 
 def attrs(data):

@@ -163,7 +163,7 @@ class BDTopoParser(BDTopoData):
 
         Only the buildings, their geometry and a few columns are read, with the
         spatial index of the geopackage: the fastest way to the built layer of
-        the facades (Streets.add_facades, facade_lines, add_islands).
+        the facades (Streets.facade_lines, add_islands).
 
         Parameters
         ----------
@@ -264,7 +264,7 @@ class BDTopoParser(BDTopoData):
         The "Espace public" areas named as a square (place, square, esplanade,
         parvis, cours), and the gardens and parks, that stop the squares. Many
         squares are only drawn as a symbolic 25 m² polygon, or not at all: see
-        also Streets.facade_rays, which uses the street names.
+        also Streets.right_of_way, which uses the street names.
 
         Parameters
         ----------

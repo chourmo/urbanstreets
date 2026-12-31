@@ -7,8 +7,10 @@ The code blocks of this page run one after the other, in a folder with the
 geopackage and the file `streets.parquet` of
 [From the geopackage to the network](network.md).
 
-Only the urban streets open to cars, at ground level, are measured, with the
-short pedestrian or tramway sections that join them.
+Only the urban streets open to cars are measured, with the named streets closed to
+cars and the short pedestrian or tramway sections that join them. A bridge keeps the
+width of its carriageway, and a tunnel has no right-of-way. Parkings, private accesses
+and inner ways are left out, see `Streets.service_roads`.
 
 ## Read the obstacles
 
@@ -32,38 +34,6 @@ print(obstacles["type_obstacle"].value_counts())
 Light constructions and buildings under 20 m² are left out
 (`min_building_area`): kiosks and shelters stand in the public space.
 
-## Distance to the facades
-
-`add_facades` casts a ray every 5 m on each side, up to 30 m, and adds its
-results to the columns of `streets.data`:
-
-```python
-streets.add_facades(obstacles, places=places)
-measured = streets.data[streets.data["part_ouverte_gauche"].notna()]
-print(measured[["nom_voie", "facade_gauche", "facade_droite", "place"]])
-```
-
-- `facade_gauche`, `facade_droite`: distance from the axis to the facade, for
-  the longest part of the street; NA if this part is open. The values that change
-  along the street are in `lineaire`, see [Reading the file](reading.md);
-- `part_ouverte_gauche`, `part_ouverte_droite`: share of the rays without an
-  obstacle. Read it with the distance: a street with 0.9 on a side has almost no
-  facade there;
-- `obstacle_gauche`, `precision_gauche` (and `droite`): most frequent obstacle
-  and its precision in metres, as given by BD TOPO;
-- `part_couverte`: share of the rays that start under a building. They measure
-  nothing;
-- `recul_debut`, `recul_fin`: lengths ignored at the junctions, where rays go
-  into the crossing street;
-- `place`: `"nom"` or `"polygone"` on a square, where the distance is the one of
-  the square.
-
-Parkings, private accesses and inner ways are left out, see
-`Streets.service_roads`; `service_roads=True` measures them.
-
-The streets are measured by blocks, so the memory depends little on the size of
-the network.
-
 ## Islands and service lanes
 
 `add_islands` marks the streets around the islands that are a square, and the
@@ -80,7 +50,7 @@ they are missing. See
 
 ## Right-of-way
 
-`right_of_way` draws the polygons, with the obstacles given to `add_facades`:
+`right_of_way` draws the polygons, up to the obstacles:
 
 ```python
 emprise = streets.right_of_way(places=places, obstacles=obstacles)
@@ -166,7 +136,6 @@ sides.
 
 `add_right_of_way` keeps the right-of-way in the columns of the streets, without their
 polygons: `right_of_way` draws them again when they are needed, without the obstacles.
-It measures the facades itself when `add_facades` was not called.
 
 ```python
 streets.add_right_of_way(obstacles, places=places)

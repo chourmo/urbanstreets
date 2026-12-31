@@ -206,15 +206,15 @@ def _block(
     # the same points on both sides
     points = both[both["side"] == 1]
     row, position = points["row"].to_numpy(), points["position"].to_numpy()
-    square = np.zeros(len(row), dtype=bool)
-    if options["places"] is not None:
-        places = options["places"]
-        # the parts of a street are sorted and start at 0
-        key = places["arc"].to_numpy() * 2 + places["start"].to_numpy()
-        begin, full = (table[x].to_numpy()[row] for x in ("begin", "full"))
-        ratio = np.minimum((begin + position) / np.maximum(full, 1e-9), 1)
-        found = np.searchsorted(key, table["arc"].to_numpy()[row] * 2 + ratio, "right")
-        square = places["value"].notna().to_numpy()[found - 1]
+    places = options["places"]
+    # the parts of a street are sorted and start at 0
+    key = places["arc"].to_numpy() * 2 + places["start"].to_numpy()
+    begin, full = (table[x].to_numpy()[row] for x in ("begin", "full"))
+    ratio = np.minimum((begin + position) / np.maximum(full, 1e-9), 1)
+    found = np.searchsorted(key, table["arc"].to_numpy()[row] * 2 + ratio, "right")
+    square = places["value"].to_numpy(bool)[found - 1]
+    origins = shapely.points(points[["x", "y"]].to_numpy())
+    square[options["areas"].query(origins, predicate="within")[0]] = True
 
     ends, limits, rows, shapes = [], [], [], []
     for side in (1, -1):
@@ -301,7 +301,8 @@ def facade_polygons(
     lines: np.ndarray,
     table: pd.DataFrame,
     obstacles: gpd.GeoSeries,
-    places: pd.DataFrame | None,
+    places: pd.DataFrame,
+    areas: np.ndarray,
     parallel: np.ndarray,
     parallel_mini: np.ndarray,
     step: float = 1.0,
@@ -328,8 +329,11 @@ def facade_polygons(
         for those whose polygon is not needed.
     obstacles : geopandas.GeoSeries
         What bounds the streets.
-    places : pandas.DataFrame or None
-        Parts of the streets with their square flag (rightofway.intervals).
+    places : pandas.DataFrame
+        Parts of the streets: ``arc``, ``start``, ``end`` (from 0 to 1) and ``value``,
+        True in a square, where the facades are not those of the street.
+    areas : numpy.ndarray
+        Polygons in which the streets are in a square too.
     parallel, parallel_mini : numpy.ndarray
         Axes of the streets which may stop a facade measure, and their half
         widths, left and right in columns.
@@ -352,7 +356,7 @@ def facade_polygons(
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
     options |= {"opening": opening, "ground": ground, "crs": obstacles.crs}
-    options |= {"steps": steps, "stored": stored}
+    options |= {"steps": steps, "stored": stored, "areas": shapely.STRtree(areas)}
     if stored is None:
         options["axes"] = street_axes(parallel, parallel_mini)
         options["caster"] = gh.RayCaster(obstacles)

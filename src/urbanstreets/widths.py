@@ -11,7 +11,7 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets.changes import around, shapes_of, streets_to_read, with_joined
-from urbanstreets.facades import add_facades, right_of_way_streets, set_linear
+from urbanstreets.facades import right_of_way_streets, set_linear
 from urbanstreets.ground import Ground
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.provenance import add_step
@@ -20,7 +20,7 @@ from urbanstreets.rightofway import (
     draw_right_of_way,
     draw_stored,
     intervals,
-    side_minimum,
+    side_widths,
     stored_drawing,
 )
 from urbanstreets.utils import SIDES, linear_rules, longest_value
@@ -194,12 +194,7 @@ def _set_squares(streets, squares: np.ndarray, measured: np.ndarray) -> None:
 def _bridges(streets, measured: np.ndarray, **widths) -> pd.DataFrame:
     """Parts of the sides of the bridges, at their minimum"""
     high = measured & streets._level().gt(0).to_numpy(bool)
-    parts = []
-    for side, (mini, own) in side_minimum(streets, **widths).items():
-        arc = np.flatnonzero(high & own)
-        part = {"arc": arc, "side": side, "start": 0.0, "end": 1.0, "value": mini[arc]}
-        parts.append(pd.DataFrame(part))
-    return pd.concat(parts, ignore_index=True)
+    return side_widths(streets, high, **widths).rename(columns={"mini": "value"})
 
 
 def _add_step(streets, name: str, ground: Ground | None) -> None:
@@ -221,16 +216,8 @@ def add_right_of_way(
     **widths,
 ) -> None:
     """Add the widths of the right-of-way and the squares"""
-    measured = streets
-    if "recul_debut" not in streets.data:
-        # the facades are not kept
-        measured = copy.copy(streets)
-        measured.data = streets.data.copy()
-        options = {"step": 5.0, "length": 30.0, "window": 5, "resolution": 1.0}
-        options |= {"margin": 5.0, "setback_margin": 5.0, "service_roads": False}
-        add_facades(measured, obstacles, places, **options)
     polygons, drawing = draw_right_of_way(
-        measured,
+        streets,
         places,
         True,
         obstacles,
@@ -241,11 +228,11 @@ def add_right_of_way(
         steps=True,
         **widths,
     )
-    kept = measured.data["recul_debut"].notna().to_numpy(bool)
-    parts = [drawing.widths, _bridges(streets, kept, **widths)]
+    measured = right_of_way_streets(streets)
+    parts = [drawing.widths, _bridges(streets, measured, **widths)]
     _set_widths(streets, pd.concat(parts, ignore_index=True))
     squares = polygons.geometry[polygons["emprise"].eq("place")].to_numpy()
-    _set_squares(streets, squares, kept)
+    _set_squares(streets, squares, measured)
     _add_step(streets, "add_right_of_way", ground)
     logger.info(
         "right of way: widths of %d streets, %d squares",

@@ -12,7 +12,7 @@ one after the other, in a folder with the geopackage and the file
 | Dual carriageway, road split around an island | `double_chaussee` | `BDTopoFilter` |
 | Bike path along a road | `amenagement_cyclable_gauche`, `amenagement_cyclable_droit` | `BDTopoFilter` |
 | Bus way along a road | `voie_bus_gauche`, `voie_bus_droit` | `BDTopoFilter` |
-| Street in a square | `place` | `Streets.add_facades` |
+| Street in a square | `place_id` | `Streets.add_right_of_way` |
 | Small island that is a square, island beside a service lane | `ilot_gauche`, `ilot_droit` | `Streets.add_islands` |
 | Service lane and its links to the main street | `contre_allee` | `Streets.add_islands` |
 
@@ -127,11 +127,10 @@ squares = data[islands.struct.field("type").eq("Place").fillna(False)]
 print(squares[["nom_voie", "ilot_gauche", "ilot_droit"]])
 ```
 
-`place` answers another question: is the street itself in a square, by its name
-(`"nom"`) or because it crosses a square drawn in BD TOPO (`"polygone"`)? It is
-written by `add_facades`, see [Facades and right-of-way](facades.md).
-`right_of_way` uses the names, the islands, the drawn squares and the
-roundabouts together to draw the polygons of the squares.
+`place_id` answers another question: is the street itself in a square? It is written
+by `add_right_of_way`, see [Facades and right-of-way](facades.md), which uses the names
+of the streets, the islands, the squares drawn in BD TOPO and the roundabouts together
+to draw the polygons of the squares.
 
 ## Service lanes
 

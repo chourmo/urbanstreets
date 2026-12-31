@@ -12,7 +12,7 @@ import pandasgraph as pg
 
 from urbanstreets.columns import COLUMNS
 from urbanstreets.corrections import apply_corrections, limit_lines
-from urbanstreets.facades import add_facades, facade_rays, service_roads
+from urbanstreets.facades import service_roads
 from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
@@ -971,134 +971,12 @@ class Streets:
         """
         return service_roads(self)
 
-    def facade_rays(
-        self,
-        obstacles: gpd.GeoDataFrame,
-        step: float = 5.0,
-        length: float = 30.0,
-        places: gpd.GeoDataFrame | None = None,
-        margin: float = 5.0,
-        service_roads: bool = False,
-    ) -> pd.DataFrame:
-        """Distance from the street axis to the first obstacle, on both sides,
-        every step along the urban streets.
-
-        These are the streets open to cars, even restricted, the roads closed to
-        cars with a name, and the others of 40 m or less that join two streets
-        open to cars. Tunnels and bridges are left out, the buildings around them
-        do not bound them.
-
-        Parameters
-        ----------
-        obstacles : geopandas.GeoDataFrame
-            Obstacles in the CRS of the streets, see BDTopoParser.obstacles.
-        step : float, default 5
-            Distance between two rays along a street, in metres.
-        length : float, default 30
-            Length of the rays on each side, in metres.
-        places : geopandas.GeoDataFrame, optional
-            Squares in the CRS of the streets, see BDTopoParser.public_spaces.
-        margin : float, default 5
-            Distance to a square under which the axis is in it, in metres.
-        service_roads : bool, default False
-            Measure the service roads too, see Streets.service_roads.
-
-        Returns
-        -------
-        pandas.DataFrame
-            One row per ray: ``arc`` (index label of the street), ``position``
-            (along the geometry, in metres), ``side`` (1 left, -1 right),
-            ``distance`` (NaN when nothing is touched), ``obstacle`` (index label
-            in obstacles) and ``covered`` (the axis is inside a polygon, ignored
-            for this ray). ``place`` flags the rays of a square, where the distance
-            is the one of the square and not of a street: ``"nom"`` if the street
-            is named as a square (``nom_voie``), else ``"polygone"`` if the axis
-            is in one of the places, else NA.
-        """
-        return facade_rays(self, obstacles, step, length, places, margin, service_roads)
-
     def _level(self) -> pd.Series:
         """Position relative to the ground, 0 when unknown"""
         if "position_par_rapport_au_sol" not in self.data:
             return pd.Series(0, index=self.data.index)
         level = self.data["position_par_rapport_au_sol"]
         return level.fillna(0).astype("int64")
-
-    def add_facades(
-        self,
-        obstacles: gpd.GeoDataFrame,
-        places: gpd.GeoDataFrame | None = None,
-        step: float = 5.0,
-        length: float = 30.0,
-        window: int = 5,
-        resolution: float = 1.0,
-        margin: float = 5.0,
-        setback_margin: float = 5.0,
-        service_roads: bool = False,
-    ) -> None:
-        """Add the distance from the axis to the facades on both sides, and the
-        square flag.
-
-        The distances of facade_rays are smoothed along each street by a running
-        median, which does not cross the limits of a square, then rounded.
-        Three columns are added: ``facade_gauche`` and ``facade_droite`` (left
-        and right of the geometry, in metres, NA when nothing is touched) and
-        ``place`` (see facade_rays). Each one holds the value of the longest
-        part of the street; where it changes along the street, the details are
-        in the ``lineaire`` column.
-
-        Near a junction, rays go down the crossing street: at each end of a
-        street on a node of at least three streets, they are ignored over the
-        half carriageway of the widest other street plus setback_margin, at most
-        40 % of the street. The next values extend to the end, and a street left
-        without any ray gets one in its middle. These setbacks,
-        in metres, are the ``recul_debut`` and ``recul_fin`` columns.
-
-        The quality of the measure is given by ``part_ouverte_gauche`` and
-        ``part_ouverte_droite`` (share of the rays of the side touching
-        nothing), ``part_couverte`` (share of the rays starting under a building
-        or on water) and, for each side, the most frequent obstacle
-        (``obstacle_gauche``, ``obstacle_droite``: the origin of a building, else
-        the layer) with its ``precision_gauche`` and ``precision_droite``, in
-        metres.
-
-        The bridges only get their setbacks: they have no facade, but they have a
-        right-of-way.
-
-        Parameters
-        ----------
-        obstacles : geopandas.GeoDataFrame
-            Obstacles in the CRS of the streets, see BDTopoParser.obstacles.
-        places : geopandas.GeoDataFrame, optional
-            Squares in the CRS of the streets, see BDTopoParser.public_spaces.
-        step : float, default 5
-            Distance between two rays along a street, in metres.
-        length : float, default 30
-            Length of the rays on each side, in metres.
-        window : int, default 5
-            Number of rays of the running median.
-        resolution : float, default 1
-            Rounding of the distances, in metres.
-        margin : float, default 5
-            Distance to a square under which the axis is in it, in metres.
-        setback_margin : float, default 5
-            Added to the half carriageway of the crossing street, in metres.
-        service_roads : bool, default False
-            Measure the service roads too, see Streets.service_roads. Left out,
-            they have no facade, no right-of-way and make no junction.
-        """
-        add_facades(
-            self,
-            obstacles,
-            places,
-            step,
-            length,
-            window,
-            resolution,
-            margin,
-            setback_margin,
-            service_roads,
-        )
 
     def add_islands(self, obstacles: gpd.GeoDataFrame) -> None:
         """Add the islands on the left and on the right of the streets.
@@ -1161,19 +1039,19 @@ class Streets:
         ground: Ground | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
-        """Polygons of the minimum and maximum right-of-way of the streets
-        measured by add_facades.
+        """Polygons of the minimum and maximum right-of-way of the urban streets.
+
+        These are the streets open to cars, even restricted, the roads closed to
+        cars with a name, the other roads of 40 m or less that join two streets open
+        to cars, and the bridges. Tunnels and service roads (see service_roads) are
+        left out.
 
         The minimum is the carriageway with the known bike and bus lanes beside
-        it (up to 5 m beyond it, see rightofway.side_widths), without
+        it (up to 5 m beyond it, see rightofway.side_minimum), without
         sidewalks. The maximum goes to the facades; on long open sides, in
         squares and on bridges it is the minimum.
 
-        Without obstacles, the maximum is made of rectangles, from the distances
-        of add_facades, and places are the squares drawn.
-
-        With them, the maximum is cut in three kinds of polygons which do not
-        overlap:
+        The maximum is cut in three kinds of polygons which do not overlap:
 
         - ``"maxi"``, the streets between the junctions, following the facades:
           they are found every metre and joined in their order along the street,
@@ -1200,11 +1078,11 @@ class Streets:
         ``"maxi"``. They also bound the roundabouts that are not squares, then
         ``"carrefour"``. The squares do not use them.
 
-        After add_right_of_way, and without obstacles, the polygons are drawn from
-        its columns: the streets (``"reelle"``), with steps at right angles, the
-        junctions between them and the squares. They cover the buildings that enter
-        the right-of-way, and the other arguments but junctions are not used. The
-        minimum is not drawn.
+        Without obstacles, the polygons are drawn from the columns of
+        add_right_of_way, called before: the streets (``"reelle"``), with steps at
+        right angles, the junctions between them and the squares. They cover the
+        buildings that enter the right-of-way, and the other arguments but junctions
+        are not used. The minimum is not drawn.
 
         Parameters
         ----------
@@ -1212,24 +1090,25 @@ class Streets:
             Squares and parks drawn, see BDTopoParser.public_spaces. The squares
             stop at the parks.
         overlap : bool, default True
-            False to share the areas of the junctions between the rectangles, the
+            False to share the areas of the junctions between the minimums, the
             largest first, so that the areas can be summed by emprise.
         obstacles : geopandas.GeoDataFrame, optional
-            The obstacles given to add_facades, to follow the facades.
+            What bounds the streets, in their CRS, see BDTopoParser.obstacles. Only
+            optional after add_right_of_way.
         gap : float, default 10
             Length under which a recess is closed and a lone facade ignored, in
-            metres. Only used with obstacles.
+            metres.
         opening : float, default 50
             Length under which a part without facade is closed, in metres: by a
             straight line between two facades of the street, or by the last
             facade kept to the end of the street, over half this length. 0 to
-            keep the carriageway there. Only used with obstacles.
+            keep the carriageway there.
         junctions : JunctionOptions, optional
-            Thresholds of the junctions. Only used with obstacles.
+            Thresholds of the junctions.
         ground : Ground, optional
             Images of the land cover, and thresholds. Needs obstacles.
         **widths
-            lane_width, bike_widths and bus_width, see rightofway.side_widths.
+            lane_width, bike_widths and bus_width, see rightofway.side_minimum.
 
         Returns
         -------
@@ -1237,9 +1116,8 @@ class Streets:
             ``emprise`` (``"mini"``, ``"maxi"`` or ``"reelle"``, ``"carrefour"`` or
             ``"place"``)
             and the geometry. The streets also have ``arc`` (index label),
-            ``cleabs``, ``nom_voie``, the quality columns of add_facades and,
-            with obstacles, ``troncons`` (number of arcs measured together, or
-            meeting in a junction). With ground, ``part_image_gauche`` and
+            ``cleabs``, ``nom_voie`` and ``troncons`` (number of arcs measured
+            together, or meeting in a junction). With ground, ``part_image_gauche`` and
             ``part_image_droite`` are the share of each side bounded by the
             images, ``part_defaut_gauche`` and ``part_defaut_droite`` the share
             bounded by nothing, left at the minimum.
@@ -1282,9 +1160,7 @@ class Streets:
           ``place_id``.
 
         right_of_way then draws the polygons again without the obstacles, as after
-        reading a file, and refine_right_of_way improves the widths with images. The
-        columns of add_facades are used when they are there. If not, the facades
-        are measured, but not kept.
+        reading a file, and refine_right_of_way improves the widths with images.
 
         Parameters
         ----------
@@ -1485,7 +1361,7 @@ class Streets:
         Parameters
         ----------
         obstacles : geopandas.GeoDataFrame
-            The obstacles given to add_facades; only the buildings are used.
+            The obstacles given to right_of_way; only the buildings are used.
         emprise : geopandas.GeoDataFrame
             Result of right_of_way with these obstacles.
         step : float, default 1
