@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.19.0 (2026-12-31)
 
 - `Ground` accepts the polygons of a land cover, as a GeoDataFrame, in the place of an
   image or beside others: the end of the ground is read on their outlines. There is no
