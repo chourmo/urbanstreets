@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.18.0 (2026-12-31)
 
 - `Streets.apply_corrections(drawn, obstacles)`: the right-of-way corrected by hand. The
   limits are drawn as lines, on an aerial photo for example, and replace the widths of
