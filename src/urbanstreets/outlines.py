@@ -30,10 +30,10 @@ class _Holders:
         shapely.prepare(polygons)
 
     def hold(self, xy: np.ndarray) -> np.ndarray:
-        """Whether each point is in a polygon"""
+        """Whether each point is in a polygon or on its outline"""
         point, polygon = self.tree.query(shapely.points(xy))
         with self.lock:
-            held = shapely.contains_xy(self.polygons[polygon], xy[point])
+            held = shapely.intersects_xy(self.polygons[polygon], xy[point])
         return np.bincount(point[held], minlength=len(xy)) > 0
 
 
@@ -198,6 +198,7 @@ class Outlines:
         ray, start, way = ray[met], start[met], way[met]
         edge = stop[met] - start
         distance = _cross(start, edge) / _cross(way, edge)
-        kept = (distance >= 0) & (distance <= length[ray])
+        # a ray may start on the common side of two polygons: both crossings are needed
+        kept = (distance >= -SAME) & (distance <= length[ray])
         step = np.where(before[met], -1, 1)
-        return ray[kept], distance[kept], step[kept]
+        return ray[kept], np.maximum(distance[kept], 0.0), step[kept]
