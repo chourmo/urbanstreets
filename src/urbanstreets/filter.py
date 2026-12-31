@@ -1170,6 +1170,9 @@ class BDTopoFilter(BDTopoData):
         # linear positions, from 0 to 1 along the merged arc
         df["_debut"], df["_fin"] = self.linear_positions(df, "id", length)
 
+        # the values can only change along the arcs made of several rows
+        chains = df.loc[df["id"].duplicated(keep=False)]
+
         # convert to pyarrow table, as pandas groupby on pyarrow is very slow
         # merge_aggregation
         agg = sc.merge_aggregation()
@@ -1212,7 +1215,7 @@ class BDTopoFilter(BDTopoData):
                 value = longest_value(df, "id", col, length)
             merged[col] = value.reindex(merged.index)
             rules[col] = linear_rules(
-                df,
+                chains,
                 "id",
                 [col],
                 "_debut",
@@ -1231,7 +1234,7 @@ class BDTopoFilter(BDTopoData):
         merged = merged.drop(columns=list(fields))
         merged[sc.restriction] = pd.arrays.ArrowExtensionArray(restriction)
         rules[sc.restriction] = linear_rules(
-            df,
+            chains,
             "id",
             list(fields),
             "_debut",
@@ -1250,7 +1253,7 @@ class BDTopoFilter(BDTopoData):
             merged = merged.drop(columns=[x for x in fields if x in merged.columns])
             merged[name] = self.lane_struct(lanes, cols)
             rules[name] = linear_rules(
-                df,
+                chains,
                 "id",
                 fields,
                 "_debut",
@@ -1406,10 +1409,13 @@ class BDTopoFilter(BDTopoData):
         mapper[self.schema.source] = self.schema.target
         mapper[self.schema.target] = self.schema.source
 
-        rev = df.loc[df[reverse_col]].copy()
+        # only the columns that change
+        name = df.geometry.name
+        columns = [c for c in df if c == name or c in dir_cols or c in mapper]
+        rev = df.loc[df[reverse_col], columns].copy()
 
         # reverse geometry
-        rev[df.geometry.name] = rev[df.geometry.name].reverse()
+        rev[name] = rev[name].reverse()
 
         # reverse direction columns
         for col in dir_cols:
@@ -1418,7 +1424,7 @@ class BDTopoFilter(BDTopoData):
         # reverse by remapping column names
         rev = rev.rename(columns=mapper)
 
-        df.loc[df[reverse_col], :] = rev
+        df.loc[df[reverse_col], columns] = rev[columns]
         return df
 
     # ----------------------------------------------------------------------------------
