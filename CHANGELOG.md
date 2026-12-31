@@ -15,6 +15,19 @@ from a BD TOPO geopackage are marked **output**.
   stay two one way arcs. A single arc took the access of one of them, and a group of
   streets could leave the network.
 
+- The facades are measured once, by `right_of_way` and `add_right_of_way`.
+  `Streets.facade_rays` and `Streets.add_facades` are removed, with the columns
+  `facade_gauche`, `facade_droite`, `recul_*`, `part_ouverte_*`, `obstacle_*`,
+  `precision_*`, `part_couverte` and `place`. `facade_lines` and `facade_metrics` measure
+  the facades of a street, `place_id` tells the streets in a square. The service roads
+  cannot be measured any more.
+- `right_of_way` needs the obstacles, or the columns of `add_right_of_way`: the
+  rectangles drawn from the columns of `add_facades` are removed.
+- **output** Right-of-way: the size of a junction comes from the median distance to
+  the facades in the middle of its streets, instead of the value of their longest part.
+  Between the junctions, the facades are measured as before. On 50 places of Marseille
+  drawn by hand, the difference of accuracy is not significant.
+
 ## 0.19.1 (2026-12-31)
 
 - The filter is faster, with the same network: about 25 s instead of 39 s for a

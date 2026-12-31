@@ -151,8 +151,8 @@ def test_the_lanes_are_read_back(tmp_path):
 
 
 def square_streets() -> tuple[Streets, gpd.GeoDataFrame]:
-    """Four streets around an empty square, with their facades measured, and the
-    buildings around them"""
+    """Four streets around an empty square, and the buildings around
+    them"""
     data = make_data().iloc[:4].copy()
     lines = [LineString(SQUARE[i : i + 2]) for i in range(4)]
     data["geometry"] = gpd.GeoSeries(lines, data.index, 2154)
@@ -171,7 +171,6 @@ def square_streets() -> tuple[Streets, gpd.GeoDataFrame]:
         crs=2154,
     )
     streets = Streets(data)
-    streets.add_facades(obstacles)
     return streets, obstacles
 
 

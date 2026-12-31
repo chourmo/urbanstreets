@@ -214,9 +214,6 @@ See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/streets.html
 obstacles = parser.obstacles()
 places = parser.public_spaces()
 
-# distance from the axis to the facades, on each side, as columns of streets.data
-streets.add_facades(obstacles, places=places)
-
 # streets around a small island that is a square (ilot_gauche, ilot_droit) and
 # service lanes with their main street (contre_allee)
 streets.add_islands(obstacles)

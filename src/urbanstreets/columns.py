@@ -17,7 +17,6 @@ _CALCULE = (
     ", calculé par le parseur (schéma par défaut) ; sur un arc fusionné, vrai si "
     "vrai sur une partie de l'arc, le détail dans lineaire"
 )
-_FACADES = " (Streets.add_facades)"
 _EMPRISE = (
     "Largeur de l'emprise de la rue à {cote} de la géométrie, depuis l'axe, par "
     "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
@@ -203,66 +202,8 @@ _NETWORK = {
     },
 }
 
-# added by Streets.add_facades, Streets.add_islands and Streets.add_right_of_way
+# added by Streets.add_islands and Streets.add_right_of_way
 STREETS_COLUMNS = {
-    "facade_gauche": {
-        "description": "Distance de l'axe à la première façade ou au premier "
-        "obstacle à gauche de la géométrie, lissée, NA sans façade"
-        + _FACADES
-        + _LINEAIRE,
-        "unit": "m",
-    },
-    "facade_droite": {
-        "description": "Distance de l'axe à la première façade ou au premier "
-        "obstacle à droite de la géométrie, lissée, NA sans façade"
-        + _FACADES
-        + _LINEAIRE,
-        "unit": "m",
-    },
-    "recul_debut": {
-        "description": "Longueur au début de l'arc sans mesure des façades, à "
-        "cause du carrefour" + _FACADES,
-        "unit": "m",
-    },
-    "recul_fin": {
-        "description": "Longueur à la fin de l'arc sans mesure des façades, à "
-        "cause du carrefour" + _FACADES,
-        "unit": "m",
-    },
-    "part_ouverte_gauche": {
-        "description": "Part des rayons à gauche qui ne touchent rien" + _FACADES
-    },
-    "obstacle_gauche": {
-        "description": "Obstacle le plus fréquent à gauche : origine du bâtiment, "
-        "sinon couche BD TOPO" + _FACADES
-    },
-    "precision_gauche": {
-        "description": "Précision planimétrique de l'obstacle le plus fréquent "
-        "à gauche" + _FACADES,
-        "unit": "m",
-    },
-    "part_ouverte_droite": {
-        "description": "Part des rayons à droite qui ne touchent rien" + _FACADES
-    },
-    "obstacle_droite": {
-        "description": "Obstacle le plus fréquent à droite : origine du bâtiment, "
-        "sinon couche BD TOPO" + _FACADES
-    },
-    "precision_droite": {
-        "description": "Précision planimétrique de l'obstacle le plus fréquent "
-        "à droite" + _FACADES,
-        "unit": "m",
-    },
-    "part_couverte": {
-        "description": "Part des rayons dont l'axe est sous un bâtiment ou sur "
-        "l'eau" + _FACADES
-    },
-    "place": {
-        "description": "Arc dans une place, d'après le nom de voie (« nom ») ou "
-        "un polygone d'espace public (« polygone »), NA hors d'une place"
-        + _FACADES
-        + _LINEAIRE
-    },
     "emprise_gauche": {
         "description": _EMPRISE.format(cote="gauche") + _LINEAIRE,
         "unit": "dm",

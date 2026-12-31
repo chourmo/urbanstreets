@@ -9,47 +9,97 @@ from test_pipeline import SCHEMA
 from test_streets import make_data
 
 from urbanstreets.chains import join_streets, split_streets
-from urbanstreets.facadeline import other_streets, street_axes
+from urbanstreets.facadeline import facade_polygons, other_streets, street_axes
+from urbanstreets.facades import facade_distances, right_of_way_streets
 from urbanstreets.geometry import closed, polygonal, share, side_shapes, without_holes
-from urbanstreets.rightofway import (
-    side_widths,
-)
+from urbanstreets.rightofway import side_widths
 from urbanstreets.squares import join_around_buildings, square_polygons
 from urbanstreets.streets import Streets
 
+WALLS = gpd.GeoDataFrame(geometry=[box(-1, 5, 101, 8), box(39, 3, 61, 4)], crs=2154)
 
-def measured_streets(data) -> Streets:
+
+def urban_streets(data) -> Streets:
     data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    obstacles = gpd.GeoDataFrame(
-        geometry=[box(-1, 5, 101, 8), box(39, 3, 61, 4)], crs=2154
-    )
-    streets = Streets(data)
-    streets.add_facades(obstacles)
-    return streets
+    return Streets(data)
+
+
+def minimum(streets, **options) -> pd.DataFrame:
+    return side_widths(streets, right_of_way_streets(streets), **options)
+
+
+def test_right_of_way_needs_the_obstacles():
+    streets = urban_streets(make_data())
+
+    with pytest.raises(ValueError, match="needs the obstacles"):
+        streets.right_of_way()
+    square = gpd.GeoDataFrame(geometry=[box(0, 0, 9, 9)], crs=4326)
+    with pytest.raises(ValueError, match="places and streets"):
+        streets.right_of_way(square, obstacles=WALLS)
 
 
 def test_right_of_way_from_carriageway_to_facades():
-    streets = measured_streets(make_data())
+    streets = urban_streets(make_data())
 
-    res = streets.right_of_way(overlap=True)
+    res = streets.right_of_way(obstacles=WALLS)
 
-    first = res[res["arc"] == streets.data.index[0]].set_index("emprise").geometry.area
-    # 3 m carriageway; facades at 5 m and 3 m on the left, open on the right
-    assert round(first["mini"]) == 300
-    assert round(first["maxi"]) == 100 * 5 - 25 * 2 + 100 * 1.5
-    flat = streets.right_of_way(overlap=False)
-    total = flat[flat["emprise"] == "maxi"].geometry.area.sum()
-    union = res[res["emprise"] == "maxi"].union_all().area
+    first = res[res["arc"] == streets.data.index[0]].set_index("emprise").geometry
+    # 3 m carriageway; facades on the left, open on the right
+    assert round(first["mini"].area) == 300
+    assert first["maxi"].bounds[1] == pytest.approx(-1.5)
+    assert first["maxi"].bounds[3] == pytest.approx(5)
+    flat = streets.right_of_way(overlap=False, obstacles=WALLS)
+    total = flat[flat["emprise"] == "mini"].geometry.area.sum()
+    union = res[res["emprise"] == "mini"].union_all().area
     assert abs(total - union) < 1
 
-    # a square only keeps what the streets do not cover
+
+def test_a_square_drawn_in_a_park_keeps_its_outline():
+    streets = urban_streets(make_data())
+    # a square stops at the parks: nothing is found around this one
     square = gpd.GeoDataFrame(
-        {"toponyme": ["Place A"]}, geometry=[box(0, -20, 20, 0)], crs=2154
+        {"toponyme": ["Place A", "Parc A"], "type_espace": ["Place", "Parc"]},
+        geometry=[box(-60, -80, -30, -50), box(-70, -90, -20, -40)],
+        crs=2154,
     )
-    res = streets.right_of_way(places=square, overlap=False)
+
+    res = streets.right_of_way(places=square, obstacles=WALLS)
+
     place = res[res["emprise"] == "place"]
     assert place["nom_voie"].tolist() == ["Place A"]
-    assert round(place.geometry.area.sum()) == 20 * 20 - 20 * 1.5
+    assert place.geometry.area.sum() == pytest.approx(900)
+
+
+def test_the_minimum_stops_at_a_closer_facade():
+    data = make_data()
+    data["largeur_de_chaussee"] = 12.0
+    streets = urban_streets(data)
+    facades = facade_distances(streets.geometry.reset_index(drop=True), WALLS.geometry)
+
+    parts = minimum(streets, facades=facades).set_index(["arc", "side"])["mini"]
+
+    assert (parts[0, 1], parts[0, -1]) == (facades.loc[0, 1], 6.0)
+    assert parts[0, 1] < 6
+
+
+def test_a_street_is_in_a_square_by_its_flag_or_by_a_polygon():
+    lines = np.array([LineString([(0, y), (100, y)]) for y in (0, 200)], dtype=object)
+    table = pd.DataFrame({"arc": [0, 1], "begin": 0.0, "full": 100.0, 1: 3.0, -1: 3.0})
+    walls = gpd.GeoSeries([box(-5, y + 10, 105, y + 15) for y in (0, 200)], crs=2154)
+    flags = pd.DataFrame({"arc": [0, 1], "start": 0.0, "end": 1.0})
+    flags["value"] = [False, True]
+    areas = np.array([box(-1, -20, 40, 5)], dtype=object)
+
+    *_, limits = facade_polygons(
+        lines, table, walls, flags, areas, lines, np.full((2, 2), 3.0), steps=True
+    )
+
+    left = limits[limits["side"] == 1]
+    first, second = (left[left["row"] == x] for x in (0, 1))
+    # the wall does not bound the street there
+    assert first.loc[first["position"] < 40, "limit"].iloc[:-3].eq(3).all()
+    assert first.loc[first["position"] > 43, "limit"].eq(10).all()
+    assert second["square"].all() and second["limit"].eq(3).all()
 
 
 def test_side_widths_of_a_dual_carriageway():
@@ -61,9 +111,9 @@ def test_side_widths_of_a_dual_carriageway():
     data[SCHEMA.dir_vl] = pd.array(
         [True, True, False, None, None, None], dtype="bool[pyarrow]"
     )
-    streets = measured_streets(data)
+    streets = urban_streets(data)
 
-    parts = side_widths(streets)
+    parts = minimum(streets)
 
     first = parts[parts["arc"] == 0]
     assert set(first["side"]) == {-1}
@@ -92,9 +142,9 @@ def test_side_widths_leave_out_far_lanes(bike, bus, mini):
         lanes = [{"type": kind, "decalage": offset}] + [None] * (len(data) - 1)
         if offset is not None:
             data[column] = pd.arrays.ArrowExtensionArray(pa.array(lanes, type=fields))
-    streets = measured_streets(data)
+    streets = urban_streets(data)
 
-    parts = side_widths(streets)
+    parts = minimum(streets)
 
     right = parts[(parts["arc"] == 0) & (parts["side"] == -1)]
     assert right["mini"].max() == mini
@@ -105,12 +155,11 @@ def test_a_loop_is_not_filled():
     ring = LineString(Point(0, 500).buffer(50).exterior.coords)
     data.loc[data.index[0], "geometry"] = ring
     data["largeur_de_chaussee"] = 6.0
-    data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
-    streets = Streets(data)
+    streets = urban_streets(data)
     # a facade inside the ring on a part of it, so that widths vary
-    streets.add_facades(gpd.GeoDataFrame(geometry=[box(-5, 540, 5, 545)], crs=2154))
+    wall = gpd.GeoDataFrame(geometry=[box(-5, 540, 5, 545)], crs=2154)
 
-    res = streets.right_of_way()
+    res = streets.right_of_way(obstacles=wall)
 
     loop = res[res["arc"] == data.index[0]].set_index("emprise").geometry
     for kind in ("mini", "maxi"):
@@ -151,7 +200,6 @@ def facade_street(obstacles: list, length: float = 100, **options):
     data[SCHEMA.urbain] = data[SCHEMA.urbain].fillna(False) | True
     streets = Streets(data)
     shapes = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
-    streets.add_facades(shapes)
     res = streets.right_of_way(obstacles=shapes, **options)
     res = res[(res["arc"] == data.index[0]) & (res["emprise"] == "maxi")]
     return res.geometry.iloc[0]
@@ -186,19 +234,16 @@ def test_facade_line_ignores_a_lone_shed():
 
 def test_facade_line_between_overlaps_and_crs():
     data = make_data()
-    streets = measured_streets(data)
-    obstacles = gpd.GeoDataFrame(
-        geometry=[box(-1, 5, 101, 8), box(39, 3, 61, 4)], crs=2154
-    )
+    streets = urban_streets(data)
 
-    flat = streets.right_of_way(overlap=False, obstacles=obstacles)
+    flat = streets.right_of_way(overlap=False, obstacles=WALLS)
     maxi = flat[flat["emprise"] == "maxi"]
 
     assert maxi.is_valid.all()
     assert abs(maxi.area.sum() - maxi.union_all().area) < 1
-    assert maxi.intersection(obstacles.union_all()).area.sum() < 1
+    assert maxi.intersection(WALLS.union_all()).area.sum() < 1
     with pytest.raises(ValueError, match="CRS"):
-        streets.right_of_way(obstacles=obstacles.to_crs(4326))
+        streets.right_of_way(obstacles=WALLS.to_crs(4326))
 
 
 def test_a_roundabout_makes_a_square_up_to_the_buildings():
@@ -410,7 +455,6 @@ def test_facade_lines_and_metrics_by_side():
         geometry=[box(-1, 1010, 40, 1015), box(60, 1010, 101, 1015)],
         crs=2154,
     )
-    streets.add_facades(walls)
     emprise = streets.right_of_way(obstacles=walls)
     arc = data.index[0]
 
@@ -464,7 +508,6 @@ def several_streets(lines: list, obstacles: list, **columns) -> gpd.GeoDataFrame
         data[name] = values
     streets = Streets(data)
     shapes = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
-    streets.add_facades(shapes)
     res = streets.right_of_way(obstacles=shapes)
     res["arc"] = res["arc"].map({x: i for i, x in enumerate(data.index)})
     return res

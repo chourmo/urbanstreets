@@ -10,6 +10,7 @@ import pandas as pd
 import shapely
 
 from urbanstreets.facadeline import other_streets, street_axes
+from urbanstreets.facades import right_of_way_streets
 from urbanstreets.geometry import THREADS, without
 from urbanstreets.utils import SIDES, carriageway_width
 
@@ -30,9 +31,7 @@ def outside_junctions(streets, emprise: gpd.GeoDataFrame) -> gpd.GeoSeries:
     """Axis of the measured streets, bridges excepted, without the junctions and
     squares of the right-of-way, indexed by arc (row number in streets.data)"""
     data = streets.data
-    if "recul_debut" not in data:
-        raise ValueError("call add_facades before")
-    measured = data["recul_debut"].notna().to_numpy(bool)
+    measured = right_of_way_streets(streets)
     rows = np.flatnonzero(measured & streets._level().eq(0).to_numpy(bool))
     lines = shapely.force_2d(data.geometry.to_numpy()[rows])
     crossed = emprise["emprise"].isin(["carrefour", "place"])

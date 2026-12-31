@@ -36,7 +36,7 @@ class Cover:
 
 
 def measured(lines, obstacles):
-    """Streets of 6 m along lines, with their facades, and the obstacles"""
+    """Streets of 6 m along lines, and the obstacles"""
     data = make_data()
     for i, line in enumerate(lines):
         data.loc[data.index[i], "geometry"] = LineString(line)
@@ -47,7 +47,6 @@ def measured(lines, obstacles):
     data[SCHEMA.urbain] = True
     streets = Streets(data)
     walls = gpd.GeoDataFrame(geometry=obstacles, crs=2154)
-    streets.add_facades(walls)
     return streets, walls
 
 
@@ -315,7 +314,6 @@ def roundabout_streets(obstacles=()):
     data[SCHEMA.urbain] = True
     streets = Streets(data)
     walls = gpd.GeoDataFrame(geometry=[box(0, 900, 1, 901), *obstacles], crs=2154)
-    streets.add_facades(walls)
     return streets, walls
 
 
