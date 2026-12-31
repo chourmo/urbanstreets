@@ -11,6 +11,7 @@ import pandas as pd
 import shapely
 
 from urbanstreets.geometry import THREADS, side_shapes, union, without
+from urbanstreets.outlines import Outlines
 from urbanstreets.steps import (
     WIDEST,
     right_angles,
@@ -96,10 +97,12 @@ class Ground:
 
     Parameters
     ----------
-    images : image or sequence of images
-        Land cover, as written by ``RasterSeries.segment_to_folder`` of rasterhelpers:
-        anything with its ``sample`` method. A ray reads the first image that has
-        data on its whole length.
+    images : image, geopandas.GeoDataFrame or sequence of them
+        Land cover. An image is what ``RasterSeries.segment_to_folder`` of rasterhelpers
+        writes, or anything with its ``sample`` method. A GeoDataFrame has the polygons
+        of all the classes, in the CRS of the streets, with their class in its first
+        column: the limits are read on their outlines, faster than in an image drawn
+        from them. A ray reads the first image that has data on its whole length.
     classes : sequence of int
         Values of the ground in the images (paved and bare ground), the same in all
         of them.
@@ -123,7 +126,7 @@ class Ground:
         Length of the running median of the limits along a street, in metres.
     step : float, default 0.2
         Distance between two points read along a ray, in metres: the resolution of
-        the images.
+        the images. Not used with polygons.
     private : geopandas.GeoSeries or geopandas.GeoDataFrame, optional
         Land that is not part of the streets though its ground is the same: polygons
         of private car parks, schools, sports grounds or industrial areas, and lines
@@ -137,9 +140,16 @@ class Ground:
     >>> import rasterhelpers as rh  # doctest: +SKIP
     >>> cover = rh.RasterSeries.from_folder("land_cover/")  # doctest: +SKIP
     >>> ground = Ground(cover, classes=(3, 7))  # doctest: +SKIP
+
+    The polygons of a land cover, read around the streets:
+
+    >>> cover = gpd.read_parquet(  # doctest: +SKIP
+    ...     "cosia.parquet", columns=["numero", "geometry"], bbox=bounds
+    ... )
+    >>> ground = Ground(cover, classes=(3, 5))  # doctest: +SKIP
     """
 
-    images: Image | Sequence[Image]
+    images: Image | gpd.GeoDataFrame | Sequence[Image | gpd.GeoDataFrame]
     classes: Sequence[int]
     share: float = 0.7
     spread: float = 1.0
@@ -155,11 +165,18 @@ class Ground:
 
     def __post_init__(self) -> None:
         images = self.images
-        images = (images,) if hasattr(images, "sample") else tuple(images)
-        if not images or not all(hasattr(x, "sample") for x in images):
-            raise ValueError("images are RasterSeries, or have the same sample method")
+        # a GeoDataFrame has a sample method too, an other one
+        table = isinstance(images, gpd.GeoDataFrame | Outlines)
+        images = (images,) if table or hasattr(images, "sample") else tuple(images)
+        known = gpd.GeoDataFrame | Outlines
+        if not images or not all(
+            isinstance(x, known) or hasattr(x, "sample") for x in images
+        ):
+            raise ValueError(
+                "images are RasterSeries, or have the same sample method, or are "
+                "GeoDataFrames of polygons"
+            )
         # the dataclass is frozen
-        object.__setattr__(self, "images", images)
         object.__setattr__(self, "classes", tuple(int(x) for x in self.classes))
         if not self.classes:
             raise ValueError("classes are the values of the ground in the images")
@@ -182,6 +199,11 @@ class Ground:
             shapes = shapes.reset_index(drop=True)
             land = _Land(shapes) if len(shapes) else None
         object.__setattr__(self, "land", land)
+        images = tuple(
+            Outlines(x, self.classes) if isinstance(x, gpd.GeoDataFrame) else x
+            for x in images
+        )
+        object.__setattr__(self, "images", images)
 
 
 class _NoImage:
@@ -313,10 +335,13 @@ def _ends(
         for image in ground.images:
             if not len(left):
                 break
-            end, whole = _end(
-                *(origin[left], normal[left], low[left], far[left], land[left]),
-                *(away, size, image, ground, crs),
-            )
+            rays = (origin[left], normal[left], low[left], far[left], land[left])
+            if isinstance(image, Outlines):
+                if image.crs != crs:
+                    raise ValueError("polygons and streets must have the same CRS")
+                end, whole = image.end(*rays, ground.edge)
+            else:
+                end, whole = _end(*rays, away, size, image, ground, crs)
             res[left[whole]] = end[whole]
             left = left[~whole]
     return res

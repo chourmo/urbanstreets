@@ -203,6 +203,25 @@ With an accurate orthophoto on a part of the area only, give it first:
 `Ground([best, other], classes)`. A new call can only reduce the widths: start again
 from `add_right_of_way` to replace the images.
 
+### From the polygons of a land cover
+
+A land cover delivered as polygons, as CoSIA of the IGN, needs no image. Give the
+polygons themselves: the limits are read on their outlines.
+
+```py
+import geopandas as gpd
+
+xmin, ymin, xmax, ymax = streets.data.total_bounds
+bounds = (xmin - 50, ymin - 50, xmax + 50, ymax + 50)
+cover = gpd.read_parquet("cosia.parquet", columns=["numero", "geometry"], bbox=bounds)
+# the first column is the class: 3 and 5 are the paved and the bare ground
+streets.refine_right_of_way(Ground(cover, (3, 5)))
+```
+
+The polygons are valid, do not overlap, and have the CRS of the streets. Keep those of
+all the classes: a place without any polygon has no data. A sequence may mix polygons
+and images.
+
 ### The next edition of the BD TOPO
 
 Reading the images is the longest step. Keep the file written before it and the one
