@@ -106,6 +106,8 @@ def arcs_meeting(
     and rows after them, as on the whole network, see replace_part"""
     src = df[schema.source].to_numpy(dtype="int64")
     tgt = df[schema.target].to_numpy(dtype="int64")
+    if df.empty:
+        return core.copy()
     nodes = np.unique(np.r_[src[core], tgt[core]])
     meeting = np.isin(src, nodes) | np.isin(tgt, nodes)
     meeting[[src.argmax(), tgt.argmax(), df.index.argmax(), -1]] = True

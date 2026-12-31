@@ -456,3 +456,35 @@ def test_unnamed_on_a_named_road():
     del df["liens_vers_route_nommee"]
     _, c = merge_dual_carriageways(df, SCHEMA, DualCarriagewayOptions(eyes=False))
     assert c["merged"] == 0
+
+
+def test_same_in_a_larger_network():
+    # far roads, before and after: same rows and nodes, the others unchanged
+    df, counts = merge_dual_carriageways(avenue(), SCHEMA)
+    kept = len(avenue()) - counts["arcs_dropped"]
+    far = network(
+        [
+            two_way(f"far{i}", [(i, 9000, 0), (i, 9100, 0)], (900 + i, 950 + i))
+            for i in range(4)
+        ]
+    )
+    whole = pd.concat([far.iloc[:2], avenue(), far.iloc[2:]], ignore_index=True)
+    out, found = merge_dual_carriageways(whole, SCHEMA)
+    assert found == counts
+    names = df["cleabs"].tolist()
+    assert out["cleabs"].tolist() == [
+        "far0",
+        "far1",
+        *names[:kept],
+        "far2",
+        "far3",
+        *names[kept:],
+    ]
+    assert out.index.equals(pd.RangeIndex(len(out)))
+    near = ~out["cleabs"].str.startswith("far")
+    assert shapely.equals_exact(out.geometry[near].values, df.geometry.values).all()
+
+
+def test_empty():
+    out, counts = merge_dual_carriageways(avenue().iloc[:0], SCHEMA)
+    assert out.empty and DUAL_COLUMN in out and counts["merged"] == 0
