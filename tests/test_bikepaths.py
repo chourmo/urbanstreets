@@ -1,6 +1,7 @@
 """Short bike paths left after the transfer"""
 
 import geopandas as gpd
+import pandas as pd
 import shapely
 
 from urbanstreets import BDTopoRouteSchema
@@ -281,3 +282,37 @@ def test_only_link_to_a_road():
         full_network([ROAD, *bikes, street, link]), SCHEMA, BikePathOptions()
     )
     assert not {"bike_a", "bike_b"} & set(res["cleabs"])
+
+
+def test_restricted_road_opened():
+    # the public way is now the lane of a road restricted to its residents
+    bike = ("bike", 0, 1, SCHEMA.bike_paths[1], [(0, 0), (10, 5), (290, 5), (300, 0)])
+    df = full_network([ROAD, bike])
+    df[SCHEMA.acces_pieton] = df[SCHEMA.acces_pieton].astype("boolean")
+    df.loc[0, [SCHEMA.acces_vl, SCHEMA.acces_velo, SCHEMA.acces_pieton]] = pd.NA
+    res, counts = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+    assert res["cleabs"].tolist() == ["road"]
+    assert res[SCHEMA.acces_velo].all() and res[SCHEMA.acces_pieton].all()
+    assert res[SCHEMA.acces_vl].isna().all()
+    assert counts["walk_opened"] == counts["bikes_opened"] == 1
+
+    # a way closed to walk does not open the road to walk
+    df.loc[1, SCHEMA.acces_pieton] = False
+    res, _ = transfer_bike_paths(df, SCHEMA, BikePathOptions())
+    assert res[SCHEMA.acces_velo].all() and res[SCHEMA.acces_pieton].isna().all()
+
+
+def test_footbridge_kept():
+    # two short ways joining two roads, while another bike path is transferred
+    path = SCHEMA.bike_paths[0]
+    bike = ("bike", 0, 1, path, [(0, 0), (10, 5), (290, 5), (300, 0)])
+    bridge = [
+        ("bridge_a", 1, 5, path, [(300, 0), (300, 7)]),
+        ("bridge_b", 5, 6, path, [(300, 7), (300, 14)]),
+        ("other", 6, 7, None, [(300, 14), (600, 14)]),
+    ]
+    res, counts = transfer_bike_paths(
+        full_network([ROAD, bike, *bridge]), SCHEMA, BikePathOptions()
+    )
+    assert set(res["cleabs"]) == {"road", "bridge_a", "bridge_b", "other"}
+    assert counts["connectors_dropped"] == 0

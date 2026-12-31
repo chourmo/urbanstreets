@@ -265,6 +265,20 @@ def test_short_eye():
     assert strong_components(out) == 1
 
 
+def test_short_eye_with_two_accesses():
+    # open one way, restricted on the way back: a single arc would lose one of them
+    df = eye()
+    df.loc[df["cleabs"] == "north", SCHEMA.acces_vl] = pd.NA
+    out, c = merge_dual_carriageways(
+        df, SCHEMA, DualCarriagewayOptions(eye_two_way=200)
+    )
+    assert c["eyes_merged"] == 1
+    new = middle(out).set_index("cleabs")
+    assert set(new.index) == {"north", "south"}
+    assert new[SCHEMA.acces_vl].isna()["north"] and new.loc["south", SCHEMA.acces_vl]
+    assert strong_components(out) == 1
+
+
 def test_eye_refused():
     # too long, or a node inside the island
     options = DualCarriagewayOptions(eye_length=50)

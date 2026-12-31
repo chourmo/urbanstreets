@@ -4,6 +4,17 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** Bike paths: a road with a restricted access that gets a bike path open to
+  the public is open to the same modes, walk or bikes. The public way was lost with the
+  path.
+- **output** Bike paths: the short ways between two roads far from the bike paths
+  transferred, such as a footbridge in two parts, are kept.
+- **output** Dual carriageways: the two branches of a short eye with different accesses
+  stay two one way arcs. A single arc took the access of one of them, and a group of
+  streets could leave the network.
+
 ## 0.19.1 (2026-12-31)
 
 - The filter is faster, with the same network: about 25 s instead of 39 s for a
