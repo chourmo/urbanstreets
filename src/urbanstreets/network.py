@@ -88,18 +88,28 @@ def arcs_around(
     df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, core: np.ndarray, distance: float
 ) -> np.ndarray:
     """Mask of the part of the network that a step needs to change the arcs of core
-    (a mask): the arcs within distance of them, and those that meet their nodes. With
-    the last row, and the largest node and label: the step numbers its new nodes and
-    rows after them, as on the whole network, see replace_part"""
+    (a mask): the arcs within distance of them, and those that meet their nodes, see
+    arcs_meeting"""
+    around = arcs_meeting(df, schema, core)
     arcs = Arcs(df, schema)
-    around = core.copy()
-    nodes = np.unique(np.r_[arcs.src[core], arcs.tgt[core]])
-    around |= np.isin(arcs.src, nodes) | np.isin(arcs.tgt, nodes)
-    around[[arcs.src.argmax(), arcs.tgt.argmax(), df.index.argmax(), -1]] = True
     left = np.flatnonzero(~around)
     tree = shapely.STRtree(arcs.geo[core])
     around[left] = geometry.near(arcs.geo[left], tree, distance)
     return around
+
+
+def arcs_meeting(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, core: np.ndarray
+) -> np.ndarray:
+    """Mask of the arcs of core (a mask) and of those that meet their nodes. With the
+    last row, and the largest node and label: a step on this part numbers its new nodes
+    and rows after them, as on the whole network, see replace_part"""
+    src = df[schema.source].to_numpy(dtype="int64")
+    tgt = df[schema.target].to_numpy(dtype="int64")
+    nodes = np.unique(np.r_[src[core], tgt[core]])
+    meeting = np.isin(src, nodes) | np.isin(tgt, nodes)
+    meeting[[src.argmax(), tgt.argmax(), df.index.argmax(), -1]] = True
+    return meeting
 
 
 def outside_links(
@@ -129,6 +139,8 @@ def replace_part(
     rows = df.index.get_indexer(changed.index)
     # the rows kept come first, in the order of df
     kept = np.logical_and.accumulate(np.r_[True, rows[1:] > rows[:-1]] & (rows >= 0))
-    place = np.r_[np.flatnonzero(~part), np.where(kept, rows, len(df))]
-    res = pd.concat([df.loc[~part], changed])
-    return res.iloc[np.argsort(place, kind="stable")]
+    left = np.flatnonzero(~part)
+    place = np.r_[left, np.where(kept, rows, len(df))]
+    row = np.r_[left, len(df) + np.arange(len(changed))]
+    # the whole df: faster than to take its rows twice
+    return pd.concat([df, changed]).iloc[row[np.argsort(place, kind="stable")]]

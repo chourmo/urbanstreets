@@ -390,3 +390,25 @@ def test_wide_island_but_not_a_loop():
     )
     _, c = merge_roundabout_branches(loop, SCHEMA, options)
     assert c["merged"] == 0 and c["refused_length"] == 1
+
+
+def test_same_in_a_larger_network():
+    # far roads, before and after: same rows, nodes and labels, the others unchanged
+    df, counts = merge_roundabout_branches(triangle(), SCHEMA)
+    far = network([row(f"far{i}", ["N", "Q"]) for i in range(4)])
+    far[SCHEMA.source], far[SCHEMA.target] = [101, 102, 103, 104], [102, 103, 104, 105]
+    whole = pd.concat([far.iloc[:2], triangle(), far.iloc[2:]], ignore_index=True)
+    out, found = merge_roundabout_branches(whole, SCHEMA)
+    assert found == counts
+    assert out["cleabs"].tolist() == [
+        "far0",
+        "far1",
+        *df["cleabs"][: -counts["arcs_added"]],
+        "far2",
+        "far3",
+        *df["cleabs"][-counts["arcs_added"] :],
+    ]
+    # the new node comes after the largest one of the whole network
+    assert out[SCHEMA.target].max() == 106 and out.index.is_unique
+    near = ~out["cleabs"].str.startswith("far")
+    assert shapely.equals_exact(out.geometry[near].values, df.geometry.values).all()
