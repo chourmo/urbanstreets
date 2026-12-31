@@ -57,6 +57,24 @@ def test_polygons_of_the_ground_that_touch_are_one():
     assert ends(Outlines(strips, [PAVED]), up)[0].tolist() == [4, 0, 0]
 
 
+def test_rays_from_the_common_side_of_two_polygons():
+    # coordinates of the Lambert 93, whose rounding puts a crossing before the origin
+    x, y = 894544.0, 6249000.0
+    tiles = cover(
+        (PAVED, box(x - 500, y - 1000, x + 500, y)),
+        (PAVED, box(x - 500, y, x + 500, y + 20)),
+        (GRASS, box(x - 500, y + 20, x + 500, y + 1000)),
+    )
+    angle = np.radians(np.arange(0.5, 360, 1))
+    shift = np.linspace(-5, 5, len(angle)) + 1 / 6
+    rays = np.c_[x + shift, np.full(len(angle), y), np.cos(angle), np.sin(angle)]
+    end, whole = ends(Outlines(tiles, [PAVED]), rays, low=2)
+    up = np.sin(angle) * 25 > 20
+    assert end[up] == pytest.approx(20 / np.sin(angle[up]))
+    assert np.isinf(end[~up & (np.sin(angle) * 26 < 20)]).all()
+    assert whole.all()
+
+
 def test_a_short_part_without_ground_is_crossed():
     ground = shapely.union_all([box(-9, -9, 9, 4), box(-9, 4.9, 9, 9)])
     outlines = Outlines(around(ground), [PAVED])
