@@ -183,27 +183,17 @@ def _ring_roads(
     """Mask of the arcs of the rings and of the roads from them to the next junction,
     of at most max_arcs arcs: all that the merging looks at, with the arcs that meet
     them"""
-    src = df[schema.source].to_numpy(dtype="int64")
-    tgt = df[schema.target].to_numpy(dtype="int64")
     car = ~is_false(df[schema.acces_vl])
     ring = df[schema.nature_detaillee].eq("Rond-point").fillna(False).to_numpy(bool)
-    size = max(src.max(initial=0), tgt.max(initial=0)) + 1
+    roads = car.copy()
+    ends = [schema.source, schema.target]
+    table = pg.NodeEdges(df.loc[car, ends], *ends)
+    nodes = df.loc[car & ring, ends].stack()
     # the road goes on where only two arcs meet
-    ends = np.r_[src[car], tgt[car]]
-    past = np.bincount(ends, minlength=size) == 2
-    roads = car & ring
-    reached = np.zeros(size, dtype=bool)
-    reached[src[roads]] = reached[tgt[roads]] = True
-    left = np.flatnonzero(car & ~roads)
-    for _ in range(options.max_arcs):
-        new = reached[src[left]] | reached[tgt[left]]
-        if not new.any():
-            break
-        roads[left[new]] = True
-        ends = np.r_[src[left[new]], tgt[left[new]]]
-        reached[:] = False
-        reached[ends[past[ends]]] = True
-        left = left[~new]
+    degree = table.degree()
+    roads[car] = table.around(
+        nodes, options.max_arcs - 1, through=degree.index[degree == 2]
+    )
     return roads
 
 
@@ -222,20 +212,10 @@ class _BranchMerge(Arcs):
         self.one_fwd = is_true(dv)
         self.one_bwd = is_false(dv)
 
-        # car graph: degree of the nodes and their arcs, sorted by node
-        ca = np.flatnonzero(self.car)
-        ends_node = np.concatenate([self.src[ca], self.tgt[ca]])
-        ends_arc = np.concatenate([ca, ca])
-        order = np.argsort(ends_node, kind="stable")
-        self.ends_arc = ends_arc[order]
-        self.nodes, self.first, self.deg = np.unique(
-            ends_node[order], return_index=True, return_counts=True
-        )
-        # all arcs: degree of the nodes
-        all_nodes, all_deg = np.unique(
-            np.concatenate([self.src, self.tgt]), return_counts=True
-        )
-        self.all_deg = pd.Series(all_deg, index=all_nodes)
+        # car graph: arcs of the nodes, and their number
+        ends = [sc.source, sc.target]
+        self.roads = pg.NodeEdges(df.loc[self.car, ends], *ends)
+        self.degree = self.roads.degree()
 
         # rings: connected components of the ring arcs
         self.ra = np.flatnonzero(self.ring)
@@ -249,16 +229,18 @@ class _BranchMerge(Arcs):
             comp = pd.Series(dtype="int64")
         self.ring_of = comp
         self.n_rings = int(comp.nunique())
-        self.is_ring = np.zeros(len(self.nodes), bool)
-        self.is_ring[self.pos(comp.index.to_numpy())] = True
-
-    def pos(self, nodes: np.ndarray) -> np.ndarray:
-        """Positions of nodes of the car graph in self.nodes"""
-        return np.searchsorted(self.nodes, nodes)
 
     def on_ring(self, nodes: np.ndarray) -> np.ndarray:
-        p = np.minimum(self.pos(nodes), len(self.nodes) - 1)
-        return (self.nodes[p] == nodes) & self.is_ring[p]
+        return np.isin(nodes, self.ring_of.index)
+
+    def other_roads(self, nodes: np.ndarray, *arcs: np.ndarray) -> pd.DataFrame:
+        """Arcs of the car graph that meet each node, without the ones given for it:
+        see pandasgraph.NodeEdges.edges, with their position in arc"""
+        found = self.roads.edges(nodes)
+        found["arc"] = np.flatnonzero(self.car)[found["row"]]
+        for known in arcs:
+            found = found.loc[found["arc"] != known[found["item"]]]
+        return found
 
     # ----------------------------------------------------------------------------
     # detection
@@ -280,28 +262,23 @@ class _BranchMerge(Arcs):
         two_ok = ~self.one_fwd[start] & ~self.one_bwd[start]
         blen = self.length[start].copy()
         steps = [(np.arange(n), np.zeros(n, int), start, along)]
-        active = np.ones(n, bool)
         for k in range(1, max_arcs):
-            p = self.pos(cur_node)
-            go = active & (self.deg[p] == 2) & ~self.is_ring[p]
+            go = (self.degree.loc[cur_node] == 2).to_numpy() & ~self.on_ring(cur_node)
             if not go.any():
                 break
             i = np.flatnonzero(go)
-            a1 = self.ends_arc[self.first[p[i]]]
-            a2 = self.ends_arc[self.first[p[i]] + 1]
-            nxt = np.where(a1 == cur_arc[i], a2, a1)
-            al = src[nxt] == cur_node[i]
+            found = self.other_roads(cur_node[i], cur_arc[i])
+            nxt, al = found["arc"].to_numpy(), ~found["reversed"].to_numpy()
             out_ok[i] &= np.where(al, self.one_fwd[nxt], self.one_bwd[nxt])
             in_ok[i] &= np.where(al, self.one_bwd[nxt], self.one_fwd[nxt])
             two_ok[i] &= ~self.one_fwd[nxt] & ~self.one_bwd[nxt]
             blen[i] += self.length[nxt]
             steps.append((i, np.full(len(i), k), nxt, al))
             cur_arc[i] = nxt
-            cur_node[i] = np.where(al, tgt[nxt], src[nxt])
+            cur_node[i] = found["other"]
         # a branch that is still on a node of degree 2, or back on a ring, is not
         # a branch from a road
-        p = self.pos(cur_node)
-        ends = (self.deg[p] != 2) & ~self.is_ring[p]
+        ends = (self.degree.loc[cur_node] != 2).to_numpy() & ~self.on_ring(cur_node)
 
         self.steps = pd.DataFrame(
             {
@@ -340,22 +317,16 @@ class _BranchMerge(Arcs):
         pairs = pairs.drop(columns=["role_e", "role_x"])
 
         # kind: by the other arcs open to cars at V
-        V = pairs["V"].to_numpy()
-        pv = self.pos(V)
-        dv = self.deg[pv]
-        kind = np.where(dv > 3, "junction", "approach_none").astype(object)
-        d3 = np.flatnonzero(dv == 3)
-        if len(d3):
-            arcs3 = np.stack(
-                [self.ends_arc[self.first[pv[d3]] + k] for k in range(3)], axis=1
-            )
-            used = pairs[["last_e", "last_x"]].to_numpy()[d3]
-            other = (arcs3 != used[:, :1]) & (arcs3 != used[:, 1:])
-            third = arcs3[np.arange(len(d3)), other.argmax(axis=1)]
-            two_way = ~self.one_fwd[third] & ~self.one_bwd[third]
-            kind[d3] = np.where(
-                other.any(axis=1) & two_way, "triangle", "approach_one_way"
-            )
+        degree = self.degree.loc[pairs["V"]].to_numpy()
+        kind = np.where(degree > 3, "junction", "approach_none").astype(object)
+        d3 = np.flatnonzero(degree == 3)
+        used = pairs.iloc[d3]
+        third = self.other_roads(
+            used["V"].to_numpy(), used["last_e"].to_numpy(), used["last_x"].to_numpy()
+        )
+        two_way = ~self.one_fwd[third["arc"]] & ~self.one_bwd[third["arc"]]
+        kind[d3] = "approach_one_way"
+        kind[d3[third["item"][two_way]]] = "triangle"
         pairs["kind"] = kind
         return pairs
 
@@ -395,7 +366,7 @@ class _BranchMerge(Arcs):
             done[i[arrived]] = True
             mid = i[~arrived]
             # another road at a node between b and a
-            busy = self.deg[self.pos(node[mid])] > 2
+            busy = (self.degree.loc[node[mid]] > 2).to_numpy()
             ok[mid[busy]] = False
             done[mid[busy]] = True
         ok &= node == target
@@ -764,7 +735,7 @@ class _BranchMerge(Arcs):
         arc, along = rows["arc"].to_numpy(), rows["along"].to_numpy()
         # the end of the arc toward V
         node = np.where(along, self.tgt[arc], self.src[arc])
-        busy = self.all_deg.reindex(node).to_numpy() > 2
+        busy = (self.table.degree().loc[node] > 2).to_numpy()
         arc, node, along = arc[busy], node[busy], along[busy]
         pair = rows["pair"].to_numpy()[busy]
         point = shapely.get_point(self.geo[arc], np.where(along, -1, 0))

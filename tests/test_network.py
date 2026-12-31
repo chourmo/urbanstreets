@@ -54,7 +54,7 @@ def test_node_points(streets):
 
 @pytest.mark.parametrize("node", [1, 8, 99])
 def test_node_points_unknown(streets, node):
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError):
         Arcs(streets, SCHEMA).node_points([5, node])
 
 
