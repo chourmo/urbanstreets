@@ -30,7 +30,7 @@ import pyarrow as pa
 import shapely
 
 from urbanstreets import inspection
-from urbanstreets.network import Arcs, split_arcs
+from urbanstreets.network import Arcs, arcs_meeting, replace_part, split_arcs
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.thresholds import NODE_SNAP, PARALLEL_DISTANCE
 from urbanstreets.utils import is_false, is_true
@@ -127,26 +127,21 @@ def merge_roundabout_branches(
         dropped branches (``dropped_cleabs``).
     """
     options = options or RoundaboutOptions()
+    roads = _ring_roads(df, schema, options)
+    if not roads.any():
+        return df, _empty_counts()
+    network, part = df, arcs_meeting(df, schema, roads)
+    df = network.loc[part]
     net = _BranchMerge(df, schema)
     pairs = net.branch_pairs(options.max_arcs)
-    counts = {
+    counts = _empty_counts() | {
         "rings": net.n_rings,
         "pairs": len(pairs),
         "triangles": int((pairs["kind"] == "triangle").sum()),
         "junctions": int((pairs["kind"] == "junction").sum()),
-        "merged": 0,
-        "arcs_dropped": 0,
-        "arcs_added": 0,
-        "ring_split": 0,
-        "ring_nodes": 0,
-        "paths_reconnected": 0,
-        "path_loops": 0,
-        "dropped_cleabs": [],
-        "loop_cleabs": [],
     }
-    counts.update({f"refused_{reason}": 0 for reason in REFUSALS})
     if not len(pairs):
-        return df, counts
+        return network, counts
     pairs = net.check(pairs, options)
     if inspect:
         counts["candidates"] = net.candidates(pairs)
@@ -155,10 +150,61 @@ def merge_roundabout_branches(
     pairs = pairs.loc[pairs["refused"].isna()]
     counts["merged"] = len(pairs)
     if not len(pairs):
-        return df, counts
+        return network, counts
     df, built = net.rebuild(pairs, options)
     counts.update(built)
-    return df, counts
+    return replace_part(network, part, df), counts
+
+
+def _empty_counts() -> dict:
+    counts = dict.fromkeys(
+        [
+            "rings",
+            "pairs",
+            "triangles",
+            "junctions",
+            "merged",
+            "arcs_dropped",
+            "arcs_added",
+            "ring_split",
+            "ring_nodes",
+            "paths_reconnected",
+            "path_loops",
+            *(f"refused_{reason}" for reason in REFUSALS),
+        ],
+        0,
+    )
+    return counts | {"dropped_cleabs": [], "loop_cleabs": []}
+
+
+def _ring_roads(
+    df: gpd.GeoDataFrame, schema: BDTopoRouteSchema, options: RoundaboutOptions
+) -> np.ndarray:
+    """Mask of the arcs of the rings and of the roads from them to the next junction,
+    of at most max_arcs arcs: all that the merging looks at, with the arcs that meet
+    them"""
+    src = df[schema.source].to_numpy(dtype="int64")
+    tgt = df[schema.target].to_numpy(dtype="int64")
+    car = ~is_false(df[schema.acces_vl])
+    ring = df[schema.nature_detaillee].eq("Rond-point").fillna(False).to_numpy(bool)
+    size = max(src.max(initial=0), tgt.max(initial=0)) + 1
+    # the road goes on where only two arcs meet
+    ends = np.r_[src[car], tgt[car]]
+    past = np.bincount(ends, minlength=size) == 2
+    roads = car & ring
+    reached = np.zeros(size, dtype=bool)
+    reached[src[roads]] = reached[tgt[roads]] = True
+    left = np.flatnonzero(car & ~roads)
+    for _ in range(options.max_arcs):
+        new = reached[src[left]] | reached[tgt[left]]
+        if not new.any():
+            break
+        roads[left[new]] = True
+        ends = np.r_[src[left[new]], tgt[left[new]]]
+        reached[:] = False
+        reached[ends[past[ends]]] = True
+        left = left[~new]
+    return roads
 
 
 class _BranchMerge(Arcs):
@@ -280,16 +326,12 @@ class _BranchMerge(Arcs):
         br = br.loc[ends]
 
         # exactly one entry and one exit between V and the ring, nothing else
-        cnt = pd.crosstab([br["V"], br["ring"]], br["role"])
-        for col in ["entry", "exit", "two", "mixed"]:
-            if col not in cnt:
-                cnt[col] = 0
-        ok = cnt.loc[
-            (cnt["entry"] == 1)
-            & (cnt["exit"] == 1)
-            & (cnt["two"] == 0)
-            & (cnt["mixed"] == 0)
-        ].index
+        role = br["role"].to_numpy()
+        entry, exit_ = pd.Series(role == "entry"), pd.Series(role == "exit")
+        cnt = pd.DataFrame({"entry": entry, "exit": exit_, "other": ~entry & ~exit_})
+        cnt = cnt.groupby([br["V"].to_numpy(), br["ring"].to_numpy()]).sum()
+        ok = (cnt["entry"] == 1) & (cnt["exit"] == 1) & (cnt["other"] == 0)
+        ok = cnt.index[ok]
         sel = br.loc[pd.MultiIndex.from_frame(br[["V", "ring"]]).isin(ok)]
         sel = sel.rename_axis("branch").reset_index()
         e = sel.loc[sel["role"] == "entry"].set_index(["V", "ring"])
@@ -399,15 +441,17 @@ class _BranchMerge(Arcs):
         # same levels and access along both branches
         arcs = self.pair_arcs(pairs)
         level = self.df[sc.position_sol].to_numpy(dtype="float64", na_value=0)
-        levels = pd.crosstab(
-            [arcs["pair"].to_numpy(), level[arcs["arc"]]], arcs["side"].to_numpy()
+        # a level of one of the branches only
+        side = (arcs["side"] == "e").groupby(
+            [arcs["pair"].to_numpy(), level[arcs["arc"]]]
         )
-        bad = levels.eq(0).any(axis=1).groupby(level=0).any()
+        bad = (side.min() == side.max()).groupby(level=0).any()
         refuse(bad.reindex(pairs.index, fill_value=False).to_numpy(), "level")
         access = [sc.acces_vl, sc.acces_transit, sc.acces_velo, sc.acces_pieton]
-        values = self.df[access].iloc[arcs["arc"].to_numpy()].astype("string")
-        values = values.fillna("NA").agg("|".join, axis=1)
-        differ = values.groupby(arcs["pair"].to_numpy()).nunique() > 1
+        rows = self.df[access].iloc[arcs["arc"].to_numpy()]
+        codes = rows.apply(lambda column: pd.factorize(column)[0])
+        codes = codes.groupby(arcs["pair"].to_numpy())
+        differ = (codes.min() != codes.max()).any(axis=1)
         refuse(differ.reindex(pairs.index, fill_value=False).to_numpy(), "access")
 
         refuse((gap > options.max_distance) & ~wide, "gap")
