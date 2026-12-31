@@ -96,9 +96,9 @@ class DualCarriagewayOptions:
         Maximum length, in metres, of the arc that joins the far ends of the two
         branches of an eye.
     eye_two_way : float, default 40.0
-        An eye whose middle line is at most this long, in metres, becomes one
-        two way arc, without the double_chaussee column; 0 keeps two one way
-        arcs for every eye.
+        An eye whose middle line is at most this long, in metres, and with the same
+        access on both branches, becomes one two way arc, without the
+        double_chaussee column; 0 keeps two one way arcs for every eye.
     rings : bool, default True
         Also merge, in a third pass, the two one way roads of opposite
         directions between the same two roundabouts; their ring nodes do not
@@ -914,9 +914,9 @@ class _CarriagewayMerge(Arcs):
     def _two_way_eyes(
         self, a: gpd.GeoDataFrame, b: gpd.GeoDataFrame, med_len: np.ndarray
     ) -> gpd.GeoDataFrame:
-        """One two way arc for the short eyes: the arc of side A, with the lanes of
-        both sides, the sum of the lanes and widths and the lowest speed; the
-        arcs of the other eyes unchanged"""
+        """One two way arc for the short eyes with the same access on both sides: the
+        arc of side A, with the lanes of both sides, the sum of the lanes and widths
+        and the lowest speed; the arcs of the other eyes unchanged"""
         sc, opt = self.schema, self.options
         both = [
             d.assign(_pair=d[DUAL_COLUMN].struct.field("id").to_numpy("int64"))
@@ -925,9 +925,15 @@ class _CarriagewayMerge(Arcs):
         ids = np.flatnonzero(med_len <= opt.eye_two_way) + self.id_offset
         one = [d.loc[~d["_pair"].duplicated(keep=False)] for d in both]
         ids = np.intersect1d(np.intersect1d(ids, one[0]["_pair"]), one[1]["_pair"])
+        ka, kb = (d.set_index("_pair", drop=False).loc[ids] for d in one)
+        # one access for both ways would close a side, or open the other
+        access = [sc.acces_vl, sc.acces_transit, sc.acces_velo, sc.acces_pieton]
+        access = [c for c in access if c in ka]
+        same = ka[access].eq(kb[access]) | (ka[access].isna() & kb[access].isna())
+        same = same.fillna(False).all(axis=1)
+        ids, ka, kb = ids[same.to_numpy(bool)], ka[same], kb[same]
         if not len(ids):
             return pd.concat([a, b])
-        ka, kb = (d.set_index("_pair", drop=False).loc[ids] for d in one)
         merged = ka.set_axis(one[0].index[one[0]["_pair"].isin(ids)])
         kb = kb.set_axis(merged.index)
         ka = ka.set_axis(merged.index)

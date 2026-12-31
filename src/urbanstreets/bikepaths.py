@@ -42,6 +42,7 @@ FLAGGED, ORIGINAL = "_sentier_lateral", "_nature_detaillee"
 # counts of the last pass added to those of the other passes
 SUMMED = ["arcs_dropped", "connectors_dropped", "km_dropped", "dropped_cleabs"]
 SUMMED += ["lanes", "lanes_kept", "two_way", "reconnected", "split", "arcs_added"]
+SUMMED += ["walk_opened", "bikes_opened"]
 
 
 @dataclass
@@ -240,7 +241,8 @@ def transfer_bike_paths(
     without bike path. Each road of a kept path that the bike path runs along
     (``angle``, ``cover``) gets a bike lane on the side of the bike path, both
     ways, of the type of the bike path (the type of the longest length), unless
-    it has a lane on this side already; bikes can then ride it both ways. Other
+    it has a lane on this side already; bikes can then ride it both ways. A road with
+    a restricted access gets the public access of the bike paths of its path. Other
     arcs that met a dropped bike path between its ends (paths, kept bike paths)
     are extended to the nearest road of the path: to its end if closer than
     ``snap``, else to a new node that splits the road.
@@ -284,6 +286,7 @@ def transfer_bike_paths(
         return df, _empty_counts() | {
             "sentiers": 0,
             "walk_opened": 0,
+            "bikes_opened": 0,
             "bike_paths": 0,
             "bike_paths_km": 0.0,
         }
@@ -328,6 +331,7 @@ def _transfer_part(
     counts = {
         "sentiers": flagged,
         "walk_opened": 0,
+        "bikes_opened": 0,
         "bike_paths": int(net.dedicated.sum()),
         "bike_paths_km": float(net.length[net.dedicated].sum() / 1000),
     }
@@ -403,7 +407,7 @@ def _transfer(
 
     data = df.copy()
     counts |= net.set_lanes(data, lanes)
-    counts["walk_opened"] = net.open_to_walk(data, accepted)
+    counts |= net.open_roads(data, accepted)
     lost = net.lost_nodes(accepted, drop, connectors)
     data, reconnected, road_parts, split = net.reconnect(
         data, lost, accepted, drop, opt.snap
@@ -804,6 +808,7 @@ class _PathTransfer(Arcs):
         )
         self.nature = df[sc.nature_detaillee].to_numpy(dtype=object, na_value=None)
 
+        self.access = df[[sc.acces_pieton, sc.acces_velo]]
         self.walk = ~is_false(df[sc.acces_pieton])
         # sentiers: the roads that get one are opened to walk, not refused
         self.sentier = np.zeros(len(df), dtype=bool)
@@ -1306,8 +1311,9 @@ class _PathTransfer(Arcs):
     def removed_arcs(
         self, accepted: list, connectors: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Positions of the bike paths of the accepted paths, and of the
-        connectors left without bike path"""
+        """Positions of the bike paths of the accepted paths, and of their
+        connectors left without bike path; the other connectors, such as a
+        footbridge between two roads, are kept"""
         if not accepted:
             return np.array([], int), np.array([], int)
         removed = np.unique(np.concatenate([bike for bike, _ in accepted]))
@@ -1316,7 +1322,8 @@ class _PathTransfer(Arcs):
         connectors = np.asarray(connectors, dtype=int)
         on_road = np.isin(self.src[connectors], self.road_nodes)
         path_end = np.where(on_road, self.tgt[connectors], self.src[connectors])
-        return removed, connectors[~np.isin(path_end, kept_nodes)]
+        gone = np.isin(path_end, np.union1d(self.src[removed], self.tgt[removed]))
+        return removed, connectors[gone & ~np.isin(path_end, kept_nodes)]
 
     def set_lanes(self, data: gpd.GeoDataFrame, lanes: list) -> dict:
         """Lanes on the roads, unless the side has a lane of this kind: bike lanes
@@ -1360,21 +1367,27 @@ class _PathTransfer(Arcs):
             "two_way": changed,
         }
 
-    def open_to_walk(self, data: gpd.GeoDataFrame, accepted: list) -> int:
-        """Open to walk the road arcs of the accepted paths with a sentier open to
-        walk; the number of arcs changed"""
-        roads = [
-            road
-            for bike, road in accepted
-            if (self.sentier[bike] & self.walk[bike]).any()
-        ]
-        if not roads:
-            return 0
-        col = self.schema.acces_pieton
-        labels = data.index[np.unique(np.concatenate(roads))]
-        changed = labels[~is_true(data.loc[labels, col])]
-        data.loc[changed, col] = True
-        return len(changed)
+    def open_roads(self, data: gpd.GeoDataFrame, accepted: list) -> dict:
+        """Give the public access of the bike paths to the road arcs of their paths:
+        those of a sentier are opened to walk, and those with a restricted access to
+        the modes that all the bike paths are open to. The number of arcs changed"""
+        sc = self.schema
+        counts = {}
+        for name, col in (("walk", sc.acces_pieton), ("bikes", sc.acces_velo)):
+            access = self.access[col]
+            public, closed = is_true(access), is_false(access)
+            arcs = [np.array([], dtype=int)]
+            for bike, road in accepted if self.kind == "bike" else []:
+                sentier = self.sentier[bike] & self.walk[bike]
+                if name == "walk" and sentier.any():
+                    arcs.append(road)
+                elif public[bike].all():
+                    arcs.append(road[~closed[road]])
+            arcs = np.unique(np.concatenate(arcs)).astype(int)
+            changed = data.index[arcs[~public[arcs]]]
+            data.loc[changed, col] = True
+            counts[f"{name}_opened"] = len(changed)
+        return counts
 
     def lost_nodes(
         self, accepted: list, drop: np.ndarray, connectors: np.ndarray
@@ -1496,9 +1509,10 @@ def log_bike_paths(
     """Log the counts c of the step, with the number of arcs left"""
     logger.info(
         "bike_paths: %d sentiers along a road flagged as bike paths, %d roads "
-        "opened to walk",
+        "opened to walk and %d to bikes",
         c["sentiers"],
         c["walk_opened"],
+        c["bikes_opened"],
     )
     logger.info(
         "bike_paths: %d arcs dropped (%d bike paths, %.1f km, and %d connectors), "
