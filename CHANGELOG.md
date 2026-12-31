@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.20.0 (2026-12-31)
 
 - **output** Bike paths: a road with a restricted access that gets a bike path open to
   the public is open to the same modes, walk or bikes. The public way was lost with the
@@ -14,14 +14,13 @@ from a BD TOPO geopackage are marked **output**.
 - **output** Dual carriageways: the two branches of a short eye with different accesses
   stay two one way arcs. A single arc took the access of one of them, and a group of
   streets could leave the network.
-
-- The facades are measured once, by `right_of_way` and `add_right_of_way`.
+- **Breaking** The facades are measured once, by `right_of_way` and `add_right_of_way`.
   `Streets.facade_rays` and `Streets.add_facades` are removed, with the columns
   `facade_gauche`, `facade_droite`, `recul_*`, `part_ouverte_*`, `obstacle_*`,
   `precision_*`, `part_couverte` and `place`. `facade_lines` and `facade_metrics` measure
   the facades of a street, `place_id` tells the streets in a square. The service roads
   cannot be measured any more.
-- `right_of_way` needs the obstacles, or the columns of `add_right_of_way`: the
+- **Breaking** `right_of_way` needs the obstacles, or the columns of `add_right_of_way`: the
   rectangles drawn from the columns of `add_facades` are removed.
 - **output** Right-of-way: the size of a junction comes from the median distance to
   the facades in the middle of its streets, instead of the value of their longest part.
