@@ -6,9 +6,10 @@ from a BD TOPO geopackage are marked **output**.
 
 ## Unreleased
 
-- The filter is faster, with the same network: 26 s instead of 39 s for a region of
-  1.1 million arcs. The bike paths, the bus ways, the roundabouts and the dual
-  carriageways are each merged on the part of the network around them only.
+- The filter is faster, with the same network: about 25 s instead of 39 s for a
+  region of 1.1 million arcs. The bike paths, the bus ways, the roundabouts and the dual
+  carriageways are each merged on the part of the network around them only. The merge
+  of the arcs looks for changes along the arcs made of several parts only.
 
 ## 0.19.0 (2026-12-31)
 
