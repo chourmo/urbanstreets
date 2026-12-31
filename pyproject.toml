@@ -19,7 +19,7 @@ dependencies = [
 ]
 license = "MIT"
 name = "urbanstreets"
-requires-python = ">= 3.13"
+requires-python = ">= 3.12"
 version = "0.17.0"
 
 [build-system]
@@ -43,10 +43,10 @@ provenancehelpers = { version = ">=0.2.0,<0.3", channel = "https://prefix.dev/ur
 pytest = ">=9.2.0,<10"
 ruff = ">=0.17.8,<0.18"
 
-# the oldest supported versions, tested by the CI: Python 3.13 and the lower
+# the oldest supported versions, tested by the CI: Python 3.12 and the lower
 # bounds of the run-dependencies
 [tool.pixi.feature.oldest.dependencies]
-python = "3.13.*"
+python = "3.12.*"
 pandas = "3.0.5.*"
 geopandas = "1.2.0.*"
 pyarrow = "24.0.0.*"
@@ -114,7 +114,7 @@ format = "ruff format src tests"
 
 [tool.ruff]
 line-length = 88
-target-version = "py313"
+target-version = "py312"
 
 [tool.ruff.lint]
 # pycodestyle, pyflakes, import sorting, bugbear, pyupgrade

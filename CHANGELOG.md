@@ -4,6 +4,29 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `Streets.apply_corrections(drawn, obstacles)`: the right-of-way corrected by hand. The
+  limits are drawn as lines, on an aerial photo for example, and replace the widths of
+  the closest street. The lines that go through a building, inside the carriageway or
+  across the axis, and those of an other BD TOPO arc, are not applied and tell why. The
+  result is given again to the network of the next edition.
+- `Streets.limit_lines()`: the limits of the right-of-way as lines, to check or to
+  correct them.
+- **output** New columns `etat_emprise_gauche` and `etat_emprise_droite`, written with
+  the widths: `estimée`, `corrigée` or `validée`. The format version of the files is
+  0.9.
+- `Streets.refine_right_of_way(ground, previous=(before, after))`: the images are only
+  read for the streets that changed since the edition before. `changed` adds the areas
+  where the images changed.
+- `Streets.refine_right_of_way` is about five times faster and `add_right_of_way` a
+  little, with the same results: the images are read outwards from the axes and no
+  farther than the end of the ground, only the polygons needed are drawn, and the steps
+  of all the streets are computed together. The images of rasterhelpers get coordinates
+  instead of points: rasterhelpers 0.7 is needed.
+- `Streets.refine_right_of_way` refuses widths corrected by hand, that it would lose.
+- Python 3.12 is supported.
+
 ## 0.17.0 (2026-12-30)
 
 - `Ground(..., private=land)`: private land and walls, polygons and lines, where the

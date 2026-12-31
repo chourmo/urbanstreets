@@ -21,6 +21,9 @@ from urbanstreets.steps import (
 
 # points read at once, to bound the memory
 POINTS = 1_000_000
+# distances from the axis read one after the other, in metres: most limits are found in
+# the first ones, the images are not read farther
+BANDS = (6.0, 12.0)
 # what gives the limit of a side at a point of the axis
 FACADE, IMAGE, MINIMUM = 0, 1, 2
 # farthest origins of two rays that follow each other, in metres
@@ -38,9 +41,13 @@ RING_SEEN = 0.5
 
 
 class Image(Protocol):
-    """What is needed of an image: a RasterSeries of rasterhelpers has it."""
+    """What is needed of an image: a RasterSeries of rasterhelpers has it.
 
-    def sample(self, points: gpd.GeoSeries) -> pd.DataFrame:
+    An image with an attribute ``crs`` equal to the one of the streets gets a DataFrame
+    with the columns ``x`` and ``y`` instead of points: making millions of points takes
+    longer than reading the image."""
+
+    def sample(self, points: gpd.GeoSeries | pd.DataFrame) -> pd.DataFrame:
         """Value under each point in the first column, NA without data"""
 
 
@@ -225,6 +232,57 @@ class Rays(Ground):
         return union(np.concatenate(shapes), np.concatenate(owners), number)
 
 
+def _end(
+    origin: np.ndarray,
+    normal: np.ndarray,
+    low: np.ndarray,
+    far: np.ndarray,
+    land: np.ndarray,
+    away: np.ndarray,
+    size: int,
+    image: Image,
+    ground: Ground,
+    crs,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Distance to the end of the ground on each ray in an image, see _ends, and whether
+    the image has data up to there. The points are read from the axis outwards, and no
+    farther than the end"""
+    asked = away <= far[:, None] + ground.edge
+    known, other = np.ones(asked.shape, bool), np.zeros(asked.shape, bool)
+    end = np.full(len(origin), np.inf)
+    going = np.arange(len(origin))
+    cuts = np.searchsorted(away, [0, *BANDS, np.inf])
+    same = crs is not None and getattr(image, "crs", None) == crs
+    for first, last in zip(cuts[:-1], cuts[1:], strict=True):
+        if first == last or not len(going):
+            continue
+        ray, place = np.nonzero(asked[going, first:last])
+        ray, place = going[ray], place + first
+        xy = origin[ray] + away[place, None] * normal[ray]
+        if same:
+            points = pd.DataFrame(xy, columns=["x", "y"], copy=False)
+        else:
+            points = gpd.GeoSeries(gpd.points_from_xy(*xy.T), crs=crs)
+        values = image.sample(points).iloc[:, 0]
+        known[ray, place] = values.notna().to_numpy(bool)
+        other[ray, place] = ~values.isin(ground.classes).fillna(False).to_numpy(bool)
+        part = other[going, :last]
+        behind = away[:last] > land[going, None]
+        known[going, :last] |= behind
+        part = (part | behind) & (away[:last] > low[going, None])
+        # length without ground from each point on
+        count = np.cumsum(np.pad(part, ((0, 0), (1, 0))), axis=1, dtype=np.int32)
+        stop = count[:, size:] - count[:, :-size] == size
+        found = stop.any(axis=1)
+        end[going[found]] = away[stop[found].argmax(axis=1)] - ground.step / 2
+        # without data, an other image is read: no need to go on either
+        lost = ~known[going, :last].all(axis=1)
+        going = going[~(found | lost)]
+    # what is beyond the end does not matter
+    whole = (known | (away > end[:, None] + ground.edge)).all(axis=1)
+    return end, whole
+
+
 def _ends(
     origin: np.ndarray,
     normal: np.ndarray,
@@ -255,25 +313,10 @@ def _ends(
         for image in ground.images:
             if not len(left):
                 break
-            read = away <= far[left, None] + ground.edge
-            ray, place = np.nonzero(read)
-            xy = origin[left[ray]] + away[place, None] * normal[left[ray]]
-            points = gpd.GeoSeries(gpd.points_from_xy(*xy.T), crs=crs)
-            values = image.sample(points).iloc[:, 0]
-            known, other = np.ones(read.shape, bool), np.zeros(read.shape, bool)
-            known[read] = values.notna().to_numpy(bool)
-            other[read] = ~values.isin(ground.classes).fillna(False).to_numpy(bool)
-            behind = away > land[left, None]
-            known |= behind
-            other |= behind
-            other &= away > low[left, None]
-            # length without ground from each point on
-            count = np.cumsum(np.pad(other, ((0, 0), (1, 0))), axis=1)
-            stop = count[:, size:] - count[:, :-size] == size
-            found = stop.any(axis=1)
-            end = np.where(found, away[stop.argmax(axis=1)] - ground.step / 2, np.inf)
-            # what is beyond the end does not matter
-            whole = (known | (away > end[:, None] + ground.edge)).all(axis=1)
+            end, whole = _end(
+                *(origin[left], normal[left], low[left], far[left], land[left]),
+                *(away, size, image, ground, crs),
+            )
             res[left[whole]] = end[whole]
             left = left[~whole]
     return res

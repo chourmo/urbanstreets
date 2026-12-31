@@ -235,10 +235,17 @@ def _block(
             distance, wall = _stored(options["stored"], number, side, along, mini)
             limit = distance
         source = np.where(wall, FACADE, MINIMUM)
+        # the stored widths of the streets that are not read are steps already
+        new = np.ones(len(g), dtype=bool)
         if options["ground"] is not None:
             ring = table["ring"].to_numpy()[g]
-            limit, source = ground_limits(
-                *(o, n, g, mini, distance, wall, square[use] | ring, step),
+            if "read" in table:
+                # whole streets, those already known keep their facades
+                new = table["read"].to_numpy(bool)[g]
+            limit = np.where(wall, distance, mini)
+            points = (x[new] for x in (o, n, g, mini, distance, wall))
+            limit[new], source[new] = ground_limits(
+                *(*points, (square[use] | ring)[new], step),
                 *(options["ground"], options["crs"]),
             )
             # a limit read in an image bounds the junctions as a facade does
@@ -246,7 +253,7 @@ def _block(
         axis, facade, owner = o, o + limit[:, None] * n, g
         if options["steps"]:
             weight = swept(o, n, limit, g)
-            limit = step_limits(limit, g, along, weight, mini)
+            limit[new] = step_limits(*(x[new] for x in (limit, g, along, weight, mini)))
             facade = o + limit[:, None] * n
         if options["steps"] or options["stored"] is not None:
             axis, corners, owner = right_angles(o, limit, n, g)
@@ -316,7 +323,9 @@ def facade_polygons(
         One row per line: ``arc`` (number of the street), ``begin`` (length cut at
         its start), ``full`` (length before the cuts) and the minimum width of
         each side, ``1`` and ``-1`` (NaN for a side without polygon); with ground,
-        ``ring`` too, True for the roundabouts, which do not use it.
+        ``ring`` too, True for the roundabouts, which do not use it, and optionally
+        ``read``, False for the streets that keep their facades, and ``drawn``, False
+        for those whose polygon is not needed.
     obstacles : geopandas.GeoSeries
         What bounds the streets.
     places : pandas.DataFrame or None
@@ -360,6 +369,9 @@ def facade_polygons(
     def facades(start):
         part = slice(start, start + BLOCK)
         found, limits, rows, pieces = _block(lines[part], table.iloc[part], options)
+        if "drawn" in table:
+            kept = table["drawn"].to_numpy(bool)[part][rows]
+            rows, pieces = rows[kept], pieces[kept]
         res[part] = union(pieces, rows, len(lines[part]), threads=1)
         return found, limits
 

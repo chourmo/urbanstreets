@@ -11,7 +11,7 @@ Written by `BDTopoFilter`:
 
 ## Columns added by `Streets`
 
-Written by `Streets.add_facades`, `Streets.add_islands` and `Streets.add_right_of_way`, and saved by `Streets.to_parquet`:
+Written by `Streets.add_facades`, `Streets.add_islands`, `Streets.add_right_of_way` and `Streets.apply_corrections`, and saved by `Streets.to_parquet`:
 
 ```{include} _generated/streets_columns.md
 ```

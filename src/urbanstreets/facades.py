@@ -373,8 +373,9 @@ def add_facades(
     set_linear(streets, {x: pd.concat([part[x] for part in rules]) for x in names})
 
 
-def set_linear(streets, rules: dict[str, pd.Series]) -> None:
-    """Set the fields of rules in the lineaire column, keeping the others"""
+def set_linear(streets, rules: dict[str, pd.Series | None]) -> None:
+    """Set the fields of rules in the lineaire column, keeping the others; a field
+    without rules is removed"""
     arrays = {}
     if "lineaire" in streets.data:
         old = pa.array(streets.data["lineaire"])
@@ -383,6 +384,9 @@ def set_linear(streets, rules: dict[str, pd.Series]) -> None:
         for field in old.type:
             arrays[field.name] = pc.struct_field(old, field.name)
     for name, values in rules.items():
+        if values is None:
+            arrays.pop(name, None)
+            continue
         array = align_arrow(values, streets.data.index)
         if isinstance(array, pa.ChunkedArray):
             array = array.combine_chunks()

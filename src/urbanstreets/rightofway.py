@@ -81,6 +81,8 @@ QUALITY = (
 BESIDE = 5.0
 # largest hole filled in the polygons drawn from the stored widths, in m²
 HOLE = 20.0
+# farther than the widths, no street changes a roundabout, in metres
+AROUND = 20.0
 
 
 @dataclass(frozen=True)
@@ -402,10 +404,10 @@ def _farther(facades: np.ndarray, limits: pd.DataFrame, key: str, rows) -> np.nd
 def _limit_quality(limits: pd.DataFrame) -> pd.DataFrame:
     """Quality columns of the streets measured with images, by arc"""
     limits = limits[~limits["square"]]
-    groups = limits.groupby(["arc", "side"])["source"]
+    keys = [limits["arc"], limits["side"]]
     res = {}
     for name, value in (("image", IMAGE), ("defaut", MINIMUM)):
-        part = groups.agg(lambda x, value=value: (x == value).mean()).unstack("side")
+        part = limits["source"].eq(value).groupby(keys).mean().unstack("side")
         for side, suffix in ((1, "gauche"), (-1, "droite")):
             res[f"part_{name}_{suffix}"] = part.get(side)
     return pd.DataFrame(res)
@@ -538,10 +540,15 @@ def _facade_right_of_way(
     ground: Ground | None = None,
     steps: bool = False,
     stored: StoredWidths | None = None,
+    read: np.ndarray | None = None,
+    drawn_all: bool = True,
 ) -> DrawnStreets:
     """Streets up to their facades, junctions and squares, without overlaps. With
     steps, the limits are parallel to the streets. With stored, they are the widths
-    already known, and obstacles is empty."""
+    already known, and obstacles is empty. With read, the flag of the streets whose
+    images are read, the others keep their facades. Without drawn_all, only the widths
+    are asked: the polygons that they do not depend on are not made, and the others are
+    not finished."""
     data = streets.data
     if obstacles.crs != data.crs:
         raise ValueError("obstacles and streets must have the same CRS")
@@ -591,6 +598,21 @@ def _facade_right_of_way(
         normalized=False,
     ).to_numpy()
     cut = cut.assign(arc=out, begin=begin, full=size[out])
+    if read is not None:
+        # the limits are smoothed along the streets joined
+        mine = table["arc"].to_numpy(int)
+        some = pd.Series(read[mine])
+        if len(members):
+            joined = read[members["arc"].to_numpy(int)]
+            some.update(pd.Series(joined).groupby(members["row"].to_numpy(int)).any())
+        cut["read"] = some.to_numpy(bool)[out]
+    if not drawn_all:
+        # only the roundabouts are measured from the polygons of what is around them
+        far = ground.reach + max(ground.reach, known["value"].max()) + AROUND
+        rings = shapely.STRtree(lines[ring])
+        cut["drawn"] = False
+        beside = rings.query(short, predicate="dwithin", distance=far)[0]
+        cut.iloc[np.unique(beside), cut.columns.get_loc("drawn")] = True
     if flags is not None:
         flags = flags[flags["arc"].isin(out)]
     # a side without polygon is known by the other one
@@ -662,8 +684,8 @@ def _facade_right_of_way(
             rounds = ring_polygons(axes, number, core, halves, arcs[round_], stored)
         if ground is not None:
             beside = shapes[~ring[out] & ~shapely.is_missing(shapes)]
-            read = roundabout_polygons(core, halves, beside, solid, ground, data.crs)
-            rounds = np.where(shapely.is_missing(read), rounds, read)
+            seen = roundabout_polygons(core, halves, beside, solid, ground, data.crs)
+            rounds = np.where(shapely.is_missing(seen), rounds, seen)
         rounds = polygonal(simplified(without(rounds, squares)))
         kept = ~shapely.is_missing(rounds)
         if steps and kept.any():
@@ -676,10 +698,15 @@ def _facade_right_of_way(
             )
             sides = sides.assign(arc=arcs[round_][mine][sides["row"].to_numpy(int)])
             widths = pd.concat([widths, sides[widths.columns]], ignore_index=True)
+        if not drawn_all:
+            kept[:] = False
         if kept.any():
             rounds, count = rounds[kept], found["troncons"].to_numpy()[kept]
             junctions = _add_roundabouts(junctions, rounds, count)
             shapes = without(shapes, rounds)
+    if not drawn_all:
+        empty = pd.DataFrame({"row": [], "troncons": [], "geometry": []})
+        return DrawnStreets(empty, junctions, squares, solid, widths)
     if stored is not None:
         others = np.r_[junctions["geometry"].to_numpy(), shapes, squares]
         junctions["geometry"] = polygonal(
@@ -912,25 +939,30 @@ def draw_right_of_way(
     return gpd.GeoDataFrame(res.reset_index(drop=True), crs=data.crs), drawing
 
 
-def draw_stored(
+def stored_drawing(
     streets,
     stored: StoredWidths,
     junctions: JunctionOptions | None = None,
     ground: Ground | None = None,
+    read: np.ndarray | None = None,
+    measured: np.ndarray | None = None,
+    drawn_all: bool = True,
     **widths,
-) -> tuple[gpd.GeoDataFrame, DrawnStreets]:
-    """Polygons of the stored right-of-way, and the streets they come from: with
-    ground, the widths read again in the images"""
+) -> DrawnStreets:
+    """Streets with the stored right-of-way: with ground, the widths read again in the
+    images, only for the streets of read (and those they are joined to) if it is given.
+    measured are the streets with a right-of-way, when they are known from a larger
+    network. See _facade_right_of_way for drawn_all"""
     data = streets.data
-    lines = shapely.force_2d(data.geometry.to_numpy())
     high = streets._level().gt(0).to_numpy(bool)
-    measured = right_of_way_streets(streets)
+    if measured is None:
+        measured = right_of_way_streets(streets)
     measured[stored.parts["arc"].to_numpy(int)] = True
     parts = []
     for side, (mini, own) in side_minimum(streets, **widths).items():
         arc = np.flatnonzero(measured & own & ~high)
         parts.append(pd.DataFrame({"arc": arc, "side": side, "mini": mini[arc]}))
-    drawing = _facade_right_of_way(
+    return _facade_right_of_way(
         streets,
         pd.concat(parts, ignore_index=True),
         gpd.GeoDataFrame(geometry=[], crs=data.crs),
@@ -942,7 +974,23 @@ def draw_stored(
         ground,
         ground is not None,
         stored,
+        read,
+        drawn_all,
     )
+
+
+def draw_stored(
+    streets,
+    stored: StoredWidths,
+    junctions: JunctionOptions | None = None,
+    ground: Ground | None = None,
+    **widths,
+) -> gpd.GeoDataFrame:
+    """Polygons of the stored right-of-way, see stored_drawing"""
+    drawing = stored_drawing(streets, stored, junctions, ground, **widths)
+    data = streets.data
+    lines = shapely.force_2d(data.geometry.to_numpy())
+    high = streets._level().gt(0).to_numpy(bool)
     found = drawing.streets
     decks = stored.parts[high[stored.parts["arc"].to_numpy(int)]]
     if len(decks):
@@ -968,4 +1016,4 @@ def draw_stored(
             res[name] = values.reindex(range(sum(size)))
     res = gpd.GeoDataFrame(res, geometry=np.concatenate(shapes), crs=data.crs)
     res = res[~(res.geometry.isna() | res.geometry.is_empty)]
-    return res.reset_index(drop=True), drawing
+    return res.reset_index(drop=True)
