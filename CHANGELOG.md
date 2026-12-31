@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.19.1 (2026-12-31)
 
 - The filter is faster, with the same network: about 25 s instead of 39 s for a
   region of 1.1 million arcs. The bike paths, the bus ways, the roundabouts and the dual
