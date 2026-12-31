@@ -20,7 +20,7 @@ dependencies = [
 license = "MIT"
 name = "urbanstreets"
 requires-python = ">= 3.12"
-version = "0.18.0"
+version = "0.18.1"
 
 [build-system]
 build-backend = "hatchling.build"
@@ -39,7 +39,7 @@ listandstruct = { version = ">=0.6.1,<0.7", channel = "https://prefix.dev/urband
 geometryhelpers = { version = ">=0.4.21,<0.5", channel = "https://prefix.dev/urbandev" }
 stringhelpers = { version = ">=0.2.7,<0.3", channel = "https://prefix.dev/urbandev" }
 pandasgraph = { version = ">=1.2.0,<2", channel = "https://prefix.dev/urbandev" }
-provenancehelpers = { version = ">=0.2.0,<0.3", channel = "https://prefix.dev/urbandev" }
+provenancehelpers = { version = ">=0.2.0,<0.4", channel = "https://prefix.dev/urbandev" }
 pytest = ">=9.2.0,<10"
 ruff = ">=0.17.8,<0.18"
 
@@ -85,7 +85,7 @@ urbanstreets = { path = ".", editable = true }
 
 [tool.pixi.package] 
 name = "urbanstreets"
-version = "0.18.0"
+version = "0.18.1"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
@@ -104,7 +104,7 @@ listandstruct = ">=0.6.1,<0.7"
 geometryhelpers = ">=0.4.21,<0.5"
 stringhelpers = ">=0.2.7,<0.3"
 pandasgraph = ">=1.2.0,<2"
-provenancehelpers = ">=0.2.0,<0.3"
+provenancehelpers = ">=0.2.0,<0.4"
 
 [tool.pixi.tasks]
 test = "pytest"
