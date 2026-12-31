@@ -21,13 +21,21 @@ class Arcs:
         self.length = shapely.length(self.geo)
         self.src = df[schema.source].to_numpy(dtype="int64")
         self.tgt = df[schema.target].to_numpy(dtype="int64")
-        self._ends = None
+        self._table = None
 
     def __len__(self) -> int:
         return len(self.geo)
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__}: {len(self)} arcs>"
+
+    @property
+    def table(self) -> pg.NodeEdges:
+        """The arcs that meet each node"""
+        if self._table is None:
+            ends = pd.DataFrame({"source": self.src, "target": self.tgt})
+            self._table = pg.NodeEdges(ends, "source", "target")
+        return self._table
 
     @property
     def next_id(self) -> int:
@@ -37,16 +45,9 @@ class Arcs:
     def node_points(self, nodes) -> np.ndarray:
         """Points of nodes, with Z when their arcs have it: the start of the first
         arc leaving each one, else the end of the first arc reaching it"""
-        nodes = np.asarray(nodes)
-        if self._ends is None:
-            both = np.concatenate([self.src, self.tgt])
-            self._ends = np.unique(both, return_index=True)
-        ids, first = self._ends
-        at = np.minimum(np.searchsorted(ids, nodes), len(ids) - 1)
-        if (ids[at] != nodes).any():
-            raise KeyError("nodes out of the network")
-        arc, reached = first[at] % len(self), first[at] >= len(self)
-        return shapely.get_point(self.geo[arc], np.where(reached, -1, 0))
+        ends = self.table.edges(nodes).drop_duplicates("item")
+        last = ends["reversed"].to_numpy()
+        return shapely.get_point(self.geo[ends["row"]], np.where(last, -1, 0))
 
 
 def split_arcs(

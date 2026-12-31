@@ -1081,51 +1081,32 @@ class BDTopoFilter(BDTopoData):
         length = self.data.geometry.length.to_numpy()
         rural = self.data["nature"].isin(RURAL)
         candidate = (self.is_unnamed() & rural).to_numpy(dtype=bool, na_value=False)
+        table = pg.NodeEdges(self.data, self.schema.source, self.schema.target)
+        degree = table.degree()
 
-        # node numbers from 0, for the ends of the arcs: sources then targets
-        ends, _ = pd.factorize(
-            np.concatenate(
-                [
-                    self.data[self.schema.source].to_numpy(),
-                    self.data[self.schema.target].to_numpy(),
-                ]
-            )
-        )
-        source, target = ends[:n_arcs], ends[n_arcs:]
-        # a loop counts twice
-        degree = np.bincount(ends)
-
-        # the first two arcs at each node, -1 if none: enough for nodes of degree 1
-        # or 2, the only ones a branch goes through
-        order = np.argsort(ends, kind="stable")
-        arcs = order % n_arcs
-        start = np.flatnonzero(np.r_[True, np.diff(ends[order]) != 0])
-        first = arcs[start]
-        second = np.where(degree >= 2, arcs[np.minimum(start + 1, len(arcs) - 1)], -1)
-
-        to_drop = []
-        branches = 0
-        for tip in np.flatnonzero(degree == 1):
-            arc, node = first[tip], tip
-            branch, total = [], 0.0
-            while candidate[arc] and arc not in branch:
-                branch.append(arc)
-                total += length[arc]
-                if total > threshold:
-                    break
-                node = target[arc] if source[arc] == node else source[arc]
-                if degree[node] != 2:
-                    break
-                # the other arc at the node, none for a loop
-                arc = first[node] if first[node] != arc else second[node]
-                if arc == branch[-1] or arc < 0:
-                    break
-            if branch and total <= threshold:
-                to_drop.extend(branch)
-                branches += 1
+        # every branch goes on together, one arc at each step
+        step = table.edges(degree.index[degree == 1])[["row", "other"]]
+        step["branch"] = np.arange(len(step))
+        total = np.zeros(len(step))
+        steps = []
+        while len(step := step.loc[candidate[step["row"]]]):
+            steps.append(step)
+            total[step["branch"]] += length[step["row"]]
+            short = total[step["branch"]] <= threshold
+            step = step.loc[short & (degree.loc[step["other"]] == 2).to_numpy()]
+            # the other arc at the node
+            found = table.edges(step["other"])
+            before = step.iloc[found["item"]]
+            found["branch"] = before["branch"].to_numpy()
+            step = found.loc[found["row"].to_numpy() != before["row"].to_numpy()]
 
         keep = np.ones(n_arcs, dtype=bool)
-        keep[to_drop] = False
+        branches = 0
+        if steps:
+            arcs = pd.concat(steps)
+            arcs = arcs.loc[total[arcs["branch"]] <= threshold]
+            keep[arcs["row"]] = False
+            branches = arcs["branch"].nunique()
         self.data = self.data.loc[keep]
         self._log_dropped(
             "drop_unnamed_deadends",
