@@ -1,6 +1,7 @@
 """Street network written by BDTopoFilter, for routing and analysis by mode."""
 
 import logging
+from collections.abc import Collection
 from dataclasses import fields
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pandas as pd
 import pandasgraph as pg
 
 from urbanstreets.columns import COLUMNS
+from urbanstreets.corrections import apply_corrections, limit_lines
 from urbanstreets.facades import add_facades, facade_rays, service_roads
 from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
@@ -1306,7 +1308,13 @@ class Streets:
         )
 
     def refine_right_of_way(
-        self, ground: Ground, junctions: JunctionOptions | None = None, **widths
+        self,
+        ground: Ground,
+        junctions: JunctionOptions | None = None,
+        *,
+        previous: tuple["Streets", "Streets"] | None = None,
+        changed: gpd.GeoSeries | gpd.GeoDataFrame | None = None,
+        **widths,
     ) -> None:
         """Replace the widths of add_right_of_way by the end of the ground in images,
         where the facades are missing, irregular or set back, see Ground.
@@ -1322,10 +1330,97 @@ class Streets:
             one that has data is read: the most accurate one comes first.
         junctions : JunctionOptions, optional
             The ones of add_right_of_way.
+        previous : tuple of two Streets, optional
+            The streets of the edition before, after add_right_of_way and after
+            refine_right_of_way. The images are only read for the streets that changed:
+            their axis, their facades, their width or the streets at their ends. The
+            others keep their limits. The images, the thresholds of ground, the
+            arguments and the version of urbanstreets must be the same.
+        changed : geopandas.GeoSeries or geopandas.GeoDataFrame, optional
+            With previous, where the images or the private land of ground changed: the
+            streets closer than ``ground.reach`` are read too.
         **widths
             The ones of add_right_of_way.
+
+        Examples
+        --------
+        >>> streets.add_right_of_way(obstacles, places)  # doctest: +SKIP
+        >>> streets.to_parquet("facades.parquet")  # doctest: +SKIP
+        >>> names = ["old/facades.parquet", "old/streets.parquet"]  # doctest: +SKIP
+        >>> old = tuple(Streets.from_parquet(x) for x in names)  # doctest: +SKIP
+        >>> streets.refine_right_of_way(ground, previous=old)  # doctest: +SKIP
         """
-        refine_right_of_way(self, ground, junctions, **widths)
+        refine_right_of_way(self, ground, junctions, previous, changed, **widths)
+
+    def limit_lines(self) -> gpd.GeoDataFrame:
+        """Limits of the right-of-way as lines, from the columns of
+        add_right_of_way: what is shown to correct them, see apply_corrections.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            One line by side of a street and state: ``arc`` (label of the street),
+            ``cote`` (gauche or droite), ``etat``, ``cleabs``, ``nom_voie`` and
+            ``geometry``, in the direction of the street. They stop at the junctions.
+        """
+        return limit_lines(self)
+
+    def apply_corrections(
+        self,
+        drawn: gpd.GeoDataFrame,
+        obstacles: gpd.GeoDataFrame | None = None,
+        snap: float = 1.0,
+        accepted: Collection[str] = (),
+    ) -> gpd.GeoDataFrame:
+        """Replace the widths of add_right_of_way by limits drawn by hand.
+
+        A line belongs to the closest street, on the side where it is: it does not
+        have to follow one street only, nor to stop at the junctions. The distance
+        from the axis is read every metre, then written as the steps of
+        add_right_of_way. The columns ``etat_emprise_gauche`` and
+        ``etat_emprise_droite`` tell where the widths come from: ``estimée``,
+        ``corrigée`` or ``validée`` (details in ``lineaire``). The squares and the
+        junctions do not change.
+
+        The lines are the reference, not the widths: keep the result in a file, and
+        give it again to the network of the next edition of the BD TOPO. The lines
+        that do not fit it any more are not applied, and tell why.
+
+        Parameters
+        ----------
+        drawn : geopandas.GeoDataFrame
+            Lines in the CRS of the streets. ``etat`` is optional: corrigée (default),
+            or validée for an estimate that is right. The other columns are kept.
+        obstacles : geopandas.GeoDataFrame, optional
+            Obstacles of the same edition as the streets, see BDTopoParser.obstacles.
+        snap : float, default 1
+            Largest distance between a line and a building that bounds it, in
+            metres: the line goes to the building.
+        accepted : collection of str, optional
+            Problems that do not stop a line from being applied, among
+            ``obstacle traversé`` (more than a tenth of the line goes behind a
+            building), ``chaussée rognée`` (inside the carriageway), ``axe traversé``
+            and ``autre tronçon`` (no BD TOPO arc in common with ``cleabs``).
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            All the lines, with ``statut`` (appliquée, à revoir, perdue when their
+            street is gone, or hors secteur more than 200 m away from any street, when
+            the network only covers a part of the lines), ``problemes`` (the ones
+            above, ``sans rue``, or ``loin de l'estimation``, which only asks for a
+            look), ``cleabs`` (the BD TOPO arcs along the line, separated by spaces),
+            ``longueur_lue`` (metres
+            of street read) and ``ecart_estimation`` (median distance to the width
+            before, in metres, positive when the line is farther).
+
+        Examples
+        --------
+        >>> lines = gpd.read_file("drawn.gpkg")  # doctest: +SKIP
+        >>> lines = streets.apply_corrections(lines, obstacles)  # doctest: +SKIP
+        >>> lines.to_parquet("corrections.parquet")  # doctest: +SKIP
+        """
+        return apply_corrections(self, drawn, obstacles, snap, accepted)
 
     def ground_area(
         self,

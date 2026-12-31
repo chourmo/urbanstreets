@@ -22,6 +22,11 @@ _EMPRISE = (
     "Largeur de l'emprise de la rue à {cote} de la géométrie, depuis l'axe, par "
     "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
 )
+_ETAT = (
+    "Origine de l'emprise à {cote} de la géométrie : estimée (urbanstreets), corrigée "
+    "(limite dessinée) ou validée (estimation vérifiée), NA sans emprise "
+    "(Streets.apply_corrections)"
+)
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
     "Sens de circulation {mode} : vrai pour un seul sens dans le sens de la "
@@ -266,6 +271,8 @@ STREETS_COLUMNS = {
         "description": _EMPRISE.format(cote="droite") + _LINEAIRE,
         "unit": "dm",
     },
+    "etat_emprise_gauche": {"description": _ETAT.format(cote="gauche") + _LINEAIRE},
+    "etat_emprise_droite": {"description": _ETAT.format(cote="droite") + _LINEAIRE},
     "place_id": {
         "description": "Identifiant de la place qui contient la plus grande partie "
         "de l'arc : le cleabs de l'arc qui porte son polygone, NA hors d'une place "

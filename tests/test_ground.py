@@ -3,6 +3,7 @@
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyproj
 import pytest
 import shapely
 from shapely.geometry import LineString, Point, Polygon, box
@@ -379,6 +380,31 @@ class Masked:
         res = self.image.sample(points)
         away = ~points.intersects(self.area).to_numpy()
         return pd.DataFrame({"class": res["class"].mask(away)})
+
+
+class Projected:
+    """An image that knows its CRS, and takes coordinates"""
+
+    crs = pyproj.CRS(2154)
+
+    def __init__(self, image):
+        self.image, self.calls = image, 0
+
+    def sample(self, points):
+        assert list(points) == ["x", "y"]
+        self.calls += 1
+        points = gpd.GeoSeries.from_xy(points["x"], points["y"], crs=self.crs)
+        return self.image.sample(points)
+
+
+def test_coordinates_for_the_images_with_the_crs_of_the_streets():
+    lines = [((0, 1000), (200, 1000))]
+    image = Projected(Cover(7, 7))
+
+    res = street([box(130, 980, 150, 990)], Ground(image, [PAVED]), lines=lines)
+    same = street([box(130, 980, 150, 990)], Ground(Cover(7, 7), [PAVED]), lines=lines)
+
+    assert image.calls and res.geometry.geom_equals(same.geometry).all()
 
 
 def ground_area(lines, obstacles, **options):

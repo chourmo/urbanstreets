@@ -1,6 +1,8 @@
 """Limits of the sides of the streets as steps parallel to the axis, joined at right
 angles, and the way they are kept in the columns of the streets."""
 
+from itertools import pairwise
+
 import numpy as np
 import pandas as pd
 
@@ -17,8 +19,6 @@ ROUND_UP = 0.8
 SHORTEST, SMALLEST, NOTCH = 3.0, 1.0, 6.0
 # largest ground swept between two rays, in metres, outside of a bend
 SWEPT = 8.0
-# streets simplified at once
-LINES = 60
 
 
 def swept(
@@ -40,35 +40,38 @@ def _best_steps(
 ) -> np.ndarray:
     """The steps with the smallest area to the limits plus REDENT for each redent,
     over all the possible ones: by dynamic programming along the lines, on all of
-    their widths. The lines are together in arrays, one by column"""
+    their widths. The lines are together in arrays, and leave them at their end:
+    count is sorted, the longest first"""
     levels = np.arange(RESOLUTION, WIDEST + RESOLUTION, RESOLUTION)
-    longest, lines = count.max(), len(count)
-    rank = np.arange(longest)[:, None]
-    inside = rank < count
-    at = np.where(inside, first + np.minimum(rank, count - 1), 0)
-    values = limit[at]
-    weights = np.where(inside, weight[at], 0)
+    longest, lines = count[0], len(count)
+    # lines not finished at each rank
+    active = np.searchsorted(-count, -np.arange(longest), "left")
     cost = np.zeros((lines, len(levels)))
-    jumped = np.zeros((longest, lines, len(levels)), dtype=bool)
-    best = np.zeros((longest, lines), dtype=np.int16)
-    for i in range(longest):
-        if i:
-            best[i] = cost.argmin(axis=1)
-            moved = cost.min(axis=1)[:, None] + REDENT
-            jumped[i] = cost > moved
-            cost = np.minimum(cost, moved)
-        away = levels - values[i, :, None]
-        away = np.where(away > 0, BEYOND * away, -away)
-        cost = cost + away * weights[i, :, None]
+    away, beyond = np.empty_like(cost), np.empty_like(cost)
+    row = np.arange(lines)
+    best, jumped = [], []
+    for i, size in enumerate(active):
+        now, a, b = cost[:size], away[:size], beyond[:size]
+        level = now.argmin(axis=1)
+        moved = now[row[:size], level][:, None] + REDENT
+        best.append(level)
+        jumped.append(now > moved)
+        np.minimum(now, moved, out=now)
+        at = first[:size] + i
+        np.subtract(levels, limit[at, None], out=a)
+        np.multiply(a, BEYOND, out=b)
+        np.negative(a, out=a)
+        np.maximum(a, b, out=a)
+        a *= weight[at, None]
+        now += a
     # back from the best width at the end
     level = cost.argmin(axis=1)
-    found = np.empty((longest, lines))
-    row = np.arange(lines)
-    for i in range(longest - 1, -1, -1):
-        found[i] = levels[level]
-        level = np.where(jumped[i, row, level], best[i], level)
     res = np.empty(len(limit))
-    res[at[inside]] = found[inside]
+    for i in range(longest - 1, -1, -1):
+        size = active[i]
+        now = level[:size]
+        res[first[:size] + i] = levels[now]
+        level[:size] = np.where(jumped[i][row[:size], now], best[i], now)
     return res
 
 
@@ -82,7 +85,7 @@ def _width(limit: np.ndarray, weight: np.ndarray) -> float:
 
 
 def _tidy(
-    steps: list[list], limit: np.ndarray, weight: np.ndarray, position: np.ndarray
+    steps: list[list], limit: np.ndarray, weight: np.ndarray, position: list[float]
 ) -> list[list]:
     """Steps [first ray, ray after the last one, width] of a side without the short
     ones, the small redents and the short notches"""
@@ -96,7 +99,7 @@ def _tidy(
 
     while len(steps) > 1:
         sizes = [size(x) for x in steps]
-        short = int(np.argmin(sizes))
+        short = sizes.index(min(sizes))
         if sizes[short] < SHORTEST:
             # to the narrowest neighbour
             near = [i for i in (short - 1, short + 1) if 0 <= i < len(steps)]
@@ -105,8 +108,8 @@ def _tidy(
             joined = [steps[i][0], steps[i + 1][1], steps[near][2]]
             steps[i : i + 2] = [joined]
             continue
-        gaps = np.abs(np.diff([x[2] for x in steps]))
-        i = int(np.argmin(gaps))
+        gaps = [abs(b[2] - a[2]) for a, b in pairwise(steps)]
+        i = gaps.index(min(gaps))
         if gaps[i] < SMALLEST:
             joined = [steps[i][0], steps[i + 1][1], median(*steps[i : i + 2])]
             steps[i : i + 2] = [joined]
@@ -155,24 +158,19 @@ def step_limits(
         return limit.copy()
     first = np.flatnonzero(np.r_[True, group[1:] != group[:-1]])
     count = np.diff(np.r_[first, len(group)])
-    res = np.empty(len(limit))
-    # lines of about the same length together
-    order = np.argsort(count, kind="stable")
-    for part in np.array_split(order, max(len(order) // LINES, 1)):
-        rows = np.repeat(first[part], count[part])
-        rows += np.arange(len(rows)) - np.repeat(
-            np.cumsum(count[part]) - count[part], count[part]
-        )
-        start = np.cumsum(count[part]) - count[part]
-        res[rows] = _best_steps(limit[rows], weight[rows], start, count[part])
+    order = np.argsort(-count, kind="stable")
+    res = _best_steps(limit, weight, first[order], count[order])
     # the sides with redents, one by one: each change depends on the previous ones
     change = np.flatnonzero((group[1:] == group[:-1]) & (np.diff(res) != 0)) + 1
     side = np.searchsorted(first, change, "right") - 1
-    for number in np.unique(side):
+    numbers, starts = np.unique(side, return_index=True)
+    places = position.tolist()
+    for number, part in zip(numbers, np.split(change, starts)[1:], strict=True):
         begin, end = first[number], first[number] + count[number]
-        cuts = np.r_[begin, change[side == number], end]
-        steps = [[a, b, res[a]] for a, b in zip(cuts[:-1], cuts[1:], strict=True)]
-        for a, b, width in _tidy(steps, limit, weight, position):
+        cuts = [int(begin), *part.tolist(), int(end)]
+        widths = res[cuts[:-1]].tolist()
+        steps = [list(x) for x in zip(cuts[:-1], cuts[1:], widths, strict=True)]
+        for a, b, width in _tidy(steps, limit, weight, places):
             res[a:b] = width
     return np.where(np.abs(res - mini) < RESOLUTION, mini, res)
 

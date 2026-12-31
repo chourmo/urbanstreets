@@ -203,6 +203,59 @@ With an accurate orthophoto on a part of the area only, give it first:
 `Ground([best, other], classes)`. A new call can only reduce the widths: start again
 from `add_right_of_way` to replace the images.
 
+### The next edition of the BD TOPO
+
+Reading the images is the longest step. Keep the file written before it and the one
+written after it: with the next edition, only the streets that changed are read again.
+
+```py
+streets.add_right_of_way(obstacles, places=places)
+streets.to_parquet("facades.parquet")
+
+names = ["previous/facades.parquet", "previous/right_of_way.parquet"]
+previous = tuple(us.Streets.from_parquet(name) for name in names)
+streets.refine_right_of_way(Ground(cover, classes), previous=previous)
+streets.to_parquet("right_of_way.parquet")
+```
+
+A street is read again when its axis, its facades, its width or the streets at its ends
+changed. The images, the thresholds and the version of urbanstreets must be the same;
+`changed` gives the areas where the images changed.
+
+## Right-of-way corrected by hand
+
+The right-of-way is an estimate. `limit_lines` gives its limits as lines, to look at
+them on an aerial photo. Draw the right ones as lines, in QGIS for example: a line can
+follow several streets, and does not have to stop at the junctions.
+
+```python
+limits = streets.limit_lines()
+print(limits[["arc", "cote", "etat"]])
+
+# the lines drawn: here, the estimate moved by 1 m
+drawn = limits[["geometry"]].iloc[:2]
+drawn = drawn.set_geometry(drawn.offset_curve(1.0))
+corrections = streets.apply_corrections(drawn, obstacles)
+print(corrections[["statut", "problemes", "ecart_estimation"]])
+corrections.to_parquet("corrections.parquet")
+streets.to_parquet("streets_corrected.parquet")
+```
+
+- `etat_emprise_gauche` and `etat_emprise_droite` tell if a width is `"estimée"`,
+  `"corrigée"` or `"validée"`. Give `etat="validée"` to a line of `limit_lines` that is
+  right;
+- a line close to a building goes to its wall (`snap`, 1 m);
+- a line is not applied, and its `statut` is `"à revoir"`, when it goes behind a
+  building, inside the carriageway, across the axis, or along an other BD TOPO arc than
+  before. `accepted` applies it all the same;
+- no line is ever removed: it is `"perdue"` when its street is gone, and
+  `"hors secteur"` when the network does not cover it.
+
+The lines are the reference: keep `corrections.parquet`, and call
+`apply_corrections(corrections, obstacles)` on the network of the next edition, after
+`refine_right_of_way`. Keep the file of the estimate too, `refine_right_of_way` needs
+it. The estimate and the lines side by side are examples to train a model.
+
 ## Facade lines and measures
 
 `facade_lines` draws the facades seen from each street, outside the junctions

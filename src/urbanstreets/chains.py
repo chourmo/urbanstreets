@@ -10,7 +10,7 @@ from urbanstreets.geometry import union
 from urbanstreets.utils import ranks
 
 
-def _walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
+def walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
     """Chains of streets joined at nodes of two streets, as (row, reversed)"""
     n = len(source)
     node = np.r_[source, target]
@@ -65,7 +65,7 @@ def join_streets(
     n = len(lines)
     size = shapely.length(lines)
     table = table.assign(count=1)
-    chains = _walk(table["source"].to_numpy(), table["target"].to_numpy(), ring)
+    chains = walk(table["source"].to_numpy(), table["target"].to_numpy(), ring)
     if not chains:
         return lines, table, flags, ring, pd.DataFrame(columns=MEMBERS)
 
