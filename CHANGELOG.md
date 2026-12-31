@@ -10,6 +10,7 @@ from a BD TOPO geopackage are marked **output**.
   region of 1.1 million arcs. The bike paths, the bus ways, the roundabouts and the dual
   carriageways are each merged on the part of the network around them only. The merge
   of the arcs looks for changes along the arcs made of several parts only.
+- pandasgraph 1.3 is needed: the network is gone through with its `NodeEdges`.
 
 ## 0.19.0 (2026-12-31)
 
