@@ -4,6 +4,13 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** Right-of-way: at a junction, each street is cut where the facades of both
+  sides are back at their usual distance, at the farthest of its two corners, instead
+  of the facade distance of the crossing street. Widths and junction polygons change.
+  Roundabouts keep the former rule. New option `JunctionOptions.setback`.
+
 ## 0.20.0 (2026-12-31)
 
 - **output** Bike paths: a road with a restricted access that gets a bike path open to

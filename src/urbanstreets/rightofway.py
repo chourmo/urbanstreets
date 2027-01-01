@@ -514,7 +514,7 @@ def _facade_right_of_way(
         known = row_intervals(stored.parts, arc, size, members)
         rows = known.groupby("row")
         extents = pd.DataFrame({"start": rows["start"].min(), "end": rows["end"].max()})
-    table, pairs = plan(lines, table, ring, options, extents)
+    table, pairs = plan(lines, table, ring, options, extents, obstacles.geometry)
 
     # the streets between the junctions, up to their facades
     out = np.flatnonzero(~table["inner"].to_numpy())

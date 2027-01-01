@@ -15,12 +15,16 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from urbanstreets.facades import LENGTH
 from urbanstreets.geometry import THREADS, components, union, without, without_holes
 
 # largest angle between a street and its continuation, in degrees
 STRAIGHT = 30.0
 # two streets leaving a group within this angle and distance are cut together
 SIDE, CLOSE = 60.0, 15.0
+# rays of corner_distances: distance between two of them and length of street whose
+# facade has to stay at its usual distance, in metres
+CORNER_STEP, HOLD = 0.5, 2.0
 
 
 @dataclass(frozen=True)
@@ -40,7 +44,10 @@ class JunctionOptions:
     corner : float, default 30
         Longest link between the facades of two following streets.
     reach : float, default 25
-        Farthest cut of a street up to the facades of the crossing street.
+        Farthest cut of a street up to its corners, see corner_distances.
+    setback : float, default 1.5
+        A facade this far behind its usual distance is still on the street, at a
+        corner.
     """
 
     margin: float = 3.0
@@ -49,6 +56,70 @@ class JunctionOptions:
     acute: float = 25.0
     corner: float = 30.0
     reach: float = 25.0
+    setback: float = 1.5
+
+
+def corner_distances(
+    lines: np.ndarray,
+    usual: np.ndarray,
+    obstacles: gpd.GeoSeries,
+    wanted: np.ndarray,
+    options: JunctionOptions,
+) -> np.ndarray:
+    """Length along each end of the streets before the facades of both sides are
+    back at their usual distance.
+
+    usual are the distances to the facades on the left and on the right of the lines,
+    one row by line, and wanted the ends to measure, as (2, number of lines). The side
+    that comes back the farthest from the end gives the distance: it is the corner
+    with the farther of the two neighbouring streets. Returns (2, number of lines),
+    NaN without facade on both sides."""
+    res = np.full(wanted.shape, np.nan)
+    end, street = np.nonzero(wanted)
+    size = shapely.length(lines)[street]
+    long = np.minimum(size, options.reach)
+    kept = long >= HOLD
+    end, street, size, long = end[kept], street[kept], size[kept], long[kept]
+    if not len(street):
+        return res
+    parts = gh.line_substrings(
+        gpd.GeoSeries(lines[street]),
+        np.where(end == 1, size - long, 0.0),
+        np.where(end == 1, size, long),
+        normalized=False,
+    ).to_numpy()
+    # all read from their end at the junction
+    parts = np.where(end == 1, shapely.reverse(parts), parts)
+    rays = gh.perpendicular_rays(
+        gpd.GeoSeries(parts, crs=obstacles.crs),
+        CORNER_STEP,
+        LENGTH,
+        tangent=1.0,
+        geometry=False,
+    )
+    hits = gh.RayCaster(obstacles, threads=THREADS).first(rays)
+    row, side = rays["row"].to_numpy(), rays["side"].to_numpy()
+    # the left of a street seen from its end is its right when read backwards
+    column = np.where((side == 1) == (end[row] == 0), 0, 1)
+    near = hits["distance"].mask(hits["covered"]).to_numpy(float, na_value=np.nan)
+    on = near <= usual[street[row], column] + options.setback
+
+    order = np.lexsort((rays["position"].to_numpy(), side, row))
+    row, side, on = row[order], side[order], on[order]
+    position = rays["position"].to_numpy()[order]
+    # number of rays on the facade up to each one, along the same side
+    first = np.r_[True, (row[1:] != row[:-1]) | (side[1:] != side[:-1])]
+    rank = np.arange(len(on))
+    since = np.where(~on, rank, np.where(first, rank - 1, 0))
+    count = rank - np.maximum.accumulate(since)
+    held = np.flatnonzero(count == round(HOLD / CORNER_STEP) + 1)
+    found = pd.DataFrame(
+        {"row": row[held], "side": side[held], "at": position[held] - HOLD}
+    )
+    # the first place of each side, the farther of the two sides
+    found = found.groupby(["row", "side"])["at"].min().groupby("row").max()
+    res[end[found.index], street[found.index]] = found.to_numpy()
+    return res
 
 
 def _angles(lines: np.ndarray, at_end: int) -> np.ndarray:
@@ -66,12 +137,17 @@ def plan(
     ring: np.ndarray,
     options: JunctionOptions,
     known: pd.DataFrame | None = None,
+    obstacles: gpd.GeoSeries | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Cuts of the streets and sides of the junctions.
 
     known are the ``start`` and ``end`` of the streets out of the junctions, in metres
     along the lines, by row number: the cuts are then those, and the missing streets
     are inside a junction.
+
+    With obstacles, each street goes back to its corners, measured from the ``left``
+    and ``right`` distances of table (see corner_distances), instead of the facades
+    of the crossing street, except at the roundabouts.
 
     Returns the table with ``cut_0`` and ``cut_1`` (length left to the junction at
     each end), ``inner`` (inside a junction) and ``group_0``, ``group_1`` (-1
@@ -120,14 +196,20 @@ def plan(
 
     both = junction.reshape(2, n).all(axis=0)
     a, b = codes[:n], codes[n:]
-    # up to the facades of the crossing street
+    # up to the corners, else up to the facades of the crossing street
     reach = np.minimum(widest["wall"].to_numpy(), options.reach).reshape(2, n)
+    if obstacles is not None and known is None:
+        usual = table[["left", "right"]].to_numpy(float)
+        # around a roundabout the facades draw back, there is no corner
+        wanted = (cut > 0) & ~on_ring[codes].reshape(2, n)
+        corner = corner_distances(lines, usual, obstacles, wanted, options)
+        reach = np.where(np.isnan(corner), reach, corner)
     reach = np.where(cut > 0, np.maximum(cut, reach), 0)
     inner = ring | (both & (size - cut.sum(axis=0) < options.rest))
     # a road closed to cars between two junctions only joins them
     if "link" in table:
         inner |= both & table["link"].to_numpy(bool)
-    # close junctions whose cuts meet at the facades are one
+    # close junctions whose cuts meet at the corners are one
     short = size < options.inner
     inner |= both & short & (size - reach.sum(axis=0) < options.rest)
     if known is not None:
