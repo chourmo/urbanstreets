@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.21.0 (2027-01-01)
 
 - **output** Right-of-way: at a junction, each street is cut where the facades of both
   sides are back at their usual distance, at the farthest of its two corners, instead
