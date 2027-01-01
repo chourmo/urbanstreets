@@ -63,8 +63,10 @@ The column `emprise` gives the kind of each polygon:
 - `"mini"`: the carriageway with the known bike and bus lanes, without
   sidewalks;
 - `"maxi"`: a street up to its facades, between two junctions;
-- `"carrefour"`: a junction, or several close ones, cut at the facades of the
-  crossing streets, see `JunctionOptions`;
+- `"carrefour"`: a junction, or several close ones. Each street is cut where the
+  facades of its two sides are back at their usual distance, at the farthest of its
+  two corners. At a roundabout, and without facade, it is cut at the facades of the
+  crossing streets. See `JunctionOptions`;
 - `"place"`: a square, a roundabout or an island that is a square, up to the
   buildings around it.
 
