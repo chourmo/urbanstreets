@@ -160,6 +160,32 @@ The polygons are `"reelle"`, `"carrefour"` and `"place"`. They are simpler than 
 ones drawn with the obstacles, and cover the corners of buildings that enter the
 right-of-way.
 
+### With the blocks of the cadastre
+
+The blocks are the parcels that touch each other: the public space is the void between
+them. Give them to `add_right_of_way`, in the CRS of the streets:
+
+```py
+blocks = gpd.read_parquet("blocks.parquet", columns=["geometry"], bbox=bounds)
+streets.add_right_of_way(obstacles, places=places, blocks=blocks)
+print(streets.data["etat_emprise_gauche"].value_counts())
+```
+
+- Remove the parcels that are streets before, or the void is too narrow. Keep the
+  parcels of the railways, which are not a public space.
+- `etat_emprise_gauche` and `etat_emprise_droite` are `"cadastre"` for the streets, the
+  squares and the bridges that the blocks bound, and `"estimée"` elsewhere. The images
+  only change the second ones.
+- The junctions still come from the facades. So do the streets without block on both
+  sides, or drawn inside a block: an open area without cadastre, a large roundabout or a
+  housing estate. The blocks are only obstacles there.
+- Read the blocks up to 100 m around the streets: a square is not closed without them.
+
+On 65 places of Marseille drawn by hand, the limit is at most 2 m from the drawing for
+about 75 % of the points, instead of 61 % without the blocks.
+
+### With images
+
 The images come next, from the same columns:
 
 ```py

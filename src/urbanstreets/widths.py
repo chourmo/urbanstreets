@@ -4,14 +4,17 @@ and squares, see the methods of Streets with the same names."""
 import copy
 import logging
 
+import geometryhelpers as gh
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import shapely
 
+from urbanstreets.blocks import open_blocks, settled_streets
 from urbanstreets.changes import around, shapes_of, streets_to_read, with_joined
 from urbanstreets.facades import right_of_way_streets, set_linear
+from urbanstreets.geometry import CRUMB, without
 from urbanstreets.ground import Ground
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.provenance import add_step
@@ -31,6 +34,8 @@ WIDTH_COLUMNS = {side: f"emprise_{name}" for side, name in SIDES.items()}
 STATE_COLUMNS = {side: f"etat_emprise_{name}" for side, name in SIDES.items()}
 # where the widths come from
 ESTIMATED, CORRECTED, CHECKED = STATES = ("estimée", "corrigée", "validée")
+# read on the cadastral blocks: the images do not change them
+CADASTRE = "cadastre"
 TEXT = pd.ArrowDtype(pa.string())
 PLACE_ID, PLACE_SHAPE = "place_id", "emprise_place"
 # widths by metre, and decimals of the positions along the streets
@@ -91,8 +96,8 @@ def _overlay(base: pd.DataFrame, new: pd.DataFrame, columns: list[str]) -> pd.Da
 
 
 def stored_states(streets) -> pd.DataFrame:
-    """The parts of stored_widths with their ``state``: estimated, corrected or
-    checked"""
+    """The parts of stored_widths with their ``state``: estimated, from the
+    cadastre, corrected or checked"""
     parts = stored_widths(streets).parts
     parts = parts[["arc", "side", "start", "end", "value"]].assign(state=ESTIMATED)
     states = []
@@ -107,9 +112,38 @@ def stored_states(streets) -> pd.DataFrame:
     return _overlay(parts, pd.concat(states, ignore_index=True), ["value", "state"])
 
 
+def _outside(parts: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
+    """Parts of the sides without the spans (``arc``, ``side``, ``start``, ``end``),
+    which do not overlap"""
+    if not len(spans):
+        return parts
+    keys = ["arc", "side"]
+    parts, spans = (x.astype(dict.fromkeys(keys, "int64")) for x in (parts, spans))
+    spans = spans.sort_values([*keys, "start"])
+    # what is free before each span, and after the last one of each side
+    before = spans.assign(
+        low=spans.groupby(keys)["end"].shift(fill_value=0.0), high=spans["start"]
+    )
+    last = spans.drop_duplicates(keys, keep="last").assign(high=1.0)
+    free = pd.concat([before, last.assign(low=last["end"])])[[*keys, "low", "high"]]
+    found = parts.merge(free, on=keys, how="left")
+    found["start"] = np.fmax(found["start"], found["low"])
+    found["end"] = np.fmin(found["end"], found["high"])
+    found = found[found["end"] - found["start"] > 1e-9]
+    return found.drop(columns=["low", "high"])
+
+
+def _with_settled(parts: pd.DataFrame, states: pd.DataFrame) -> pd.DataFrame:
+    """Parts of the sides with those of states that come from the cadastre"""
+    settled = states[states["state"].eq(CADASTRE)]
+    if not len(settled):
+        return parts
+    return pd.concat([_outside(parts, settled), settled], ignore_index=True)
+
+
 def _estimated_only(streets, name: str) -> None:
     """Refuse the widths corrected by hand, that an estimate would lose"""
-    if stored_states(streets)["state"].ne(ESTIMATED).any():
+    if not stored_states(streets)["state"].isin([ESTIMATED, CADASTRE]).all():
         raise ValueError(
             f"{name} has corrected widths: keep the file of the estimate, before "
             "apply_corrections, and use it here"
@@ -120,8 +154,8 @@ def _set_widths(streets, parts: pd.DataFrame) -> None:
     """Write the widths and their states, estimated by default, from the parts of the
     sides sorted along the streets"""
     index = streets.data.index
-    if "state" not in parts:
-        parts = parts.assign(state=ESTIMATED)
+    state = parts["state"] if "state" in parts else pd.Series(None, parts.index)
+    parts = parts.assign(state=state.astype(object).fillna(ESTIMATED))
     rules = {}
     for side, name in WIDTH_COLUMNS.items():
         part = parts[parts["side"] == side].sort_values(["arc", "start"])
@@ -197,6 +231,43 @@ def _bridges(streets, measured: np.ndarray, **widths) -> pd.DataFrame:
     return side_widths(streets, high, **widths).rename(columns={"mini": "value"})
 
 
+def _settle(
+    streets,
+    parts: pd.DataFrame,
+    squares: np.ndarray,
+    blocks,
+    solid,
+    obstacles,
+    **widths,
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """The widths and the squares, with those that the blocks give. solid is the
+    result of open_blocks"""
+    shapes = gpd.GeoSeries([], crs=streets.data.crs)
+    if "type_obstacle" in obstacles:
+        water = obstacles["type_obstacle"].eq("surface_hydrographique")
+        shapes = obstacles.geometry[water.fillna(False).to_numpy(bool)]
+    settled = settled_streets(streets, blocks.geometry, shapes, **widths)
+    # the junctions keep the cuts and the widths of the facades
+    inside = [settled.inside.assign(side=x) for x in SIDES]
+    inside = pd.concat(inside, ignore_index=True)
+    # in a square, the minimum
+    mini = parts.iloc[:0]
+    if len(inside):
+        measured = np.zeros(len(streets.data), dtype=bool)
+        measured[inside["arc"].to_numpy(int)] = True
+        mini = side_widths(streets, measured, **widths)[["arc", "side", "mini"]]
+        mini = inside.merge(mini, on=["arc", "side"])
+        mini = mini.rename(columns={"mini": "value"})
+    found = pd.concat([settled.parts, mini], ignore_index=True)
+    parts = [_outside(parts, found), found.assign(state=CADASTRE)]
+    # the other squares stop at the blocks
+    walls = np.r_[settled.area, solid.to_numpy()]
+    squares = gpd.GeoSeries(without(squares, walls))
+    squares = gh.clean_polygons(squares, CRUMB, CRUMB).dropna()
+    squares = squares[~squares.is_empty].to_numpy()
+    return pd.concat(parts, ignore_index=True), np.r_[settled.squares, squares]
+
+
 def _add_step(streets, name: str, ground: Ground | None) -> None:
     images = 0 if ground is None else len(ground.images)
     values = {"images": images}
@@ -213,14 +284,25 @@ def add_right_of_way(
     gap: float,
     opening: float,
     junctions: JunctionOptions | None,
+    blocks: gpd.GeoDataFrame | gpd.GeoSeries | None = None,
     **widths,
 ) -> None:
     """Add the widths of the right-of-way and the squares"""
+    data = streets.data
+    measured = right_of_way_streets(streets)
+    bounds = obstacles
+    if blocks is not None:
+        if blocks.crs != data.crs:
+            raise ValueError("blocks and streets must have the same CRS")
+        axes = data.geometry[measured].force_2d()
+        solid = open_blocks(blocks.geometry, axes)
+        bounds = [obstacles[["geometry"]], gpd.GeoDataFrame(geometry=solid)]
+        bounds = pd.concat(bounds, ignore_index=True)
     polygons, drawing = draw_right_of_way(
         streets,
         places,
         True,
-        obstacles,
+        bounds,
         gap,
         opening,
         junctions,
@@ -228,10 +310,14 @@ def add_right_of_way(
         steps=True,
         **widths,
     )
-    measured = right_of_way_streets(streets)
     parts = [drawing.widths, _bridges(streets, measured, **widths)]
-    _set_widths(streets, pd.concat(parts, ignore_index=True))
+    parts = pd.concat(parts, ignore_index=True)
     squares = polygons.geometry[polygons["emprise"].eq("place")].to_numpy()
+    if blocks is not None:
+        parts, squares = _settle(
+            *(streets, parts, squares, blocks, solid, obstacles), **widths
+        )
+    _set_widths(streets, parts)
     _set_squares(streets, squares, measured)
     _add_step(streets, "add_right_of_way", ground)
     logger.info(
@@ -304,7 +390,7 @@ def refine_right_of_way(
     **widths,
 ) -> None:
     """Replace the widths by those read in the images"""
-    stored = stored_widths(streets)
+    stored, states = stored_widths(streets), stored_states(streets)
     _estimated_only(streets, "the network")
     if previous is None:
         drawing = stored_drawing(
@@ -318,7 +404,7 @@ def refine_right_of_way(
     # the bridges, and the roundabouts without image
     arcs = stored.parts["arc"]
     parts = pd.concat([parts, stored.parts[~arcs.isin(parts["arc"])]])
-    _set_widths(streets, parts)
+    _set_widths(streets, _with_settled(parts, states))
     _add_step(streets, "refine_right_of_way", ground)
 
 

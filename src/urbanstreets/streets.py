@@ -1136,6 +1136,7 @@ class Streets:
         gap: float = 10.0,
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
+        blocks: gpd.GeoDataFrame | gpd.GeoSeries | None = None,
         **widths,
     ) -> None:
         """Add the widths of the right-of-way on both sides of the axis, and the
@@ -1158,6 +1159,17 @@ class Streets:
         - ``emprise_place``: polygon of the square, on the street which gives its id
           only. A square without a street is on the closest street, which has no
           ``place_id``.
+        - ``etat_emprise_gauche`` and ``etat_emprise_droite``: where the width comes
+          from, ``"estimée"`` from the facades and the images, or ``"cadastre"`` from
+          the blocks.
+
+        With the blocks of the cadastre, the public space is the void between them. A
+        street with a block on both sides, at most 30 m away, goes up to them where it
+        is not wider than in its middle. Two streets in the same void share it. A void
+        closed by the blocks and wider than its streets, or named as a square, is a
+        square. A bridge has the width of the streets it extends. The facades and the
+        images do not change these widths. They still give the junctions, and the
+        streets without block or drawn inside one, with the blocks as obstacles.
 
         right_of_way then draws the polygons again without the obstacles, as after
         reading a file, and refine_right_of_way improves the widths with images.
@@ -1172,15 +1184,21 @@ class Streets:
             more accurate than with refine_right_of_way.
         gap, opening, junctions, **widths
             See right_of_way.
+        blocks : geopandas.GeoDataFrame or geopandas.GeoSeries, optional
+            Polygons of the cadastral blocks, parcels that touch each other, in the CRS
+            of the streets. Without the parcels that are streets, and with those of the
+            railways.
 
         Examples
         --------
         >>> streets.add_right_of_way(obstacles, places)  # doctest: +SKIP
+        >>> streets.add_right_of_way(obstacles, blocks=blocks)  # doctest: +SKIP
         >>> streets.to_parquet("streets.parquet")  # doctest: +SKIP
         >>> polygons = streets.right_of_way()  # doctest: +SKIP
         """
         add_right_of_way(
-            *(self, obstacles, places, ground, gap, opening, junctions), **widths
+            *(self, obstacles, places, ground, gap, opening, junctions, blocks),
+            **widths,
         )
 
     def refine_right_of_way(
@@ -1196,7 +1214,8 @@ class Streets:
         where the facades are missing, irregular or set back, see Ground.
 
         The widths stay between the minimum of the street and their former values.
-        The squares do not change. The same call with other images starts from the new
+        The squares, and the widths read on the blocks of the cadastre, do not change.
+        The same call with other images starts from the new
         widths, which can only be reduced: call add_right_of_way again before.
 
         Parameters

@@ -227,7 +227,7 @@ lines = streets.facade_lines(obstacles, emprise)
 metrics = streets.facade_metrics(lines, emprise)
 ```
 
-`bbox=(xmin, ymin, xmax, ymax)` reads the obstacles and squares of an area only. The maximum goes up to the buildings: along detached houses, it includes private gardens. See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/facades.html).
+`bbox=(xmin, ymin, xmax, ymax)` reads the obstacles and squares of an area only. The maximum goes up to the buildings: along detached houses, it includes private gardens. `add_right_of_way` keeps the widths of each side in the columns of the streets: with the blocks of the cadastre (`blocks=`), they stop at the private land. See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/facades.html).
 
 ## Development
 

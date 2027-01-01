@@ -41,7 +41,7 @@ They are explained in [Facades and right-of-way](tutorials/facades.md) and [Roun
 
 To join data of BD TOPO, use `troncons`, which lists all the BD TOPO arcs of an arc and is always filled for the negative numbers. The sub-arcs of `split_linear` keep the `cleabs` of their arc: it is not unique there.
 
-**Right-of-way.** `emprise_gauche` and `emprise_droite` are in decimetres (62 is 6.2 m). `lineaire` has their steps along the arc, and stops at the junctions: the width of a junction is not stored. An arc with a `place_id` is in a square, its widths are only those of the carriageway. `emprise_place` is a second geometry column: give its name to read it, the main geometry stays the axis.
+**Right-of-way.** `emprise_gauche` and `emprise_droite` are in decimetres (62 is 6.2 m). `lineaire` has their steps along the arc, and stops at the junctions: the width of a junction is not stored. An arc with a `place_id` is in a square, its widths are only those of the carriageway. `etat_emprise_gauche` and `etat_emprise_droite` tell where the widths come from: `"estimée"` (facades and images), `"cadastre"` (blocks), `"corrigée"` or `"validée"` (by hand). `emprise_place` is a second geometry column: give its name to read it, the main geometry stays the axis.
 
 **Speeds.** `vitesse_moyenne_vl` is at least 10 km/h on every street open to cars or buses. Restricted and bus only streets have no speed in BD TOPO: they get the one of its rules (by nature, importance and urban area).
 
