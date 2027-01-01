@@ -174,6 +174,8 @@ def without_spikes(polygons: np.ndarray, kept: np.ndarray) -> np.ndarray:
     options = {"join_style": "mitre", "mitre_limit": 2, "threads": THREADS}
     wide = gh.in_threads(shapely.buffer, polygons, -SPIKE / 2, **options)
     wide = gh.in_threads(shapely.buffer, wide, SPIKE / 2 + SLIT, **options)
+    # the mitred corners of a complex polygon may cross
+    wide = shapely.make_valid(wide)
     thin = gh.in_threads(shapely.difference, polygons, wide, threads=THREADS)
     thin = without(thin, kept)
     parts, index = shapely.get_parts(thin, return_index=True)
@@ -189,12 +191,9 @@ def without_spikes(polygons: np.ndarray, kept: np.ndarray) -> np.ndarray:
 
 def attached_parts(polygons: np.ndarray, lines: np.ndarray) -> np.ndarray:
     """Polygons without the parts that an obstacle cuts from their street"""
-    parts, index = shapely.get_parts(polygons, return_index=True)
-    kept = shapely.dwithin(parts, lines[index], 0.5)
-    res = np.full(len(polygons), None, dtype=object)
-    keys, local = np.unique(index[kept], return_inverse=True)
-    res[keys] = shapely.multipolygons(parts[kept], indices=local)
-    return res
+    return gh.touching_parts(
+        gpd.GeoSeries(polygons), gpd.GeoSeries(lines), 0.5
+    ).to_numpy()
 
 
 def trim_short_streets(

@@ -4,12 +4,21 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.21.0 (2027-01-01)
 
 - **output** Right-of-way: at a junction, each street is cut where the facades of both
   sides are back at their usual distance, at the farthest of its two corners, instead
   of the facade distance of the crossing street. Widths and junction polygons change.
   Roundabouts keep the former rule. New option `JunctionOptions.setback`.
+- Right-of-way: `add_right_of_way(obstacles, places, blocks=blocks)` reads the streets,
+  the squares and the bridges on the blocks of the cadastre, whose voids are the public
+  space. Their state is `"cadastre"` in `etat_emprise_gauche` and `etat_emprise_droite`,
+  and the images do not change them. Elsewhere, the blocks are obstacles. Nothing
+  changes without blocks. On 65 places of Marseille drawn by hand, the share of the
+  limits at most 2 m from the drawing goes from 61 to 75 %.
+- **output** Right-of-way: the limit between two parts of a street that turn back beside
+  each other is computed by `geometryhelpers.nearest_parts`, and may move a little.
+- geometryhelpers 0.4.24 is needed.
 
 ## 0.20.0 (2026-12-31)
 

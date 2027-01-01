@@ -22,9 +22,9 @@ _EMPRISE = (
     "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
 )
 _ETAT = (
-    "Origine de l'emprise à {cote} de la géométrie : estimée (urbanstreets), corrigée "
-    "(limite dessinée) ou validée (estimation vérifiée), NA sans emprise "
-    "(Streets.apply_corrections)"
+    "Origine de l'emprise à {cote} de la géométrie : estimée (façades et images), "
+    "cadastre (îlots), corrigée (limite dessinée) ou validée (estimation "
+    "vérifiée), NA sans emprise (Streets.add_right_of_way, Streets.apply_corrections)"
 )
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (

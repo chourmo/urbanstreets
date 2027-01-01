@@ -7,7 +7,6 @@ import pandas as pd
 import shapely
 
 from urbanstreets.geometry import union
-from urbanstreets.utils import ranks
 
 
 def walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
@@ -139,23 +138,6 @@ def join_streets(
     lines = np.r_[lines[kept], new_lines.to_numpy()]
     ring = np.r_[ring[kept], np.zeros(len(chains), dtype=bool)]
     return lines, res, flags, ring, members
-
-
-def _nearest_parts(polygon, lines: np.ndarray, step: float = 1.0) -> np.ndarray:
-    """Part of the polygon closer to each line than to the others"""
-    size = shapely.length(lines)
-    count = np.maximum(np.ceil(size / step).astype(int), 1)
-    row = np.repeat(np.arange(len(lines)), count)
-    rank = ranks(count)
-    # in the middle of each step, the ends are shared by two lines
-    along = (rank + 0.5) * (size / count)[row]
-    points = shapely.line_interpolate_point(lines[row], along)
-    cells = shapely.get_parts(
-        shapely.voronoi_polygons(shapely.multipoints(points), extend_to=polygon)
-    )
-    i, j = shapely.STRtree(points).query(cells, predicate="contains")
-    areas = union(cells[i], row[j], len(lines))
-    return shapely.intersection(polygon, areas)
 
 
 def member_limits(
@@ -303,15 +285,18 @@ def split_streets(
     pairs["away"] = shapely.distance(line, shapely.point_on_surface(part))
     through = pairs[pairs["inside"] > 1.0]
     through = through[through.groupby("part")["part"].transform("size") > 1]
-    shared = [
-        (rows["arc"].to_numpy(), _nearest_parts(parts[number], line[rows.index]))
-        for number, rows in through.groupby("part")
-    ]
+    shared = gh.nearest_parts(
+        gpd.GeoSeries(parts),
+        gpd.GeoSeries(line[through.index]),
+        through["part"],
+        spacing=1.0,
+    )
+    found = shared.notna().to_numpy()
     best = pairs[~pairs["part"].isin(through["part"])]
     best = best.sort_values(["part", "inside", "away"], ascending=[True, False, True])
     best = best.drop_duplicates("part")
-    owner = np.concatenate([best["arc"].to_numpy(), *(x for x, _ in shared)])
-    pieces = np.concatenate([parts[best["part"]], *(x for _, x in shared)])
+    owner = np.r_[best["arc"].to_numpy(), through["arc"].to_numpy()[found]]
+    pieces = np.r_[parts[best["part"]], shared.to_numpy()[found]]
     codes, arcs = pd.factorize(owner)
     joined = union(pieces, codes, len(arcs))
     return pd.DataFrame({"arc": np.asarray(arcs), "geometry": joined})
