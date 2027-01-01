@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.21.1 (2027-01-01)
 
 - Right-of-way: the blocks given to `add_right_of_way` are read about twice as fast.
   The widths stay the same, but for 2 streets of 16,528 in the test areas (about 1 m).
