@@ -137,8 +137,12 @@ def _measure(
     sides without block, which go to the axis beside them, as between two
     carriageways, and the distance to this axis where it comes before the block"""
     parts = gh.side_distances(lines, blocks.boundary, STEP, FAR + TOLERANCE)
-    axes = gh.side_distances(lines, lines, STEP, FAR + TOLERANCE, on_line=False)
-    usual, beside = _usual(parts), _usual(axes)
+    usual = _usual(parts)
+    # an axis behind the blocks does not count: the void is shared in its middle
+    reach = 2 * (usual.max(axis=1, skipna=False) + TOLERANCE)
+    reach = reach.reindex(lines.index).fillna(np.inf).clip(upper=FAR + TOLERANCE)
+    axes = gh.side_distances(lines, lines, STEP, reach, on_line=False)
+    beside = _usual(axes)
     bare, before = usual.isna(), beside < usual
     keys = ["line", "start"]
     axes = axes.set_index(keys).reindex(pd.MultiIndex.from_frame(parts[keys]))
@@ -314,11 +318,18 @@ def _voids(
     walls = pd.concat([blocks, streets], ignore_index=True)
     around = gh.remove_polygons(rest.buffer(REACH), walls, threads=THREADS)
     voids = gh.touching_parts(around, rest, 0.1).dropna()
+    # a void with the axis of another one is the same: few pairs are left to compare
+    middle = rest[voids.index].interpolate(0.5, normalized=True)
+    first, second = (voids.index[x] for x in voids.sindex.query(middle, "intersects"))
+    group = _groups(first, second, voids.index).to_numpy()
     i, j = voids.sindex.query(voids, predicate="intersects")
-    i, j = i[i < j], j[i < j]
+    left = (i < j) & (group[i] != group[j])
+    i, j = i[left], j[left]
     shapes = voids.to_numpy()
     same = shapely.area(shapely.intersection(shapes[i], shapes[j])) > 1
-    owner = _groups(voids.index[i[same]], voids.index[j[same]], voids.index)
+    first = first.append(voids.index[i[same]])
+    second = second.append(voids.index[j[same]])
+    owner = _groups(first, second, voids.index)
     voids = gh.union_by_group(voids, owner, THREADS)
     edge = voids.boundary
     free = gh.remove_polygons(edge, walls.buffer(0.2, quad_segs=2), threads=THREADS)
