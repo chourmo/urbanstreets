@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.26.0 (2027-01-02)
 
 - `Streets.match_lines` follows the lines from stop to stop: the shortest way on the
   streets close to the trace, all the streets near each stop being possible. Its new
@@ -21,6 +21,7 @@ from a BD TOPO geopackage are marked **output**.
   column `contresens`. Its trips are those of the most used place of the street: the
   trips that end and start at a terminus in the middle of it are not added.
 - Fix the streets shorter than 1 m, left out although the line crosses them.
+- Requires pandasgraph 1.6.0.
 
 ## 0.25.0 (2027-01-02)
 
