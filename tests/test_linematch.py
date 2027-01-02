@@ -3,6 +3,7 @@
 import logging
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pytest
 import shapely
@@ -11,6 +12,7 @@ from test_streets import SCHEMA, make_data
 from urbanstreets import LineMatchOptions, StopRouteOptions, Streets
 
 NB = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+MATCH = ["line", "arc", "sens", "start", "end", "wrong_way", "gap"]
 
 
 def line(*coords) -> shapely.LineString:
@@ -62,7 +64,7 @@ def followed(result: pd.DataFrame, label) -> list[tuple]:
 def test_streets_in_order_with_their_directions(streets):
     there = line((50, 4), (550, 4))
     result = streets.match_lines(lines(there, there.reverse(), index=["a", "b"]))
-    assert list(result.columns) == ["line", "arc", "sens", "start", "end"]
+    assert list(result.columns) == MATCH
     assert followed(result, "a") == [(10, True), (11, True), (12, False)]
     # the way back is on the one way street, although it is farther
     assert followed(result, "b") == [(12, True), (13, True), (10, False)]
@@ -107,7 +109,7 @@ def test_lines_without_street(streets, caplog):
     with caplog.at_level(logging.INFO, logger="urbanstreets"):
         result = streets.match_lines(way)
     assert result["line"].unique().tolist() == [2]
-    assert "3 lines, 2 distinct geometries, 1 with streets" in caplog.text
+    assert "2 lines, 2 distinct ones, 1 with streets" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -116,7 +118,7 @@ def test_lines_without_street(streets, caplog):
 def test_no_street_at_all(streets, way):
     result = streets.match_lines(way)
     assert result.empty
-    assert list(result.columns) == ["line", "arc", "sens", "start", "end"]
+    assert list(result.columns) == MATCH
 
 
 def test_batches_give_the_same_result(streets, monkeypatch):
@@ -135,29 +137,169 @@ def test_dead_ends_at_the_same_place_are_joined():
     assert followed(result, 0) == [(0, True), (1, True)]
 
 
-def test_rails_have_no_sharp_turn():
-    # from the first track to the second, back at a sharp angle, or by a loop
+def test_against_the_direction_only_without_other_way(caplog):
+    # the lane of the buses against the traffic is not known
     arcs = [
         (1, 2, None, [(0, 0), (200, 0)]),
-        (2, 3, None, [(200, 0), (0, 30)]),
-        (2, 4, None, [(200, 0), (230, 0)]),
-        (4, 2, None, [(230, 0), (230, 40), (190, 40), (200, 0)]),
+        (2, 3, True, [(200, 0), (400, 0)]),
+        (3, 4, None, [(400, 0), (600, 0)]),
     ]
-    streets = network(arcs)
-    way = lines(line((50, 0), (200, 0), (50, 22.5)))
-    assert followed(streets.match_lines(way), 0) == [(0, True), (1, True)]
-    streets.data["nature"] = "Ferroviaire"
-    streets.data["nature_detaillee"] = "Tramway"
-    usual = LineMatchOptions(u_turn=1000)
-    assert followed(streets.match_lines(way, "tramway", usual), 0) != [
-        (0, True),
-        (1, True),
+    back = lines(line((550, 1), (50, 1)))
+    with caplog.at_level(logging.INFO, logger="urbanstreets"):
+        result = network(arcs).match_lines(back)
+    assert followed(result, 0) == [(2, False), (1, False), (0, False)]
+    assert result["wrong_way"].tolist() == [False, True, False]
+    assert not result["gap"].any()
+    assert "1 streets followed against their direction" in caplog.text
+
+    strict = network(arcs).match_lines(back, options=LineMatchOptions(wrong_way=None))
+    assert strict["gap"].any() and not strict["wrong_way"].any()
+
+    # the other carriageway, farther from the line, is preferred
+    arcs.append((3, 2, True, [(400, 0), (390, 20), (210, 20), (200, 0)]))
+    result = network(arcs).match_lines(back)
+    assert followed(result, 0) == [(2, False), (3, True), (0, False)]
+    assert not result["wrong_way"].any()
+
+
+def test_side_streets_near_the_line_are_not_followed():
+    # the line leaves the street, straight through two dead ends
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (2, 3, None, [(200, 0), (200, 100), (300, 100)]),
+        (3, 4, None, [(300, 100), (400, 100), (400, 0)]),
+        (4, 5, None, [(400, 0), (600, 0)]),
+        (3, 6, None, [(300, 100), (300, -50)]),
     ]
-    free = LineMatchOptions(u_turn=1000, max_rail_turn=180)
-    assert followed(streets.match_lines(way, "tramway", free), 0) == [
-        (0, True),
-        (1, True),
+    way = line((50, 0), (200, 0), (400, 0), (550, 0))
+    result = network(arcs).match_lines(lines(way))
+    assert followed(result, 0) == [(0, True), (1, True), (2, True), (3, True)]
+    assert not result["gap"].any()
+
+
+def test_short_streets_are_kept():
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (2, 3, None, [(200, 0), (200.5, 0)]),
+        (3, 4, None, [(200.5, 0), (400, 0)]),
+        (2, 5, None, [(200, 0), (200, 90)]),
     ]
+    result = network(arcs).match_lines(lines(line((50, 0), (350, 0))))
+    assert followed(result, 0) == [(0, True), (1, True), (2, True)]
+    assert not result["gap"].any()
+
+
+def test_gaps_of_the_network():
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (3, 4, None, [(260, 0), (400, 0)]),
+        (4, 5, None, [(400, 0), (600, 0)]),
+    ]
+    way = line((50, 0), (550, 0))
+    result = network(arcs).match_lines(lines(way, way.reverse()))
+    assert followed(result, 0) == [(0, True), (1, True), (2, True)]
+    assert result["gap"].tolist() == [False, True, False, False, False, True]
+
+
+def continuous(streets, result) -> bool:
+    """Each street starts at the node where the one before ends, or turns back"""
+    arcs = streets.data.loc[result["arc"]]
+    source, target = arcs["source"].to_numpy(int), arcs["target"].to_numpy(int)
+    sens, arc = result["sens"].to_numpy(), result["arc"].to_numpy()
+    start, end = np.where(sens, source, target), np.where(sens, target, source)
+    follows = (start[1:] == end[:-1]) | (arc[1:] == arc[:-1])
+    line = result["line"].to_numpy()
+    follows |= (line[1:] != line[:-1]) | result["gap"].to_numpy()[1:]
+    return bool(follows.all())
+
+
+def grid(n: int, side: int) -> Streets:
+    """Streets of n by n crossings"""
+    arcs = []
+    for i in range(n):
+        for j in range(n):
+            a = (i * side, j * side)
+            for k, m in ((i + 1, j), (i, j + 1)):
+                if max(k, m) < n:
+                    arcs.append((i * n + j, k * n + m, None, [a, (k * side, m * side)]))
+    return network(arcs)
+
+
+def test_arcs_between_stops_are_continuous():
+    streets = grid(6, 100)
+    rng = np.random.default_rng(1)
+    moves = np.array([(1, 0), (-1, 0), (0, 1), (0, -1)])
+    parts, label = [], []
+    for number in range(30):
+        # a walk on the grid, with a stop every three crossings
+        place = [np.array([2, 2])]
+        for move in moves[rng.integers(0, 4, 40)]:
+            to = place[-1] + move
+            if 0 <= to.min() and to.max() < 6:
+                place.append(to)
+        xy = np.array(place) * 100.0 + rng.normal(0, 3, (len(place), 2))
+        for first in range(0, len(xy) - 1, 3):
+            parts.append(line(*xy[first : first + 4]))
+            label.append(number)
+    result = streets.match_lines(lines(*parts), lines=pd.Series(label))
+    assert result["line"].nunique() == 30
+    assert not result["gap"].any()
+    assert continuous(streets, result)
+
+
+def test_all_the_streets_near_a_stop_are_possible():
+    # the stop is closer to the side street, but the line goes on in the main one
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (2, 3, None, [(200, 0), (400, 0)]),
+        (2, 4, None, [(200, 0), (203, 15), (203, 90)]),
+    ]
+    stops = [line((50, 0), (199, 12)), line((199, 12), (350, 0))]
+    result = network(arcs).match_lines(lines(*stops), lines=pd.Series(["a", "a"]))
+    assert followed(result, "a") == [(0, True), (1, True)]
+
+
+def test_way_to_a_stop_and_back():
+    # the stop is in a side street: the line enters it and comes back
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (2, 3, None, [(200, 0), (400, 0)]),
+        (2, 4, None, [(200, 0), (200, 600)]),
+    ]
+    stops = [
+        line((50, 0), (200, 0), (200, 150)),
+        line((200, 150), (200, 0), (350, 0)),
+    ]
+    result = network(arcs).match_lines(lines(*stops), lines=pd.Series([5, 5]))
+    assert followed(result, 5) == [(0, True), (2, True), (2, False), (1, True)]
+    assert result["end"].round(2).tolist() == [1, 0.25, 0.25, 0.75]
+
+
+def test_loop_between_two_stops():
+    # around a block without any stop: the shortest way would leave it out
+    way = line((0, 50), (0, 200), (400, 200), (400, 400), (200, 400), (200, 50))
+    result = grid(4, 200).match_lines(lines(way))
+    length = ((result["end"] - result["start"]) * 200).sum()
+    assert length == pytest.approx(way.length, rel=0.05)
+
+
+def test_far_streets_only_without_way_near_the_line():
+    arcs = [
+        (1, 2, None, [(0, 0), (200, 0)]),
+        (2, 3, None, [(200, 0), (200, 100), (400, 100), (400, 0)]),
+        (3, 4, None, [(400, 0), (800, 0)]),
+    ]
+    way = lines(line((50, 0), (750, 0)))
+    result = network(arcs).match_lines(way)
+    assert followed(result, 0) == [(0, True), (1, True), (2, True)]
+
+
+def test_arcs_of_a_line_follow_each_other(streets):
+    ways = lines(*[line((50, 0), (150, 0))] * 3)
+    with pytest.raises(ValueError, match="follow each other"):
+        streets.match_lines(ways, lines=pd.Series([1, 2, 1]))
+    with pytest.raises(ValueError, match="one value"):
+        streets.match_lines(ways, lines=pd.Series([1]))
 
 
 def test_invalid_lines(streets):
@@ -193,7 +335,14 @@ def transit() -> gpd.GeoDataFrame:
 
 def test_usage_by_street_and_direction(streets, transit):
     usage = streets.transit_usage(transit)
-    assert list(usage.columns) == ["arc", "sens", *NB, "reseaux", "routes"]
+    assert list(usage.columns) == [
+        "arc",
+        "sens",
+        *NB,
+        "reseaux",
+        "routes",
+        "contresens",
+    ]
     usage = usage.set_index(["arc", "sens"])
     assert len(usage) == 6
     columns = ["lundi", "mardi", "dimanche", "reseaux", "routes"]
@@ -201,6 +350,7 @@ def test_usage_by_street_and_direction(streets, transit):
     assert usage.loc[(10, False), columns].tolist() == [9, 0, 0, 1, 1]
     assert usage.loc[(11, True), columns].tolist() == [10, 0, 2, 1, 1]
     assert (11, False) not in usage.index
+    assert not usage.pop("contresens").any()
     assert set(usage.dtypes.astype(str)) == {"int32[pyarrow]"}
 
 
@@ -210,6 +360,19 @@ def test_a_line_counts_once_by_direction(streets, transit):
     row = transit.iloc[[0]].set_geometry([line(*loop, *loop)], crs=2154)
     usage = streets.transit_usage(row).set_index(["arc", "sens"])
     assert usage["lundi"].to_dict() == {(11, True): 10, (13, True): 10}
+
+
+@pytest.mark.parametrize("second", [200, 195, 205, 150])
+def test_terminus_in_the_middle_of_a_street(transit, second):
+    # a line ends in the street, the way back starts there, towards the other end
+    street = network([(1, 2, None, [(0, 0), (400, 0)])])
+    both = transit.iloc[[0, 2]].set_geometry(
+        [line((0, 0), (200, 0)), line((second, 0), (400, 0))], crs=2154
+    )
+    usage = street.transit_usage(both)
+    assert len(usage) == 1
+    # 50 m in common are followed by both
+    assert usage["lundi"].tolist() == [19 if second == 150 else 10]
 
 
 def test_usage_with_other_columns_or_no_street(streets, transit):

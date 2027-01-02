@@ -4,6 +4,24 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- `Streets.match_lines` follows the lines from stop to stop: the shortest way on the
+  streets close to the trace, all the streets near each stop being possible. Its new
+  argument `lines` gives the line of each arc between two stops; whole lines are still
+  accepted. It is several times faster, with fewer gaps, and no longer follows the side
+  streets that a coarse trace crosses.
+- **Breaking**: the settings of `LineMatchOptions` are new. `step`, `max_streets`,
+  `length_precision`, `detour` and `max_rail_turn` are removed.
+- A street can be followed against its direction, at a high cost: some lanes of the buses
+  against the traffic are not in the BD TOPO. `wrong_way=None` forbids it.
+- New columns of the result: `wrong_way`, and `gap`, true if a street does not follow the
+  one before. Both are logged.
+- `Streets.transit_usage` takes the result of `match_lines` with `matched`, and has a new
+  column `contresens`. Its trips are those of the most used place of the street: the
+  trips that end and start at a terminus in the middle of it are not added.
+- Fix the streets shorter than 1 m, left out although the line crosses them.
+
 ## 0.25.0 (2027-01-02)
 
 - New method `Streets.route_stops`: the likely way between the stops of lines without
