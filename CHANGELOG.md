@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.24.0 (2027-01-02)
 
 - New method `Streets.match_lines`: the streets followed by lines, such as the traces of
   buses or trams, as a continuous way on the network of a mode, with their directions.
