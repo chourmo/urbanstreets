@@ -17,6 +17,7 @@ from urbanstreets.facades import service_roads
 from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
+from urbanstreets.linematch import LineMatchOptions, match_lines, transit_usage
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.options import RightOfWayOptions, chosen_options
 from urbanstreets.profiles import add_profiles
@@ -1644,3 +1645,101 @@ class Streets:
             angle=angle,
             geometry=match_geometry,
         )
+
+    def match_lines(
+        self,
+        lines: gpd.GeoSeries | gpd.GeoDataFrame,
+        mode: str = "bus",
+        options: LineMatchOptions | None = None,
+    ) -> pd.DataFrame:
+        """Streets followed by each line, from its start to its end: a continuous way
+        on the network of the mode, unlike match that compares each street alone.
+
+        The way is the most likely one (hidden Markov model): close to the line, and
+        of the same length, the directions of the mode and the turns being known.
+        The streets with a restricted access are used too.
+
+        Parameters
+        ----------
+        lines : geopandas.GeoSeries or geopandas.GeoDataFrame
+            Lines in the direction they are travelled, with a CRS: the trace of the
+            vehicles, not straight lines between the stops. Lines with the same
+            geometry are matched once.
+        mode : str, default "bus"
+            One of the modes, see Streets.
+        options : LineMatchOptions, optional
+            Settings, the defaults if None.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per street followed, by line and in the order of the line, with
+            columns:
+
+            - line: index label of the line
+            - arc: index label of the street in data
+            - sens: True along the geometry of the street, False against it
+            - start and end: part of the street followed, from 0 to 1 along its
+              geometry
+
+            A part of a line without street in the directions of the mode is left
+            out.
+        """
+        df = self.df_for_mode(mode, restricted=True)
+        return match_lines(
+            df,
+            lines,
+            self.is_forward(mode, df.index),
+            self.is_backward(mode, df.index),
+            rail=mode in RAIL_MODES,
+            options=options,
+        )
+
+    def transit_usage(
+        self,
+        lines: gpd.GeoDataFrame,
+        mode: str = "bus",
+        options: LineMatchOptions | None = None,
+        *,
+        day: str = "day",
+        trips: str = "nb",
+        network: str = "agency_name",
+        route: str = "route_gid",
+    ) -> pd.DataFrame:
+        """Use of the streets by transit: trips by day of the week, number of networks
+        and of routes, in each direction.
+
+        Parameters
+        ----------
+        lines : geopandas.GeoDataFrame
+            One row per line and day, indexed by line, with the trace of the line:
+            the result of ``Transit.route_statistics`` of urbantransit, for the
+            lines of the mode only. Its ``cutoff_hour`` gives the trips after
+            midnight to the day before.
+        mode : str, default "bus"
+            One of the modes, see Streets.
+        options : LineMatchOptions, optional
+            Settings of match_lines, the defaults if None.
+        day, trips, network, route : str
+            Columns of lines: day of the week in English (``monday``), number of
+            trips, network and route.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per street and direction with at least one line, not stored in
+            the file of the streets, with columns:
+
+            - arc: index label of the street in data
+            - sens: True along the geometry of the street, False against it
+            - lundi to dimanche: number of trips of each day
+            - reseaux and routes: number of networks and of routes
+
+            A trip counts once in each direction of a street, even if its line goes
+            through it again.
+        """
+        if not isinstance(lines, gpd.GeoDataFrame):
+            raise TypeError("lines must be a GeoDataFrame")
+        traces = lines.geometry[~lines.index.duplicated()]
+        matched = self.match_lines(traces, mode, options)
+        return transit_usage(matched, lines, day, trips, network, route)
