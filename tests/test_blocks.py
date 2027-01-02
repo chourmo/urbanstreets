@@ -1,11 +1,12 @@
 """Right-of-way read on the cadastral blocks"""
 
+import geometryhelpers as gh
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
-from shapely.geometry import box
+from shapely.geometry import GeometryCollection, LineString, box
 from test_ground import PAVED, Cover, measured
 from test_streets import SCHEMA
 
@@ -115,6 +116,23 @@ def test_a_square_closed_by_the_blocks():
     [square] = data["emprise_place"].dropna()
     assert square.area == pytest.approx(3600, rel=0.03)
     assert widths(streets, 2)[1] == [30, 30]
+
+
+def test_a_void_with_a_line(monkeypatch):
+    # what the repair of an invalid polygon may leave
+    remove_spikes = gh.remove_spikes
+
+    def with_line(*args, **options):
+        line = LineString([(0, 0), (30, 0)])
+        return remove_spikes(*args, **options).map(
+            lambda x: GeometryCollection([*getattr(x, "geoms", [x]), line])
+        )
+
+    expected = add(SQUARE, square_blocks()).data["emprise_place"]
+    monkeypatch.setattr(gh, "remove_spikes", with_line)
+    res = add(SQUARE, square_blocks()).data["emprise_place"]
+    assert res.notna().sum() == 1
+    assert res.area.sum() == pytest.approx(expected.area.sum())
 
 
 def test_a_pool_is_in_its_square_and_a_river_is_not():

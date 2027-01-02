@@ -340,6 +340,8 @@ def _voids(
         voids = gh.remove_polygons(voids, water.drop(water.index[pools]))
     kept = rest.buffer(ALLEY, cap_style="flat")
     voids = gh.remove_spikes(voids, ALLEY, kept=kept, threads=THREADS)
+    # an invalid void may come back with lines, which have no inscribed circle
+    voids = gh.clean_polygons(voids, threads=THREADS)
     voids = voids[~(voids.isna() | voids.is_empty)]
     return voids, closed[voids.index], owner[owner.isin(voids.index)]
 
