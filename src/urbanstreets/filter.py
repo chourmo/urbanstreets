@@ -1,6 +1,7 @@
 import copy
 import logging
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import geometryhelpers as gh
@@ -72,6 +73,16 @@ RAW_SPEED_MOTORWAY = {1: (105, 95), 2: (100, 90), 3: (95, 85), 4: (90, 67), 5: (
 RAW_SPEED_ROAD = {1: (80, 50), 2: (80, 50), 3: (75, 50), 4: (70, 45), 5: (55, 40)}
 
 
+def _thresholds(value, kind: type):
+    """Options of a merging step, from True, some of its thresholds in a dict or the
+    options themselves; None for False"""
+    if value is None or value is False:
+        return None
+    if isinstance(value, kind):
+        return value
+    return kind(**({} if value is True else value))
+
+
 class BDTopoFilter(BDTopoData):
     """Filter the parsed roads into a street network, the second step.
 
@@ -95,25 +106,25 @@ class BDTopoFilter(BDTopoData):
         this length, in meters, are dropped; None for no filter.
     merge_arcs : bool, default True
         Merge continuous arcs with the same attributes.
-    bike_paths : bool or dict, default True
+    bike_paths : bool, dict or BikePathOptions, default True
         Transfer the dedicated bike paths that run along a road to the road, as
         bike lanes, see transfer_bike_paths; a dict sets the thresholds, as
         the fields of BikePathOptions, such as ``{"max_ratio": 1.5}``.
-    bus_ways : bool or dict, default True
+    bus_ways : bool, dict or BikePathOptions, default True
         Transfer the roads reserved to buses (closed to cars) that run along a
         road to the road, as bus lanes, with the same rules as the bike paths;
         a dict sets the thresholds, as the fields of BikePathOptions.
-    roundabouts : bool or dict, default True
+    roundabouts : bool, dict or RoundaboutOptions, default True
         Merge the two one way branches between a road and a roundabout into a
         two way arc, see merge_roundabout_branches; a dict sets the thresholds,
         as the fields of RoundaboutOptions, such as ``{"max_length": 50}``.
-    dual_carriageways : bool or dict, default True
+    dual_carriageways : bool, dict or DualCarriagewayOptions, default True
         Move the two one way carriageways of dual carriageway roads to their
         middle line, as two one way arcs, see merge_dual_carriageways; a dict
         sets the thresholds, as the fields of DualCarriagewayOptions, such as
         ``{"max_distance": 30}``. With roundabouts, the branches left at the ends
         of the carriageways are merged by a second pass (step roundabouts_2).
-    tramways : bool or dict, default True
+    tramways : bool, dict or TramwayOptions, default True
         Describe the trams on the streets they run along, see add_tramways; a dict
         sets the thresholds, as the fields of TramwayOptions, such as
         ``{"max_distance": 15}``. The trams stay arcs of the network.
@@ -164,11 +175,11 @@ class BDTopoFilter(BDTopoData):
         components: int | None = 0,
         length: int | None = 1000,
         merge_arcs: bool = True,
-        bike_paths: bool | dict = True,
-        bus_ways: bool | dict = True,
-        roundabouts: bool | dict = True,
-        dual_carriageways: bool | dict = True,
-        tramways: bool | dict = True,
+        bike_paths: bool | dict | BikePathOptions = True,
+        bus_ways: bool | dict | BikePathOptions = True,
+        roundabouts: bool | dict | RoundaboutOptions = True,
+        dual_carriageways: bool | dict | DualCarriagewayOptions = True,
+        tramways: bool | dict | TramwayOptions = True,
         inspect: bool = False,
     ):
         start = time.perf_counter()
@@ -199,7 +210,21 @@ class BDTopoFilter(BDTopoData):
             "the parser" if self.parser is not None else self.cache_path.name,
         )
 
-        # provenance: the source and parser of the cache, and this filter
+        bike_paths = _thresholds(bike_paths, BikePathOptions)
+        bus_ways = _thresholds(bus_ways, BikePathOptions)
+        roundabouts = _thresholds(roundabouts, RoundaboutOptions)
+        dual_carriageways = _thresholds(dual_carriageways, DualCarriagewayOptions)
+        tramways = _thresholds(tramways, TramwayOptions)
+        steps = {
+            "bike_paths": bike_paths,
+            "bus_ways": bus_ways,
+            "roundabouts": roundabouts,
+            "dual_carriageways": dual_carriageways,
+            "tramways": tramways,
+        }
+
+        # provenance: the source and parser of the cache, and this filter with all its
+        # thresholds
         self.provenance = filter_provenance(
             self.data.attrs.get("provenance"),
             schema,
@@ -207,11 +232,7 @@ class BDTopoFilter(BDTopoData):
                 "components": components,
                 "length": length,
                 "merge_arcs": merge_arcs,
-                "bike_paths": bike_paths,
-                "bus_ways": bus_ways,
-                "roundabouts": roundabouts,
-                "dual_carriageways": dual_carriageways,
-                "tramways": tramways,
+                **{x: False if y is None else asdict(y) for x, y in steps.items()},
             },
         )
 
@@ -277,28 +298,21 @@ class BDTopoFilter(BDTopoData):
 
         # dedicated bike paths along a road become bike lanes of the road
         if bike_paths:
-            options = bike_paths if isinstance(bike_paths, dict) else {}
-            self.transfer_bike_paths(BikePathOptions(**options))
+            self.transfer_bike_paths(bike_paths)
 
         # roads reserved to buses along a road become bus lanes of the road
         if bus_ways:
-            options = bus_ways if isinstance(bus_ways, dict) else {}
-            self.transfer_bus_ways(BikePathOptions(**options))
+            self.transfer_bus_ways(bus_ways)
 
         # the two one way branches between a road and a roundabout become one arc
         if roundabouts:
-            options = roundabouts if isinstance(roundabouts, dict) else {}
-            self.merge_roundabout_branches(RoundaboutOptions(**options))
+            self.merge_roundabout_branches(roundabouts)
 
         # the two carriageways of a dual carriageway road move to their middle line
         if dual_carriageways:
-            options = dual_carriageways if isinstance(dual_carriageways, dict) else {}
-            self.merge_dual_carriageways(DualCarriagewayOptions(**options))
+            self.merge_dual_carriageways(dual_carriageways)
             if roundabouts:
-                options = roundabouts if isinstance(roundabouts, dict) else {}
-                self.merge_roundabout_branches(
-                    RoundaboutOptions(**options), step="roundabouts_2"
-                )
+                self.merge_roundabout_branches(roundabouts, step="roundabouts_2")
         if DUAL_COLUMN not in self.data:
             self.data[DUAL_COLUMN] = empty_dual_column(len(self.data), self.data.index)
 
@@ -320,8 +334,7 @@ class BDTopoFilter(BDTopoData):
         self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
 
         if tramways:
-            options = tramways if isinstance(tramways, dict) else {}
-            self.add_tramways(TramwayOptions(**options))
+            self.add_tramways(tramways)
         else:
             for name in self.schema.tramway:
                 self.data[name] = no_lanes(self.data.index)

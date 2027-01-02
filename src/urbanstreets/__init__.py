@@ -5,6 +5,7 @@ from .filter import BDTopoFilter
 from .ground import Ground
 from .junctions import JunctionOptions
 from .logs import LOGGER, report
+from .options import BDTopoOptions, RightOfWayOptions
 from .parser import BDTopoParser
 from .schema import BDTopoRouteSchema
 from .split import split_linear
@@ -12,10 +13,12 @@ from .streets import Streets
 
 __all__ = [
     "BDTopoFilter",
+    "BDTopoOptions",
     "BDTopoParser",
     "BDTopoRouteSchema",
     "Ground",
     "JunctionOptions",
+    "RightOfWayOptions",
     "Streets",
     "inspection",
     "report",

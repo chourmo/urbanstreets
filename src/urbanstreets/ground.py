@@ -1,7 +1,7 @@
 """Limit of the ground of the streets in images, where the facades do not tell it."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Protocol
 
 import geometryhelpers as gh
@@ -163,6 +163,13 @@ class Ground:
     private: gpd.GeoSeries | gpd.GeoDataFrame | None = field(
         default=None, repr=False, compare=False
     )
+
+    @property
+    def thresholds(self) -> dict:
+        """The classes and the thresholds, as simple values"""
+        names = [x.name for x in fields(self) if x.name not in ("images", "private")]
+        res = {x: getattr(self, x) for x in names}
+        return res | {"classes": list(self.classes)}
 
     def __post_init__(self) -> None:
         images = self.images

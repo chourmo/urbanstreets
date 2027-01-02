@@ -31,6 +31,13 @@ from a BD TOPO geopackage are marked **output**.
 - **output** Right-of-way: a bike lane painted on the road (Bande) widens the minimum of
   its side by 1.5 m, as the other bike lanes: the carriageway width of the BD TOPO does
   not count them.
+- Options in one object: `BDTopoOptions` for the parser and the filter,
+  `RightOfWayOptions` for the right-of-way (`options` of `add_right_of_way`,
+  `refine_right_of_way` and `right_of_way`). Both are read from a TOML file
+  (`from_toml`) or from a network already computed (`from_file`), and written with all
+  their default values by `to_toml`. The former arguments still work.
+- The provenance has all the thresholds of the filter and of the right-of-way, not only
+  those that were set.
 - New options of the trams: `tramways` of `BDTopoFilter` (`TramwayOptions`),
   `station_distance` of `BDTopoParser`, `tram_width` (3 m by track) and `tram_beside`
   of the right-of-way, and `tram` of `JunctionOptions`.

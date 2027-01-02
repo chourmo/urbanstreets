@@ -18,6 +18,13 @@ A network is built in two steps, from a BD TOPO geopackage: see
 
 .. autoclass:: BDTopoRouteSchema
 
+All the options of both steps in one object, read from a TOML file or from a network
+already computed:
+
+.. autoclass:: BDTopoOptions
+   :members: from_toml, from_file, to_toml, to_dict, parse, filter
+   :inherited-members:
+
 Bike paths and roads reserved to buses along a road become bike lanes and bus
 lanes of the road (``kind="bus"``), see :doc:`steps`:
 
@@ -72,6 +79,10 @@ Using the network
    :exclude-members: source, target, acces_vl, acces_velo, acces_transit,
       acces_pieton, dir_vl, dir_velo, dir_transit, dir_pieton, vitesse_vl,
       urbain
+
+.. autoclass:: RightOfWayOptions
+   :members: from_toml, from_file, to_toml, to_dict, widths, make_ground
+   :inherited-members:
 
 .. autoclass:: JunctionOptions
 

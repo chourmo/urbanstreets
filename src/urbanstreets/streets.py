@@ -17,6 +17,7 @@ from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
+from urbanstreets.options import RightOfWayOptions, chosen_options
 from urbanstreets.rightofway import right_of_way
 from urbanstreets.strokes import strokes
 from urbanstreets.traveltimes import (
@@ -1101,6 +1102,7 @@ class Streets:
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
         ground: Ground | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
         """Polygons of the minimum and maximum right-of-way of the urban streets.
@@ -1173,7 +1175,9 @@ class Streets:
             Images of the land cover, and thresholds. Needs obstacles.
         **widths
             lane_width, bike_widths, bus_width, tram_width and tram_beside, see
-            rightofway.side_minimum. The same ones in all the steps.
+            rightofway.side_minimum. The same ones in all the methods.
+        options : RightOfWayOptions, optional
+            All of gap, opening, junctions and widths, instead of them.
 
         Returns
         -------
@@ -1187,10 +1191,13 @@ class Streets:
             images, ``part_defaut_gauche`` and ``part_defaut_droite`` the share
             bounded by nothing, left at the minimum.
         """
+        used = chosen_options(options, junctions, gap=gap, opening=opening, **widths)
         if obstacles is None and ground is None and has_widths(self):
-            return stored_right_of_way(self, junctions, **widths)
+            return stored_right_of_way(self, used.junctions, **used.widths)
         return right_of_way(
-            self, places, overlap, obstacles, gap, opening, junctions, ground, **widths
+            *(self, places, overlap, obstacles, used.gap, used.opening),
+            *(used.junctions, ground),
+            **used.widths,
         )
 
     def add_right_of_way(
@@ -1202,6 +1209,7 @@ class Streets:
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
         blocks: gpd.GeoDataFrame | gpd.GeoSeries | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> None:
         """Add the widths of the right-of-way on both sides of the axis, and the
@@ -1247,8 +1255,9 @@ class Streets:
         ground : Ground, optional
             Images of the land cover, and thresholds. Given here, they are a little
             more accurate than with refine_right_of_way.
-        gap, opening, junctions, **widths
-            See right_of_way.
+        gap, opening, junctions, options, **widths
+            See right_of_way. They are written in the provenance of the network, see
+            RightOfWayOptions.from_file.
         blocks : geopandas.GeoDataFrame or geopandas.GeoSeries, optional
             Polygons of the cadastral blocks, parcels that touch each other, in the CRS
             of the streets. Without the parcels that are streets, and with those of the
@@ -1261,10 +1270,8 @@ class Streets:
         >>> streets.to_parquet("streets.parquet")  # doctest: +SKIP
         >>> polygons = streets.right_of_way()  # doctest: +SKIP
         """
-        add_right_of_way(
-            *(self, obstacles, places, ground, gap, opening, junctions, blocks),
-            **widths,
-        )
+        used = chosen_options(options, junctions, gap=gap, opening=opening, **widths)
+        add_right_of_way(self, obstacles, places, ground, used, blocks)
 
     def refine_right_of_way(
         self,
@@ -1273,6 +1280,7 @@ class Streets:
         *,
         previous: tuple["Streets", "Streets"] | None = None,
         changed: gpd.GeoSeries | gpd.GeoDataFrame | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> None:
         """Replace the widths of add_right_of_way by the end of the ground in images,
@@ -1299,7 +1307,7 @@ class Streets:
         changed : geopandas.GeoSeries or geopandas.GeoDataFrame, optional
             With previous, where the images or the private land of ground changed: the
             streets closer than ``ground.reach`` are read too.
-        **widths
+        options, **widths
             The ones of add_right_of_way.
 
         Examples
@@ -1310,7 +1318,8 @@ class Streets:
         >>> old = tuple(Streets.from_parquet(x) for x in names)  # doctest: +SKIP
         >>> streets.refine_right_of_way(ground, previous=old)  # doctest: +SKIP
         """
-        refine_right_of_way(self, ground, junctions, previous, changed, **widths)
+        used = chosen_options(options, junctions, **widths)
+        refine_right_of_way(self, ground, used, previous, changed)
 
     def limit_lines(self) -> gpd.GeoDataFrame:
         """Limits of the right-of-way as lines, from the columns of

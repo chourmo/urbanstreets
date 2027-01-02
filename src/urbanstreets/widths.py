@@ -293,11 +293,13 @@ def _settle(
     return pd.concat(parts, ignore_index=True), np.r_[settled.squares, squares]
 
 
-def _add_step(streets, name: str, ground: Ground | None) -> None:
-    images = 0 if ground is None else len(ground.images)
-    values = {"images": images}
-    if ground is not None and ground.land is not None:
-        values["private"] = len(ground.land.caster)
+def _add_step(streets, name: str, ground: Ground | None, options: dict) -> None:
+    """Write a step in the provenance, with its options and the thresholds of ground"""
+    values = {"images": 0 if ground is None else len(ground.images)} | options
+    if ground is not None:
+        values["ground"] = ground.thresholds
+        if ground.land is not None:
+            values["private"] = len(ground.land.caster)
     streets.attrs = add_step(streets.attrs, name, values)
 
 
@@ -306,13 +308,12 @@ def add_right_of_way(
     obstacles: gpd.GeoDataFrame,
     places: gpd.GeoDataFrame | None,
     ground: Ground | None,
-    gap: float,
-    opening: float,
-    junctions: JunctionOptions | None,
+    options,
     blocks: gpd.GeoDataFrame | gpd.GeoSeries | None = None,
-    **widths,
 ) -> None:
-    """Add the widths of the right-of-way and the squares"""
+    """Add the widths of the right-of-way and the squares, options are
+    RightOfWayOptions"""
+    widths = options.widths
     data = streets.data
     measured = right_of_way_streets(streets)
     bounds = obstacles
@@ -328,9 +329,9 @@ def add_right_of_way(
         places,
         True,
         bounds,
-        gap,
-        opening,
-        junctions,
+        options.gap,
+        options.opening,
+        options.junctions,
         ground,
         straight=True,
         **widths,
@@ -344,7 +345,9 @@ def add_right_of_way(
         )
     _set_widths(streets, parts)
     _set_squares(streets, squares, measured)
-    _add_step(streets, "add_right_of_way", ground)
+    values = options.to_dict()
+    del values["ground"]
+    _add_step(streets, "add_right_of_way", ground, values)
     logger.info(
         "right of way: widths of %d streets, %d squares",
         streets.data[list(WIDTH_COLUMNS.values())].notna().any(axis=1).sum(),
@@ -409,12 +412,12 @@ def _refined_parts(
 def refine_right_of_way(
     streets,
     ground: Ground,
-    junctions: JunctionOptions | None,
+    options,
     previous: tuple | None = None,
     changed: gpd.GeoSeries | gpd.GeoDataFrame | None = None,
-    **widths,
 ) -> None:
-    """Replace the widths by those read in the images"""
+    """Replace the widths by those read in the images, options are RightOfWayOptions"""
+    junctions, widths = options.junctions, options.widths
     stored, states = stored_widths(streets), stored_states(streets)
     _estimated_only(streets, "the network")
     if previous is None:
@@ -430,7 +433,7 @@ def refine_right_of_way(
     arcs = stored.parts["arc"]
     parts = pd.concat([parts, stored.parts[~arcs.isin(parts["arc"])]])
     _set_widths(streets, _with_settled(parts, states))
-    _add_step(streets, "refine_right_of_way", ground)
+    _add_step(streets, "refine_right_of_way", ground, {})
 
 
 def stored_right_of_way(

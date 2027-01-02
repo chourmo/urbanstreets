@@ -157,6 +157,17 @@ print(drawn["emprise"].value_counts())
 - `place_id`: the square the street is in;
 - `emprise_place`: the polygon of the square, on one of its streets only.
 
+The widths of the lanes and the thresholds are the same in all these methods: put them
+in `RightOfWayOptions`, which a TOML file or a former network can give too, with
+`from_toml` and `from_file`.
+
+```py
+options = us.RightOfWayOptions(tram_width=3.2, ground={"classes": [3, 5]})
+streets.add_right_of_way(obstacles, places=places, options=options)
+streets.refine_right_of_way(options.make_ground(cover), options=options)
+drawn = streets.right_of_way(options=options)
+```
+
 The polygons are `"reelle"`, `"carrefour"` and `"place"`. They are simpler than the
 ones drawn with the obstacles, and cover the corners of buildings that enter the
 right-of-way.

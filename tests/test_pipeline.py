@@ -54,6 +54,7 @@ import shapely
 
 from urbanstreets import (
     BDTopoFilter,
+    BDTopoOptions,
     BDTopoParser,
     BDTopoRouteSchema,
     Streets,
@@ -855,17 +856,12 @@ def test_provenance(filtered, parsed, streets_file):
     assert parser["parameters"]["rural"] is False
     assert parser["parameters"]["schema"] == {}
     assert filter_["name"] == "filter"
-    assert filter_["parameters"] == {
-        "components": 0,
-        "length": 1000,
-        "merge_arcs": True,
-        "bike_paths": True,
-        "bus_ways": True,
-        "roundabouts": True,
-        "dual_carriageways": True,
-        "tramways": True,
-        "schema": {},
-    }
+    # all the thresholds
+    default = BDTopoOptions().to_dict()
+    parameters = filter_["parameters"]
+    assert parameters == {x: default[x] for x in parameters}
+    assert parameters["roundabouts"]["max_length"] == 100
+    assert BDTopoOptions.from_file(streets_file) == BDTopoOptions()
     assert parsed.attrs["provenance"]["sources"] == prov["sources"]
     assert parsed.attrs["provenance"]["steps"] == [parser]
     # in the file: the provenance key of the Parquet metadata, read by
