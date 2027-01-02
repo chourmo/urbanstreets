@@ -39,7 +39,7 @@ from urbanstreets.roundabouts import (
     merge_roundabout_branches,
 )
 from urbanstreets.schema import BDTopoRouteSchema
-from urbanstreets.tramways import tram_lanes
+from urbanstreets.tramways import TramwayOptions, no_lanes, tram_lanes
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
     align_arrow,
@@ -113,6 +113,10 @@ class BDTopoFilter(BDTopoData):
         sets the thresholds, as the fields of DualCarriagewayOptions, such as
         ``{"max_distance": 30}``. With roundabouts, the branches left at the ends
         of the carriageways are merged by a second pass (step roundabouts_2).
+    tramways : bool or dict, default True
+        Describe the trams on the streets they run along, see add_tramways; a dict
+        sets the thresholds, as the fields of TramwayOptions, such as
+        ``{"max_distance": 15}``. The trams stay arcs of the network.
     inspect : bool, default False
         Keep a table of each merging step in ``inspection``: its candidates,
         merged or refused with the reason, and the arcs it dropped and added,
@@ -164,6 +168,7 @@ class BDTopoFilter(BDTopoData):
         bus_ways: bool | dict = True,
         roundabouts: bool | dict = True,
         dual_carriageways: bool | dict = True,
+        tramways: bool | dict = True,
         inspect: bool = False,
     ):
         start = time.perf_counter()
@@ -206,6 +211,7 @@ class BDTopoFilter(BDTopoData):
                 "bus_ways": bus_ways,
                 "roundabouts": roundabouts,
                 "dual_carriageways": dual_carriageways,
+                "tramways": tramways,
             },
         )
 
@@ -313,7 +319,12 @@ class BDTopoFilter(BDTopoData):
         # unnamed loops that cars cannot use
         self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
 
-        self.add_tramways()
+        if tramways:
+            options = tramways if isinstance(tramways, dict) else {}
+            self.add_tramways(TramwayOptions(**options))
+        else:
+            for name in self.schema.tramway:
+                self.data[name] = no_lanes(self.data.index)
 
         # the parts of the BD TOPO arcs cut by the merging steps share a cleabs
         self.set_unique_cleabs()
@@ -951,11 +962,11 @@ class BDTopoFilter(BDTopoData):
             self.data = pd.concat([self.data, rail], ignore_index=True)
         self.logger.info("add_railways: %d arcs", len(railways))
 
-    def add_tramways(self) -> None:
+    def add_tramways(self, options: TramwayOptions | None = None) -> None:
         """Describe the trams on the streets they run along, see
         urbanstreets.tramways.tram_lanes. Without the merge of the arcs, there is no
         lineaire column: only the longest part of each arc is kept."""
-        lanes, rules = tram_lanes(self.data, self.schema)
+        lanes, rules = tram_lanes(self.data, self.schema, options)
         for name, values in lanes.items():
             self.data[name] = values
         if self.schema.lineaire in self.data:

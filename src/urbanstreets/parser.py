@@ -14,7 +14,7 @@ from pandas.api.types import is_string_dtype
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.provenance import parser_provenance
-from urbanstreets.railways import TEXT, cut_at_stations, is_railway
+from urbanstreets.railways import STATION_DISTANCE, TEXT, cut_at_stations, is_railway
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     PARK,
@@ -66,6 +66,8 @@ class BDTopoParser(BDTopoData):
     metadata : bool, default False
         Add the metadata columns: dates, sources, acquisition methods and
         precisions, ``fictif``.
+    station_distance : float, default 30
+        Farthest station of the railways that it cuts, in metres.
 
     Attributes
     ----------
@@ -94,6 +96,7 @@ class BDTopoParser(BDTopoData):
         tolerance: int = 0,
         rural: bool = False,
         metadata: bool = False,
+        station_distance: float = STATION_DISTANCE,
     ):
         start = time.perf_counter()
         self.path = path
@@ -101,12 +104,17 @@ class BDTopoParser(BDTopoData):
         self.provenance = parser_provenance(
             path,
             schema,
-            {"tolerance": tolerance, "rural": rural, "metadata": metadata},
+            {
+                "tolerance": tolerance,
+                "rural": rural,
+                "metadata": metadata,
+                "station_distance": station_distance,
+            },
         )
 
         # Load routes from bdtopo
         self.data = self._roads_from_gpkg(rural, metadata)
-        self.data = self._add_railways(self.data)
+        self.data = self._add_railways(self.data, station_distance)
         self.unknown_altitudes()
 
         # Convert values
@@ -354,7 +362,9 @@ class BDTopoParser(BDTopoData):
 
         return gdf
 
-    def _add_railways(self, roads: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    def _add_railways(
+        self, roads: gpd.GeoDataFrame, station_distance: float
+    ) -> gpd.GeoDataFrame:
         """The roads, then the railways in service, cut at the stations, with the
         columns of the roads that exist for them"""
         sc = self.schema
@@ -393,7 +403,8 @@ class BDTopoParser(BDTopoData):
         zones["gare"] = zones["toponyme"].fillna(zones["nature"])
         zones["kind"] = zones["nature"].map(sc.station_natures)
         zones = zones.explode("kind", ignore_index=True)
-        rail = cut_at_stations(rail, rail["nature"].to_numpy(object), zones)
+        kinds = rail["nature"].to_numpy(object)
+        rail = cut_at_stations(rail, kinds, zones, station_distance)
         ends = rail[stations].notna().to_numpy().sum()
         self.logger.info(
             "railways: %d arcs, cut into %d at the stations, %d ends at a station",

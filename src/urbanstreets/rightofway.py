@@ -23,6 +23,7 @@ from urbanstreets.facades import facade_distances, links, right_of_way_streets
 from urbanstreets.geometry import (
     CRUMB,
     MIN_AREA,
+    SLIT,
     THREADS,
     attached_parts,
     closed,
@@ -53,6 +54,7 @@ from urbanstreets.junctions import (
 )
 from urbanstreets.squares import absorb, join_around_buildings, square_polygons
 from urbanstreets.steps import step_intervals
+from urbanstreets.tramways import TRAM_WIDTH
 from urbanstreets.utils import (
     MAIN_STREET,
     PLACE_NAME,
@@ -74,6 +76,8 @@ BIKE_OUTSIDE = ("Piste", "Mixte", "Voie verte")
 BESIDE = 5.0
 # distance to a drawn square under which an axis is in it, in metres
 SQUARE_MARGIN = 5.0
+# a tram ends at a polygon at most at this distance, in metres
+TOUCH = 0.5
 # largest hole filled in the polygons drawn from the stored widths, in m²
 HOLE = 20.0
 # farther than the widths, no street changes a roundabout, in metres
@@ -163,7 +167,8 @@ def side_minimum(
     lane_width: float = 3.0,
     bike_widths: dict | None = None,
     bus_width: float = 3.5,
-    tram_width: float = 3.0,
+    tram_width: float = TRAM_WIDTH,
+    tram_beside: float = BESIDE,
 ) -> dict[int, tuple[np.ndarray, np.ndarray]]:
     """Minimum width of each side of the streets, 1 for the left and -1 for the right,
     and whether the side is one of the street: a dual carriageway only has the side of
@@ -173,7 +178,7 @@ def side_minimum(
     without a width, 3 m by default), and the bike and bus lanes which do not go farther
     than BESIDE beyond it: a lane farther away is left out. bike_widths are the widths
     by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus lane. A
-    tram counts when its near edge is within BESIDE, tram_width for each track."""
+    tram counts when its near edge is within tram_beside, tram_width for each track."""
     data = streets.data
     bike_widths = BIKE_WIDTHS if bike_widths is None else bike_widths
     width = carriageway_width(data, lane_width)
@@ -202,14 +207,14 @@ def side_minimum(
         )
         bus = _struct(data, f"voie_bus_{lane}", ["decalage"])["decalage"]
         bus_edge = bus.astype("float64").to_numpy() + bus_width / 2
-        limit = mini + BESIDE
+        limit, near = mini + BESIDE, mini + tram_beside
         for edge in (cycle_edge, bus_edge):
             mini = np.fmax(mini, np.where(edge <= limit, edge, np.nan))
         # a tram is wider than the other lanes: its near edge tells if it is beside
         tram = _struct(data, f"tramway_{lane}", ["voies", "decalage"]).astype("float64")
         axis, half = tram["decalage"].to_numpy(), tram["voies"] * tram_width / 2
         half = half.to_numpy()
-        mini = np.fmax(mini, np.where(axis - half <= limit, axis + half, np.nan))
+        mini = np.fmax(mini, np.where(axis - half <= near, axis + half, np.nan))
         res[side] = mini, ~(is_dual & (traffic != side))
     return res
 
@@ -944,5 +949,82 @@ def draw_stored(
             values = data[name].iloc[rows].reset_index(drop=True)
             res[name] = values.reindex(range(sum(size)))
     res = gpd.GeoDataFrame(res, geometry=np.concatenate(shapes), crs=data.crs)
-    res = res[~(res.geometry.isna() | res.geometry.is_empty)]
-    return res.reset_index(drop=True)
+    res = res[~(res.geometry.isna() | res.geometry.is_empty)].reset_index(drop=True)
+    longest = (junctions or JunctionOptions()).tram
+    return _with_trams(streets, res, widths.get("tram_width", TRAM_WIDTH), longest)
+
+
+def _tram_bands(
+    streets, polygons: gpd.GeoSeries, width: float, longest: float
+) -> gpd.GeoSeries:
+    """Bands around the trams on the ground between two polygons, as in the turns: up
+    to longest, in metres, with width for each track"""
+    data = streets.data
+    none = gpd.GeoSeries([], crs=data.crs)
+    columns = {"nature_detaillee", "nombre_de_voies", "position_par_rapport_au_sol"}
+    if not columns <= set(data) or not len(polygons) or longest <= 0:
+        return none
+    trams = data["nature_detaillee"].eq("Tramway").fillna(False).to_numpy(bool)
+    trams = data[trams].reset_index(drop=True)
+    if not len(trams):
+        return none
+    parts = intervals(trams, "position_par_rapport_au_sol")
+    parts = parts[pd.to_numeric(parts["value"]).fillna(0).eq(0)].reset_index(drop=True)
+    lines = trams.geometry.force_2d().iloc[parts["arc"]].reset_index(drop=True)
+    lines = gh.line_substrings(lines, parts["start"], parts["end"])
+    left = gh.remove_polygons(lines, polygons, threads=THREADS).dropna()
+    left = shapely.get_parts(shapely.line_merge(shapely.union_all(left.to_numpy())))
+    left = left[(shapely.length(left) > 1) & (shapely.length(left) <= longest)]
+    tree = shapely.STRtree(polygons.to_numpy())
+    for end in (0, -1):
+        at, _ = tree.query(shapely.get_point(left, end), "dwithin", distance=TOUCH)
+        left = left[np.unique(at)]
+    if not len(left):
+        return none
+    arc = shapely.STRtree(trams.geometry.to_numpy()).nearest(
+        shapely.line_interpolate_point(left, 0.5, normalized=True)
+    )
+    tracks = trams["nombre_de_voies"].astype("float64").fillna(1).clip(1)
+    half = tracks.to_numpy(float)[arc] * width / 2
+    # the round ends fill the corners between a band and the polygons
+    bands = gpd.GeoSeries(shapely.buffer(left, half), crs=data.crs)
+    near = bands.sindex.query(bands, "dwithin", distance=2 * TOUCH)
+    bands = gh.union_by_group(bands, components(*near, len(bands)), THREADS)
+    bands = gpd.GeoSeries(closed(bands.to_numpy()), crs=data.crs)
+    return gh.remove_polygons(bands, polygons, threads=THREADS)
+
+
+def _with_trams(
+    streets, drawn: gpd.GeoDataFrame, width: float, longest: float
+) -> gpd.GeoDataFrame:
+    """The polygons with the trams between them: in the junction or the square that
+    they touch the most, else in a junction of their own"""
+    bands = _tram_bands(streets, drawn.geometry, width, longest)
+    bands = gpd.GeoSeries(polygonal(bands.to_numpy()), crs=drawn.crs).dropna()
+    bands = bands.reset_index(drop=True)
+    if not len(bands):
+        return drawn
+    shared = np.flatnonzero(drawn["emprise"].isin(["carrefour", "place"]))
+    shapes = drawn.geometry.to_numpy().copy()
+    i, j = shapely.STRtree(shapes[shared]).query(
+        bands.to_numpy(), "dwithin", distance=SLIT
+    )
+    edge = shapely.buffer(bands.to_numpy()[i], SLIT)
+    touch = shapely.area(shapely.intersection(edge, shapes[shared[j]]))
+    pairs = pd.DataFrame({"band": i, "row": shared[j], "touch": touch})
+    pairs = pairs.sort_values("touch", ascending=False).drop_duplicates("band")
+    for row, band in pairs.groupby("row")["band"]:
+        shapes[row] = shapely.union_all([shapes[row], *bands.iloc[band]])
+    rows = pairs["row"].unique()
+    shapes[rows] = closed(shapes[rows])
+    drawn = drawn.set_geometry(gpd.GeoSeries(shapes, drawn.index, crs=drawn.crs))
+    alone = bands.drop(pairs["band"])
+    if not len(alone):
+        return drawn
+    alone = gpd.GeoDataFrame(
+        {"emprise": "carrefour"}, geometry=alone, index=alone.index
+    )
+    alone = alone.reindex(columns=drawn.columns).astype(
+        {x: t for x, t in drawn.dtypes.items() if x in ("arc", "cleabs", "nom_voie")}
+    )
+    return pd.concat([drawn, alone], ignore_index=True)

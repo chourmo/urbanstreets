@@ -48,6 +48,9 @@ class JunctionOptions:
     setback : float, default 1.5
         A facade this far behind its usual distance is still on the street, at a
         corner.
+    tram : float, default 150
+        Longest tram between two drawn polygons, as in a turn: a band around its axis
+        joins the junction or the square that it touches. 0 for none.
     """
 
     margin: float = 3.0
@@ -57,6 +60,7 @@ class JunctionOptions:
     corner: float = 30.0
     reach: float = 25.0
     setback: float = 1.5
+    tram: float = 150.0
 
 
 def corner_distances(

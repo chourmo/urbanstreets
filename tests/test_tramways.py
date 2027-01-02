@@ -1,16 +1,19 @@
+from types import SimpleNamespace
+
 import geopandas as gpd
 import pandas as pd
 import pyarrow as pa
 import pytest
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 
+from urbanstreets.rightofway import _with_trams
 from urbanstreets.schema import BDTopoRouteSchema
-from urbanstreets.tramways import tram_lanes
+from urbanstreets.tramways import TramwayOptions, tram_lanes
 
 SCHEMA = BDTopoRouteSchema()
 
 
-def lanes(rows, level_rules=None):
+def lanes(rows, level_rules=None, options=None):
     """Left and right trams of the first row, {voies, decalage} and rules; rows are
     (kind, points, tracks, level), or with a name after them. level_rules are the linear
     rules of the level of the last row"""
@@ -40,7 +43,7 @@ def lanes(rows, level_rules=None):
         data[SCHEMA.lineaire] = pd.Series(
             pd.arrays.ArrowExtensionArray(linear), index=data.index
         )
-    values, rules = tram_lanes(data, SCHEMA)
+    values, rules = tram_lanes(data, SCHEMA, options)
     return [
         (None if pd.isna(values[x].iloc[0]) else values[x].iloc[0], rules[x].get(10))
         for x in SCHEMA.tramway
@@ -144,3 +147,60 @@ def test_pedestrian_street():
     assert lanes([named, line])[0][0] == {"voies": 2, "decalage": 6.0}
     assert lanes([foot, line])[0][0] is None
     assert lanes([named, road([(0, 16), (200, 16)]), line])[0][0] is None
+
+
+def drawn_with_tram(points, emprise, tracks=2, level=None, **options):
+    """Areas of two polygons, 40 m apart, with the tram between them"""
+    data = gpd.GeoDataFrame(
+        {
+            "nature_detaillee": ["Tramway"],
+            "nombre_de_voies": pd.array([tracks], "int16[pyarrow]"),
+            "position_par_rapport_au_sol": pd.array([level], "int8[pyarrow]"),
+        },
+        geometry=[LineString(points)],
+        crs=2154,
+    )
+    shapes = [box(-50, -10, 0, 10), box(40, -10, 90, 10)]
+    drawn = gpd.GeoDataFrame({"emprise": emprise}, geometry=shapes, crs=2154)
+    options = {"width": 3.0, "longest": 150.0} | options
+    return _with_trams(SimpleNamespace(data=data), drawn, **options)
+
+
+ACROSS = [(-20, 0), (60, 0)]
+
+
+def test_tram_between_two_junctions():
+    res = drawn_with_tram(ACROSS, ["reelle", "carrefour"])
+    # the band of 6 m joins the junction, the street does not change
+    assert res["emprise"].tolist() == ["reelle", "carrefour"]
+    assert res.area.round().tolist() == [1000, 1240]
+    assert drawn_with_tram(ACROSS, ["reelle", "place"], 1).area[1].round() == 1120
+
+
+def test_tram_between_two_streets_has_its_own_junction():
+    res = drawn_with_tram(ACROSS, ["reelle", "reelle"])
+    assert res["emprise"].tolist() == ["reelle", "reelle", "carrefour"]
+    assert res.area.round().tolist() == [1000, 1000, 240]
+    assert drawn_with_tram(ACROSS, ["reelle"] * 2, width=4.0).area[2].round() == 320
+
+
+@pytest.mark.parametrize(
+    "points, options",
+    [
+        # a dead end, as in a depot
+        ([(-20, 0), (30, 0)], {}),
+        (ACROSS, {"level": -1}),
+        (ACROSS, {"longest": 30.0}),
+        (ACROSS, {"longest": 0.0}),
+    ],
+    ids=["dead end", "tunnel", "long", "none"],
+)
+def test_trams_without_a_band(points, options):
+    res = drawn_with_tram(points, ["reelle", "carrefour"], **options)
+    assert res.area.tolist() == [1000, 1000]
+
+
+def test_thresholds_of_the_trams():
+    rows = [road(), tram([(0, 12), (200, 12)])]
+    assert lanes(rows)[0][0] == {"voies": 2, "decalage": 12.0}
+    assert lanes(rows, options=TramwayOptions(max_distance=10))[0][0] is None

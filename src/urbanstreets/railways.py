@@ -26,7 +26,10 @@ def is_railway(data: pd.DataFrame, schema: BDTopoRouteSchema) -> np.ndarray:
 
 
 def _station_cuts(
-    lines: gpd.GeoSeries, kinds: np.ndarray, stations: gpd.GeoDataFrame
+    lines: gpd.GeoSeries,
+    kinds: np.ndarray,
+    stations: gpd.GeoDataFrame,
+    distance: float,
 ) -> pd.DataFrame:
     """Position of the stations along the lines of their kind: one row by station
     and line, with ``row``, ``position``, ``at`` (0 or 1 at an end of the line, 0.5
@@ -34,7 +37,7 @@ def _station_cuts(
     geoms = lines.to_numpy()
     zones = stations.geometry.to_numpy()
     zone, row = shapely.STRtree(geoms).query(
-        zones, predicate="dwithin", distance=STATION_DISTANCE
+        zones, predicate="dwithin", distance=distance
     )
     same = kinds[row] == stations["kind"].to_numpy(object)[zone]
     zone, row = zone[same], row[same]
@@ -56,7 +59,10 @@ def _station_cuts(
 
 
 def cut_at_stations(
-    data: gpd.GeoDataFrame, kinds: np.ndarray, stations: gpd.GeoDataFrame
+    data: gpd.GeoDataFrame,
+    kinds: np.ndarray,
+    stations: gpd.GeoDataFrame,
+    distance: float = STATION_DISTANCE,
 ) -> gpd.GeoDataFrame:
     """Cut the railways where they meet the stations of their kind.
 
@@ -70,6 +76,8 @@ def cut_at_stations(
         Kind of each railway, compared to the one of the stations.
     stations : geopandas.GeoDataFrame
         Stations, with their ``kind`` and name (``gare``).
+    distance : float, default 30
+        Farthest station from the railways, in metres.
 
     Returns
     -------
@@ -78,7 +86,7 @@ def cut_at_stations(
         ``gare_debut`` and ``gare_fin``, NA without station.
     """
     data = data.reset_index(drop=True)
-    cuts = _station_cuts(data.geometry, kinds, stations)
+    cuts = _station_cuts(data.geometry, kinds, stations, distance)
     inside = cuts[cuts["at"] == 0.5].drop_duplicates(["row", "position"])
     parts = gh.split_lines(data.geometry, inside["row"], inside["position"])
     line = parts["line"].to_numpy("int64")

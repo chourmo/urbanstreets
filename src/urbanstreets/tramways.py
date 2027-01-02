@@ -4,6 +4,8 @@ The tram stays an arc of its own, see urbanstreets.railways: the street only get
 number of tracks and its distance, to share the width of the street.
 """
 
+from dataclasses import dataclass
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -16,16 +18,37 @@ from urbanstreets.split import _find, _flat_rules
 from urbanstreets.thresholds import CUT_SNAP, MIN_LENGTH
 from urbanstreets.utils import linear_rules, longest_rows, to_arrow
 
-# a tram belongs to the nearest street within this distance, in meters, if they are
-# parallel, in degrees; points are compared every STEP meters
-DISTANCE = 20.0
-ANGLE = 20.0
+# points of a tram compared to the streets every STEP meters
 STEP = 5.0
-# a tram closer than this distance to the axis of the street is in its middle
-MIDDLE = 1.5
+# width of a track with its share of the platform, in meters
+TRAM_WIDTH = 3.0
 
 FIELDS = {"voies": "int16[pyarrow]", "decalage": "float64[pyarrow]"}
 TRAM_TYPE = pa.struct([("voies", pa.int16()), ("decalage", pa.float64())])
+
+
+@dataclass(frozen=True)
+class TramwayOptions:
+    """Thresholds of the trams described on the streets.
+
+    Parameters
+    ----------
+    max_distance : float, default 20
+        Farthest street from a tram, in metres: the nearest one gets it.
+    max_angle : float, default 20
+        Largest angle between a tram and its street, in degrees.
+    min_length : float, default 20
+        Shortest part of a tram along a street, in metres. Gaps up to this length do
+        not cut a part.
+    middle : float, default 1.5
+        A tram closer than this to the axis of the street is in its middle, in metres:
+        it does not change side.
+    """
+
+    max_distance: float = 20.0
+    max_angle: float = 20.0
+    min_length: float = MIN_LENGTH
+    middle: float = 1.5
 
 
 def _directions(lines: np.ndarray, position: np.ndarray) -> np.ndarray:
@@ -67,6 +90,7 @@ def _facing(
     tram_rows: np.ndarray,
     road_rows: np.ndarray,
     footway: np.ndarray,
+    options: TramwayOptions,
 ) -> pd.DataFrame:
     """Points of the trams along their nearest parallel road: ``tram``, ``rank`` of the
     point, ``road``, ``position`` on the road and ``offset``, positive on its left. The
@@ -83,7 +107,7 @@ def _facing(
     direction = _directions(trams[tram], along)
 
     at, road = shapely.STRtree(roads).query(
-        points, predicate="dwithin", distance=DISTANCE
+        points, predicate="dwithin", distance=options.max_distance
     )
     position = shapely.line_locate_point(roads[road], points[at])
     part = position / shapely.length(roads[road])
@@ -100,7 +124,7 @@ def _facing(
     res = pd.DataFrame(
         {"point": at, "road": road, "position": position, "offset": offset}
     ).assign(foot=footway[road])
-    res = res[beside & (np.abs(cross) < np.sin(np.radians(ANGLE)))]
+    res = res[beside & (np.abs(cross) < np.sin(np.radians(options.max_angle)))]
     res = res[res["foot"] == res.groupby("point")["foot"].transform("min")]
     distance = res["offset"].abs()
     nearest = distance.groupby(res["point"]).transform("min")
@@ -108,21 +132,23 @@ def _facing(
     return res.assign(tram=tram[res["point"]], rank=rank[res["point"]])
 
 
-def _runs(found: pd.DataFrame, length: np.ndarray) -> pd.DataFrame:
+def _runs(
+    found: pd.DataFrame, length: np.ndarray, options: TramwayOptions
+) -> pd.DataFrame:
     """Parts of the roads along a tram: ``road``, ``tram``, ``start`` and ``end`` in
     meters, and ``offset``"""
     found = found.sort_values(["road", "tram", "rank"], ignore_index=True)
     keys = found[["road", "tram"]].diff().ne(0).any(axis=1)
     # short gaps, as a junction or a small bridge, do not cut a run
-    run = (keys | found["rank"].diff().gt(1 + MIN_LENGTH / STEP)).cumsum()
+    run = (keys | found["rank"].diff().gt(1 + options.min_length / STEP)).cumsum()
     place = found["position"].groupby(run)
     size = place.transform("max") - place.transform("min") + STEP
     road_length = length[found["road"]]
-    keep = (size >= MIN_LENGTH) | (size >= 0.8 * road_length)
+    keep = (size >= options.min_length) | (size >= 0.8 * road_length)
     found, run = found[keep], run[keep]
 
     # a part for each side, the tram may cross the road
-    side = np.where(found["offset"].abs() < MIDDLE, 0, np.sign(found["offset"]))
+    side = np.where(found["offset"].abs() < options.middle, 0, np.sign(found["offset"]))
     part = (run.diff().ne(0) | pd.Series(side, found.index).diff().ne(0)).cumsum()
     res = found.groupby(part).agg(
         road=("road", "first"),
@@ -158,7 +184,9 @@ def _without_overlap(parts: pd.DataFrame) -> pd.DataFrame:
 
 
 def tram_lanes(
-    data: gpd.GeoDataFrame, schema: BDTopoRouteSchema
+    data: gpd.GeoDataFrame,
+    schema: BDTopoRouteSchema,
+    options: TramwayOptions | None = None,
 ) -> tuple[dict[str, pd.Series], dict[str, pd.Series]]:
     """Trams along the streets, for each side.
 
@@ -168,6 +196,8 @@ def tram_lanes(
         The network, with the railways.
     schema : BDTopoRouteSchema
         Names and values of the columns.
+    options : TramwayOptions, optional
+        Thresholds.
 
     Returns
     -------
@@ -175,6 +205,7 @@ def tram_lanes(
         By column (``tramway_gauche``, ``tramway_droit``): the {voies, decalage} of the
         longest part of each arc, and the rules of the arcs where they change.
     """
+    options = options or TramwayOptions()
     nature, kind = data["nature"], data[schema.nature_detaillee]
     tram = nature.eq(schema.ferroviaire) & kind.eq("Tramway")
     trams = np.flatnonzero(tram.fillna(False).to_numpy(bool))
@@ -184,9 +215,9 @@ def tram_lanes(
     footway = footway.to_numpy(bool)
     street = nature.eq("Route").fillna(False).to_numpy(bool)
     roads = np.flatnonzero(street | footway)
-    found = _facing(data, schema, trams, roads, footway[roads])
+    found = _facing(data, schema, trams, roads, footway[roads], options)
     length = shapely.length(data.geometry.to_numpy()[roads])
-    parts = _runs(found, length)
+    parts = _runs(found, length, options)
     tracks = data["nombre_de_voies"].iloc[trams].astype("float64").fillna(1)
     parts["voies"] = tracks.to_numpy(float).clip(1)[parts["tram"]].astype(int)
     parts["id"] = parts["road"]
@@ -218,3 +249,8 @@ def tram_lanes(
             between_key=schema.rule_between,
         )
     return lanes, rules
+
+
+def no_lanes(index: pd.Index) -> pd.Series:
+    """Column of streets without tram"""
+    return pd.Series([pd.NA] * len(index), index, dtype=pd.ArrowDtype(TRAM_TYPE))

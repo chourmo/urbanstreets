@@ -21,7 +21,11 @@ from a BD TOPO geopackage are marked **output**.
 - `Streets.transit_time` has speeds for the railways (`rail_speeds`), stops included.
   `Streets.railways` gives the mask of the railways.
 - Right-of-way: the pedestrian streets with a tram have one, and the minimum of a street
-  has the tram beside it (new option `tram_width`, 3 m by track).
+  has the tram beside it. In the turns, a band around the tram joins the junction or
+  the square that it touches.
+- New options of the trams: `tramways` of `BDTopoFilter` (`TramwayOptions`),
+  `station_distance` of `BDTopoParser`, `tram_width` (3 m by track) and `tram_beside`
+  of the right-of-way, and `tram` of `JunctionOptions`.
 - Right-of-way: `add_right_of_way` with blocks no longer fails on an invalid void, found
   on the whole of Marseille.
 - Format of the files: 0.10.

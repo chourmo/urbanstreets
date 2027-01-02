@@ -39,6 +39,10 @@ between two roundabouts move to their middle line, see :doc:`steps`:
 
 .. autofunction:: urbanstreets.dualcarriageways.merge_dual_carriageways
 
+The trams that run along a street are described on it, see :doc:`steps`:
+
+.. autoclass:: urbanstreets.tramways.TramwayOptions
+
 The defaults of the thresholds that have the same meaning in several steps:
 
 .. automodule:: urbanstreets.thresholds

@@ -1172,7 +1172,8 @@ class Streets:
         ground : Ground, optional
             Images of the land cover, and thresholds. Needs obstacles.
         **widths
-            lane_width, bike_widths and bus_width, see rightofway.side_minimum.
+            lane_width, bike_widths, bus_width, tram_width and tram_beside, see
+            rightofway.side_minimum. The same ones in all the steps.
 
         Returns
         -------

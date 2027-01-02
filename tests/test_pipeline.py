@@ -863,6 +863,7 @@ def test_provenance(filtered, parsed, streets_file):
         "bus_ways": True,
         "roundabouts": True,
         "dual_carriageways": True,
+        "tramways": True,
         "schema": {},
     }
     assert parsed.attrs["provenance"]["sources"] == prov["sources"]
