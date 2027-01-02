@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.22.0 (2027-01-02)
 
 - **output** Railways: the trains, trams, metros and funiculars in service are arcs of
   the network, with the `nature` `"Ferroviaire"` and their kind in `nature_detaillee`
