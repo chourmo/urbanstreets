@@ -14,6 +14,7 @@ from pandas.api.types import is_string_dtype
 
 from urbanstreets.base import BDTopoData
 from urbanstreets.provenance import parser_provenance
+from urbanstreets.railways import STATION_DISTANCE, TEXT, cut_at_stations, is_railway
 from urbanstreets.schema import BDTopoRouteSchema
 from urbanstreets.utils import (
     PARK,
@@ -45,8 +46,10 @@ NO_ALTITUDE = -999.0
 class BDTopoParser(BDTopoData):
     """Read the roads of a BD TOPO geopackage, the first step of a network.
 
-    The ``troncon_de_route`` layer is read, its values are cleaned and the
-    topology is built (``source`` and ``target`` node ids). The result stays in
+    The ``troncon_de_route`` and ``troncon_de_voie_ferree`` layers are read, their
+    values are cleaned and the topology is built (``source`` and ``target`` node
+    ids). The railways are cut at the stations, and never joined to the roads. The
+    result stays in
     memory, for BDTopoFilter; to_parquet saves it to a cache folder.
 
     Parameters
@@ -63,6 +66,8 @@ class BDTopoParser(BDTopoData):
     metadata : bool, default False
         Add the metadata columns: dates, sources, acquisition methods and
         precisions, ``fictif``.
+    station_distance : float, default 30
+        Farthest station of the railways that it cuts, in metres.
 
     Attributes
     ----------
@@ -91,6 +96,7 @@ class BDTopoParser(BDTopoData):
         tolerance: int = 0,
         rural: bool = False,
         metadata: bool = False,
+        station_distance: float = STATION_DISTANCE,
     ):
         start = time.perf_counter()
         self.path = path
@@ -98,11 +104,17 @@ class BDTopoParser(BDTopoData):
         self.provenance = parser_provenance(
             path,
             schema,
-            {"tolerance": tolerance, "rural": rural, "metadata": metadata},
+            {
+                "tolerance": tolerance,
+                "rural": rural,
+                "metadata": metadata,
+                "station_distance": station_distance,
+            },
         )
 
         # Load routes from bdtopo
         self.data = self._roads_from_gpkg(rural, metadata)
+        self.data = self._add_railways(self.data, station_distance)
         self.unknown_altitudes()
 
         # Convert values
@@ -349,6 +361,61 @@ class BDTopoParser(BDTopoData):
         )
 
         return gdf
+
+    def _add_railways(
+        self, roads: gpd.GeoDataFrame, station_distance: float
+    ) -> gpd.GeoDataFrame:
+        """The roads, then the railways in service, cut at the stations, with the
+        columns of the roads that exist for them"""
+        sc = self.schema
+        stations = list(sc.gare)
+        try:
+            fields = pyogrio.read_info(self.path, layer=sc.rail_layer)["fields"]
+        except pyogrio.errors.DataLayerError:
+            self.logger.info("railways: no layer %s", sc.rail_layer)
+            return roads.assign(
+                **{x: pd.array([pd.NA] * len(roads), TEXT) for x in stations}
+            )
+
+        def among(natures):
+            return " AND nature IN ({})".format(", ".join(f"'{x}'" for x in natures))
+
+        columns = [x for x in roads.columns if x in fields]
+        rail = self._read_gpkg(
+            layer=sc.rail_layer,
+            columns=[*columns, "cpx_toponyme"],
+            where=among(sc.rail_natures),
+            use_arrow=True,
+        )
+        count = len(rail)
+        # the numbers of cleabs are unique among all the layers
+        rail["cleabs"] = rail["cleabs"].str.slice(start=len("TRONFERR"))
+        # as the collaborative names of the roads, see fix_names
+        name = rail.pop("cpx_toponyme")
+        rail["nom_collaboratif_gauche"] = rail["nom_collaboratif_droite"] = name
+
+        zones = self._read_gpkg(
+            layer=sc.station_layer,
+            columns=["nature", "toponyme"],
+            where=among(sc.station_natures),
+        )
+        # a station without name is named by its nature
+        zones["gare"] = zones["toponyme"].fillna(zones["nature"])
+        zones["kind"] = zones["nature"].map(sc.station_natures)
+        zones = zones.explode("kind", ignore_index=True)
+        kinds = rail["nature"].to_numpy(object)
+        rail = cut_at_stations(rail, kinds, zones, station_distance)
+        ends = rail[stations].notna().to_numpy().sum()
+        self.logger.info(
+            "railways: %d arcs, cut into %d at the stations, %d ends at a station",
+            count,
+            len(rail),
+            ends,
+        )
+        # the types of the roads
+        types = {x: t for x, t in roads.dtypes.items() if t != "geometry"}
+        rail = rail.reindex(columns=[*roads.columns, *stations]).astype(types)
+        return pd.concat([roads, rail], ignore_index=True)
 
     def restricted_geoms(self, min_area: int = 10000) -> gpd.GeoSeries:
         """Zones where walk is restricted on the paths, read from the geopackage.
@@ -645,10 +712,17 @@ class BDTopoParser(BDTopoData):
     # graph based functions
 
     def set_topology(self, tolerance: float) -> None:
-        """Set topology columns"""
+        """Set topology columns. The railways get nodes of their own: a tram that
+        ends on a road is not joined to it"""
         _s, _t = self.schema.source, self.schema.target
-        geom = self.data.geometry.name
-        _s_df, _t_df = pg.topology(self.data[geom], tolerance=tolerance)
+        geom = self.data.geometry
+        rail = is_railway(self.data, self.schema)
+        _s_df, _t_df = pg.topology(geom[~rail], tolerance=tolerance)
+        if rail.any():
+            first = max(_s_df.max(), _t_df.max()) + 1 if (~rail).any() else 0
+            ends = pg.topology(geom[rail], tolerance=tolerance)
+            _s_df = pd.concat([_s_df, ends[0] + first]).reindex(self.data.index)
+            _t_df = pd.concat([_t_df, ends[1] + first]).reindex(self.data.index)
         self.data.loc[:, _s] = _s_df.astype("int64[pyarrow]")
         self.data.loc[:, _t] = _t_df.astype("int64[pyarrow]")
         nodes = pd.concat([self.data[_s], self.data[_t]]).nunique()

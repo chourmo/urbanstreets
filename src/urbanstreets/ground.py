@@ -1,7 +1,7 @@
 """Limit of the ground of the streets in images, where the facades do not tell it."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Protocol
 
 import geometryhelpers as gh
@@ -12,12 +12,13 @@ import shapely
 
 from urbanstreets.geometry import THREADS, side_shapes, union, without
 from urbanstreets.outlines import Outlines
-from urbanstreets.steps import (
+from urbanstreets.segments import (
     WIDEST,
     right_angles,
-    step_intervals,
-    step_limits,
+    segment_intervals,
+    straight_limits,
     swept,
+    widths_at,
 )
 
 # points read at once, to bound the memory
@@ -162,6 +163,13 @@ class Ground:
     private: gpd.GeoSeries | gpd.GeoDataFrame | None = field(
         default=None, repr=False, compare=False
     )
+
+    @property
+    def thresholds(self) -> dict:
+        """The classes and the thresholds, as simple values"""
+        names = [x.name for x in fields(self) if x.name not in ("images", "private")]
+        res = {x: getattr(self, x) for x in names}
+        return res | {"classes": list(self.classes)}
 
     def __post_init__(self) -> None:
         images = self.images
@@ -527,9 +535,9 @@ def roundabout_polygons(
 def ring_widths(
     lines: np.ndarray, cores: np.ndarray, polygons: np.ndarray, half: np.ndarray
 ) -> pd.DataFrame:
-    """Widths of the outer side of the arcs of roundabouts, as steps, from the core and
-    the polygon of the roundabout of each one and its half carriageway: ``row`` in
-    lines, ``side``, ``start``, ``end`` (from 0 to 1) and ``value``"""
+    """Widths of the outer side of the arcs of roundabouts, as segments, from the core
+    and the polygon of the roundabout of each one and its half carriageway: ``row`` in
+    lines, ``side``, ``start``, ``end`` (from 0 to 1), ``value`` and ``slope``"""
     rays = gh.perpendicular_rays(
         gpd.GeoSeries(lines), 1.0, WIDEST, fit=True, tangent=1.0, geometry=False
     )
@@ -554,13 +562,15 @@ def ring_widths(
     limit = np.zeros(len(kept))
     np.maximum.at(limit, ray[near], shapely.length(pieces[near]))
     limit = np.maximum(limit, half[row])
-    limit = step_limits(
+    limit, part = straight_limits(
         limit, row, position, swept(origin, normal, limit, row), half[row]
     )
     size = shapely.length(lines)
     limits = {"row": row, "side": side, "position": position, "limit": limit}
+    limits["part"] = part
     ends = pd.DataFrame({"begin": 0.0, "stop": size})
-    res = step_intervals(pd.DataFrame(limits), ends)
+    res = segment_intervals(pd.DataFrame(limits), ends)
+    res["slope"] *= size[res["row"].to_numpy()]
     res[["start", "end"]] /= size[res["row"].to_numpy()][:, None]
     return res
 
@@ -582,29 +592,21 @@ def ring_polygons(
     if not len(parts):
         return res
     parts = parts.assign(row=rows.reindex(parts["arc"]).to_numpy(int))
-    parts = parts.sort_values(["row", "side", "start"])
     rays = gh.perpendicular_rays(
         gpd.GeoSeries(lines), 1.0, 1.0, fit=True, tangent=1.0, geometry=False
     )
-    # the width of each ray, whose part starts before it
     size = shapely.length(lines)
-    rays["at"] = np.minimum(rays["position"] / size[rays["row"].to_numpy(int)], 1)
-    rays = pd.merge_asof(
-        rays.astype({"row": int, "side": int}).sort_values("at"),
-        parts[["row", "side", "start", "value"]]
-        .astype({"row": int, "side": int})
-        .sort_values("start"),
-        left_on="at",
-        right_on="start",
-        by=["row", "side"],
-    )
-    rays = rays.dropna(subset="value").sort_values(["row", "side", "at"])
-    group = (rays["row"] * 2 + rays["side"].eq(1)).to_numpy()
+    row, side = rays["row"].to_numpy(int), rays["side"].to_numpy(int)
+    at = np.minimum(rays["position"].to_numpy() / size[row], 1)
+    value, part = widths_at(parts, row, side, at)
+    rays = rays.assign(value=value, part=part, group=row * 2 + (side == 1), at=at)
+    rays = rays.dropna(subset="value").sort_values(["group", "at"])
     axis, facade, group = right_angles(
         rays[["x", "y"]].to_numpy(float),
         rays["value"].to_numpy(float),
         rays[["dx", "dy"]].to_numpy(float),
-        group,
+        rays["group"].to_numpy(),
+        rays["part"].to_numpy(),
     )
     owner, shapes = side_shapes(axis, facade, group)
     owner = number[owner // 2]

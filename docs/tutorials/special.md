@@ -12,6 +12,7 @@ one after the other, in a folder with the geopackage and the file
 | Dual carriageway, road split around an island | `double_chaussee` | `BDTopoFilter` |
 | Bike path along a road | `amenagement_cyclable_gauche`, `amenagement_cyclable_droit` | `BDTopoFilter` |
 | Bus way along a road | `voie_bus_gauche`, `voie_bus_droit` | `BDTopoFilter` |
+| Tram along a road | `tramway_gauche`, `tramway_droit` | `BDTopoFilter` |
 | Street in a square | `place_id` | `Streets.add_right_of_way` |
 | Small island that is a square, island beside a service lane | `ilot_gauche`, `ilot_droit` | `Streets.add_islands` |
 | Service lane and its links to the main street | `contre_allee` | `Streets.add_islands` |

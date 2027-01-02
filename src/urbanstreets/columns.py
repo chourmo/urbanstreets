@@ -19,12 +19,20 @@ _CALCULE = (
 )
 _EMPRISE = (
     "Largeur de l'emprise de la rue à {cote} de la géométrie, depuis l'axe, par "
-    "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
+    "segments ; celle du milieu pour un segment en biais, dont lineaire donne les "
+    "largeurs aux deux bouts ; NA dans un carrefour et sans emprise "
+    "(Streets.add_right_of_way)"
 )
 _ETAT = (
     "Origine de l'emprise à {cote} de la géométrie : estimée (façades et images), "
     "cadastre (îlots), corrigée (limite dessinée) ou validée (estimation "
     "vérifiée), NA sans emprise (Streets.add_right_of_way, Streets.apply_corrections)"
+)
+_TROTTOIR = (
+    "Largeur du trottoir à {cote} de la géométrie, estimée : ce que la chaussée et les "
+    "aménagements laissent de l'emprise, arbres et stationnement compris ; 0 sans "
+    "trottoir, NA si inconnue (emprise à son minimum), dans un carrefour, une place ou "
+    "une rue fermée aux voitures (Streets.add_sidewalks)"
 )
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
@@ -63,6 +71,19 @@ _ADRESSE = (
     "long de l'arc de 0 à 1)"
 )
 
+_TRAMWAY = (
+    "Tramway du côté {cote} de la géométrie, NA sans tramway, sinon {{voies, "
+    "decalage}} : un tramway parallèle à la voie, à 20 m au plus et au même niveau, "
+    "sur la rue la plus proche, à défaut la rue piétonne, "
+    "avec son nombre de voies et la distance de son axe à celui de la voie (m), "
+    "proche de 0 au milieu de la voie ; la plus grande longueur d'un arc, le détail "
+    "dans lineaire. Le tramway est aussi un arc Ferroviaire"
+)
+_GARE = (
+    "Gare ou station {bout} point d'un arc ferroviaire, son nom ou sa nature, NA "
+    "sans gare ; les voies sont coupées aux gares"
+)
+
 _NETWORK = {
     "source": {"description": "Identifiant du nœud de départ de l'arc"},
     "target": {"description": "Identifiant du nœud d'arrivée de l'arc"},
@@ -84,7 +105,10 @@ _NETWORK = {
         "description": "Code INSEE de la commune à droite de l'arc",
         "source_column": "insee_commune_droite",
     },
-    "nature": {"description": "Nature de l'arc (BD TOPO)"},
+    "nature": {
+        "description": "Nature de l'arc (BD TOPO) : Route, Sentier, Maritime ou "
+        "Ferroviaire"
+    },
     "nature_detaillee": {
         "description": "Nature détaillée de l'arc (BD TOPO), dont Rond-point pour "
         "les arcs d'un anneau, Bretelle, Escalier, Piste, Voie verte ou Mixte ; "
@@ -171,6 +195,8 @@ _NETWORK = {
     "amenagement_cyclable_droit": {"description": _AMENAGEMENT.format(cote="droit")},
     "voie_bus_gauche": {"description": _VOIE_BUS.format(cote="gauche")},
     "voie_bus_droit": {"description": _VOIE_BUS.format(cote="droit")},
+    "tramway_gauche": {"description": _TRAMWAY.format(cote="gauche")},
+    "tramway_droit": {"description": _TRAMWAY.format(cote="droit")},
     "double_chaussee": {
         "description": "Double chaussée, NA pour une voie ordinaire, sinon {id, debut, "
         "fin, cote, decalage} : les deux chaussées d'une voie à terre-plein central "
@@ -186,7 +212,8 @@ _NETWORK = {
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "
         "change pas, sinon une liste de règles {valeur, entre: [debut, fin]} "
         "(positions le long de la géométrie, de 0 à 1, en fraction de la longueur "
-        "2D)"
+        "2D) ; pour une emprise en biais, bouts : [valeur au début, valeur à la fin], "
+        "valeur étant celle du milieu"
     },
     "troncons": {
         "description": "Tronçons BD TOPO de l'arc, dans l'ordre : {cleabs, entre: "
@@ -195,6 +222,8 @@ _NETWORK = {
     },
     "adresse_gauche": {"description": _ADRESSE.format(cote="gauche")},
     "adresse_droite": {"description": _ADRESSE.format(cote="droit")},
+    "gare_debut": {"description": _GARE.format(bout="au premier")},
+    "gare_fin": {"description": _GARE.format(bout="au dernier")},
     "geometry": {"description": "Géométrie de l'arc"},
     "bbox": {
         "description": "Emprise de la géométrie (GeoParquet 1.1), pour lire une "
@@ -214,6 +243,14 @@ STREETS_COLUMNS = {
     },
     "etat_emprise_gauche": {"description": _ETAT.format(cote="gauche") + _LINEAIRE},
     "etat_emprise_droite": {"description": _ETAT.format(cote="droite") + _LINEAIRE},
+    "trottoir_gauche": {
+        "description": _TROTTOIR.format(cote="gauche") + _LINEAIRE,
+        "unit": "dm",
+    },
+    "trottoir_droit": {
+        "description": _TROTTOIR.format(cote="droite") + _LINEAIRE,
+        "unit": "dm",
+    },
     "place_id": {
         "description": "Identifiant de la place qui contient la plus grande partie "
         "de l'arc : le cleabs de l'arc qui porte son polygone, NA hors d'une place "

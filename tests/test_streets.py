@@ -124,7 +124,7 @@ def test_parquet_keeps_attrs(streets, tmp_path):
 
 def test_unknown_mode(streets):
     with pytest.raises(ValueError, match="not supported"):
-        streets.modal_access("train")
+        streets.modal_access("plane")
 
 
 # -------------------------------------------------------------------------------------

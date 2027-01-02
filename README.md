@@ -73,6 +73,7 @@ In a notebook, `logging.basicConfig(level=logging.INFO)` shows them instead.
 | `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton` | `True` one way along the geometry, `False` against it, NA both ways |
 | `vitesse_moyenne_vl`, `nombre_de_voies`, `largeur_de_chaussee`, `restriction`… | car speed, lanes, width, restrictions of size and weight |
 | `amenagement_cyclable_*`, `voie_bus_*` | bike lane and bus lane of each side, with the bike paths and bus ways that ran along the road |
+| `tramway_*` | tram along the road, on each side: number of tracks and distance to the axis |
 | `double_chaussee` | section, side and offset of a carriageway moved to the middle line of its road |
 | `lineaire` | details of the values that change along a merged arc |
 
@@ -182,7 +183,7 @@ Each sub-arc gets the values of the rules that cover it, its part of the geometr
 
 ### Using the network
 
-`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"vae"` (electric bikes, on the streets of bikes), `"tc"` (transit) and `"walk"`:
+`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"vae"` (electric bikes, on the streets of bikes), `"walk"` and `"tc"` (transit), made of `"bus"`, `"train"`, `"tramway"`, `"metro"` and `"funiculaire"`:
 
 ```python
 from urbanstreets import Streets

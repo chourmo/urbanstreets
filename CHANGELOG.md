@@ -4,6 +4,60 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.22.0 (2027-01-02)
+
+- **output** Railways: the trains, trams, metros and funiculars in service are arcs of
+  the network, with the `nature` `"Ferroviaire"` and their kind in `nature_detaillee`
+  (Train, LGV, Voie de service, Tramway, Métro, Funiculaire). They are cut at the
+  stations, whose names are in the new columns `gare_debut` and `gare_fin`, and never
+  merged through them. They have no node in common with the streets, which do not
+  change. They are kept whatever the size of their component.
+- **output** A tram that runs along a street or a pedestrian street, at most 20 m from
+  it, is described on the street: new columns `tramway_gauche` and `tramway_droit`
+  {voies, decalage}, with the details in `lineaire`. The tram stays an arc too.
+- **Breaking** `"tc"` has the railways with passengers too. Use the new mode `"bus"` for
+  the streets alone; `"train"`, `"tramway"`, `"metro"` and `"funiculaire"` are the other
+  parts of `"tc"`.
+- `Streets.transit_time` has speeds for the railways (`rail_speeds`), stops included.
+  `Streets.railways` gives the mask of the railways.
+- Right-of-way: the pedestrian streets with a tram have one, and the minimum of a street
+  has the tram beside it. In the turns, a band around the tram joins the junction or
+  the square that it touches.
+- **output** Right-of-way: the limits of the streets are straight segments, parallel to
+  the street or slanted, instead of steps only. A slanted segment has its widths at both
+  ends in the new field `bouts` of its rule in `lineaire`; `valeur` is the one of its
+  middle. Widths are no longer rounded to 0.5 m. On 65 places of Marseille drawn by
+  hand, the share of the limits at most 0.5 m from the drawing goes from 44 to 46 %.
+- **output** Right-of-way: a bike lane painted on the road (Bande) widens the minimum of
+  its side by 1.5 m, as the other bike lanes: the carriageway width of the BD TOPO does
+  not count them.
+- New method `Streets.balance_right_of_way`, to call last: it reduces a side much wider
+  than the other one, which is private land open on the street. The space beyond the
+  carriageway and the lanes is at most 4 times the one of the other side, and 5 m are
+  always left (`side_ratio` and `side_floor` of `RightOfWayOptions`).
+- New method `Streets.add_sidewalks`: estimated widths of the sidewalks, in the columns
+  `trottoir_gauche` and `trottoir_droit`, what the carriageway and the lanes leave of the
+  right-of-way. 0 is no sidewalk, NA is not known.
+- Options in one object: `BDTopoOptions` for the parser and the filter,
+  `RightOfWayOptions` for the right-of-way (`options` of `add_right_of_way`,
+  `refine_right_of_way` and `right_of_way`). Both are read from a TOML file
+  (`from_toml`) or from a network already computed (`from_file`), and written with all
+  their default values by `to_toml`. The former arguments still work.
+- The provenance has all the thresholds of the filter and of the right-of-way, not only
+  those that were set.
+- New options of the trams: `tramways` of `BDTopoFilter` (`TramwayOptions`),
+  `station_distance` of `BDTopoParser`, `tram_width` (3 m by track) and `tram_beside`
+  of the right-of-way, and `tram` of `JunctionOptions`.
+- **output** Right-of-way: one way of a dual carriageway no longer has a width on the
+  side of the median when it follows an ordinary street.
+- Right-of-way: `add_right_of_way` with blocks no longer fails on an invalid void, found
+  on the whole of Marseille.
+- Right-of-way: an area without any urban street no longer fails.
+- `split_linear` no longer fails on streets without any value that changes along them.
+- Right-of-way: with blocks, the void around a roundabout is no longer a square when it
+  is less than 40 m wide and has no name of a square: its outline is read in the images.
+- Format of the files: 0.10.
+
 ## 0.21.1 (2027-01-01)
 
 - Right-of-way: the blocks given to `add_right_of_way` are read about twice as fast.

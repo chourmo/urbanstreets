@@ -54,6 +54,7 @@ import shapely
 
 from urbanstreets import (
     BDTopoFilter,
+    BDTopoOptions,
     BDTopoParser,
     BDTopoRouteSchema,
     Streets,
@@ -424,6 +425,7 @@ def write_gpkg(path: Path, changes: dict[str, dict] | None = None) -> None:
                 {
                     "nature": "Port",
                     "nature_detaillee": None,
+                    "toponyme": None,
                     "geometry": zone(480, 40, 700, 160),
                 }
             ]
@@ -841,7 +843,7 @@ def test_provenance(filtered, parsed, streets_file):
     prov = filtered.attrs["provenance"]
     assert ph.validate(prov) == []
     assert prov["producer"]["name"] == "urbanstreets"
-    assert prov["producer"]["format_version"] == "0.9"
+    assert prov["producer"]["format_version"] == "0.10"
     software = prov["software"]
     assert set(software) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
     # the file name only, never its folder; the test name is not an IGN name
@@ -854,16 +856,12 @@ def test_provenance(filtered, parsed, streets_file):
     assert parser["parameters"]["rural"] is False
     assert parser["parameters"]["schema"] == {}
     assert filter_["name"] == "filter"
-    assert filter_["parameters"] == {
-        "components": 0,
-        "length": 1000,
-        "merge_arcs": True,
-        "bike_paths": True,
-        "bus_ways": True,
-        "roundabouts": True,
-        "dual_carriageways": True,
-        "schema": {},
-    }
+    # all the thresholds
+    default = BDTopoOptions().to_dict()
+    parameters = filter_["parameters"]
+    assert parameters == {x: default[x] for x in parameters}
+    assert parameters["roundabouts"]["max_length"] == 100
+    assert BDTopoOptions.from_file(streets_file) == BDTopoOptions()
     assert parsed.attrs["provenance"]["sources"] == prov["sources"]
     assert parsed.attrs["provenance"]["steps"] == [parser]
     # in the file: the provenance key of the Parquet metadata, read by

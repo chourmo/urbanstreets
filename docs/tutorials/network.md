@@ -93,6 +93,33 @@ unmerged = us.BDTopoFilter(rural, schema, merge_arcs=False)
 print(len(unmerged.data), "arcs, not merged")
 ```
 
+## Options in a file
+
+`BDTopoOptions` has the options of both steps in one object. `to_toml` writes all of
+them, with their default values, in a file to edit: what is removed from it keeps its
+default.
+
+```py
+us.BDTopoOptions().to_toml("options.toml")
+```
+
+```toml
+length = 500
+bus_ways = false
+
+[roundabouts]
+max_length = 50
+```
+
+```py
+options = us.BDTopoOptions.from_toml("options.toml")
+parser = options.parse("BDT_3-5_GPKG_LAMB93_R93-ED2026-03-15.gpkg")
+network = options.filter(parser)
+```
+
+`BDTopoOptions.from_file("streets.parquet")` gives the options of a network already
+computed, to make the next edition in the same way.
+
 ## The cache of the parser
 
 Reading a large geopackage takes most of the time. The parser can save its

@@ -15,7 +15,15 @@ import shapely
 from urbanstreets.facades import right_of_way_streets
 from urbanstreets.provenance import add_step
 from urbanstreets.rightofway import side_minimum
-from urbanstreets.steps import right_angles, step_limits, swept
+from urbanstreets.segments import (
+    cut_parts,
+    right_angles,
+    segment_intervals,
+    slopes,
+    straight_limits,
+    swept,
+    widths_at,
+)
 from urbanstreets.utils import SIDES, to_arrow
 from urbanstreets.widths import (
     CORRECTED,
@@ -76,9 +84,12 @@ def limit_lines(streets) -> gpd.GeoDataFrame:
     rays = rays[rays["side"].to_numpy() == parts["side"].to_numpy()[rays["row"]]]
     row = rays["row"].to_numpy(int)
     group = parts["line"].to_numpy()[row]
-    value = parts["value"].to_numpy()[row]
+    at = (rays["position"] / shapely.length(cut.to_numpy())[row]).to_numpy() - 0.5
+    value, slope = parts["value"].to_numpy(float), slopes(parts)
+    size = (parts["end"] - parts["start"]).to_numpy(float)
+    value = value[row] + at * (slope * size)[row]
     axis, normal = rays[["x", "y"]].to_numpy(), rays[["dx", "dy"]].to_numpy()
-    _, corners, group = right_angles(axis, value, normal, group)
+    _, corners, group = right_angles(axis, value, normal, group, row)
     kept, group = np.unique(group, return_inverse=True)
     shapes = shapely.linestrings(corners, indices=group)
     res = parts.drop_duplicates("line").set_index("line").loc[kept]
@@ -181,42 +192,38 @@ def _runs(rays: pd.DataFrame) -> np.ndarray:
 
 
 def _drawn_parts(rays: pd.DataFrame, state: np.ndarray) -> pd.DataFrame:
-    """Steps of the sides, from the sorted rays and the state of each line"""
+    """Segments of the sides, from the sorted rays and the state of each line"""
     run = _runs(rays)
     origin = rays[["x", "y"]].to_numpy()
     normal = rays[["dx", "dy"]].to_numpy() / REACH
     limit, position = rays["distance"].to_numpy(), rays["position"].to_numpy()
     weight = swept(origin, normal, limit, run)
     # no minimum: the drawn line is right
-    value = step_limits(limit, run, position, weight, np.full(len(rays), -np.inf))
-    first = np.r_[True, run[1:] != run[:-1]]
-    last = np.r_[first[1:], True]
+    value, part = straight_limits(
+        *(limit, run, position, weight, np.full(len(rays), -np.inf))
+    )
     size = rays["size"].to_numpy()
     low, high = (rays[x].to_numpy() * size for x in ("low", "high"))
+    first = np.flatnonzero(np.diff(run, prepend=-1))
+    last = np.r_[first[1:], len(rays)] - 1
     # half a step around the rays at the ends, up to the end of the side when close
-    start = np.where(first, position - STEP / 2, np.nan)
-    start = np.where(first & (position - low < END), low, np.maximum(start, low))
-    end = np.where(last, position + STEP / 2, np.nan)
-    end = np.where(last & (high - position < END), high, np.minimum(end, high))
-    middle = (position + np.r_[position[0], position[:-1]]) / 2
-    new = np.flatnonzero(first | np.r_[True, value[1:] != value[:-1]])
-    stop = np.r_[new[1:], len(rays)] - 1
-    res = pd.DataFrame(
-        {
-            "arc": rays["arc"].to_numpy(int)[new],
-            "side": rays["side"].to_numpy(int)[new],
-            "start": np.where(first[new], start[new], middle[new]),
-            "end": np.where(last[stop], end[stop], middle[np.r_[new[1:], 0]]),
-            "value": value[new],
-            "state": state[rays["line"].to_numpy(int)[new]],
-        }
-    )
-    res[["start", "end"]] = res[["start", "end"]].div(size[new], axis=0)
+    start = np.maximum(position - STEP / 2, low)[first]
+    start = np.where((position - low < END)[first], low[first], start)
+    end = np.minimum(position + STEP / 2, high)[last]
+    end = np.where((high - position < END)[last], high[last], end)
+    limits = {"row": run, "side": rays["side"], "position": position}
+    limits = pd.DataFrame(limits | {"limit": value, "part": part})
+    res = segment_intervals(limits, pd.DataFrame({"begin": start, "stop": end}))
+    ray = first[res["row"].to_numpy()]
+    res["arc"] = rays["arc"].to_numpy(int)[ray]
+    res["state"] = state[rays["line"].to_numpy(int)[ray]]
+    res[["start", "end"]] = res[["start", "end"]].div(size[ray], axis=0)
+    res["slope"] *= size[ray]
     # two lines close to each other along a side: each part ends where the next starts
     res = res.sort_values(["arc", "side", "start"], ignore_index=True)
     after = res.groupby(["arc", "side"])["start"].shift(-1, fill_value=np.inf)
-    res["end"] = np.minimum(res["end"], after)
-    return res[res["end"] - res["start"] > 1e-6]
+    res = cut_parts(res, res["start"], np.minimum(res["end"], after))
+    return res[res["end"] - res["start"] > 1e-6].drop(columns="row")
 
 
 def _former_arcs(drawn: gpd.GeoDataFrame) -> list[set]:
@@ -277,8 +284,7 @@ def apply_corrections(
     minimum = side_minimum(streets, bike_widths={})
     mini = np.where(side == 1, minimum[1][0][arc], minimum[-1][0][arc])
     narrow = distance < mini - NARROW
-    asked = pd.DataFrame({"arc": arc, "side": side, "start": ratio})
-    former = _value_at(parts, asked)
+    former = widths_at(parts.rename(columns={"arc": "row"}), arc, side, ratio)[0]
 
     table = pd.DataFrame(
         {
@@ -332,7 +338,7 @@ def apply_corrections(
     if used.any():
         rays = rays.assign(distance=read)[used].reset_index(drop=True)
         new = _drawn_parts(rays, state)
-        _set_widths(streets, _overlay(parts, new, ["value", "state"]))
+        _set_widths(streets, _overlay(parts, new))
     streets.attrs = add_step(
         streets.attrs, "apply_corrections", {"lines": int(applied.sum())}
     )
@@ -363,18 +369,3 @@ def apply_corrections(
         *((status == x).sum() for x in (APPLIED, TO_CHECK, LOST, OUTSIDE)),
     )
     return res
-
-
-def _value_at(parts: pd.DataFrame, asked: pd.DataFrame) -> np.ndarray:
-    """Width of the parts at positions (``start``) along the sides"""
-    asked = asked.assign(row=np.arange(len(asked))).sort_values("start")
-    known = parts[["arc", "side", "start", "value"]].astype(
-        {"arc": "int64", "side": "int64"}
-    )
-    found = pd.merge_asof(
-        asked.astype({"arc": "int64", "side": "int64"}),
-        known.sort_values("start"),
-        on="start",
-        by=["arc", "side"],
-    )
-    return found.sort_values("row")["value"].to_numpy(float)

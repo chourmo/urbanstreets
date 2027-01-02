@@ -9,23 +9,17 @@ import shapely
 from urbanstreets.chains import walk
 from urbanstreets.facades import right_of_way_streets
 from urbanstreets.rightofway import StoredWidths, side_minimum
+from urbanstreets.utils import on_roundabout
 
 # digits of the widths and positions compared
 DIGITS = 6
-
-
-def _ring(data: pd.DataFrame) -> np.ndarray:
-    """Flag of the arcs of the roundabouts"""
-    if "nature_detaillee" not in data:
-        return np.zeros(len(data), dtype=bool)
-    return data["nature_detaillee"].eq("Rond-point").fillna(False).to_numpy(bool)
 
 
 def _facts(streets, **widths) -> tuple[pd.DataFrame, pd.DataFrame]:
     """What the limits read in the images depend on beside the stored widths: what
     makes the chains of streets, and the values of the street alone"""
     data = streets.data
-    chain = {"ring": _ring(data), "level": streets._level().to_numpy(float)}
+    chain = {"ring": on_roundabout(data), "level": streets._level().to_numpy(float)}
     chain["measured"] = right_of_way_streets(streets)
     alone = {"square": data["place_id"].notna().to_numpy(bool)}
     for side, (mini, own) in side_minimum(streets, **widths).items():
@@ -79,8 +73,8 @@ def streets_to_read(
     read = moved.copy()
     read[rows] |= _different(alone, old_alone, rows, others)
 
-    # the same steps on both sides
-    names = ["arc", "side", "start", "end", "value"]
+    # the same widths on both sides
+    names = ["arc", "side", "start", "end", "value", "slope"]
     back = np.full(len(before), -1)
     back[others] = rows
     old = known.parts.assign(arc=back[known.parts["arc"].to_numpy(int)])
@@ -119,7 +113,7 @@ def with_joined(streets, stored: StoredWidths, read: np.ndarray) -> np.ndarray:
     ground[stored.parts["arc"].to_numpy(int)] = True
     ground &= ~streets._level().gt(0).to_numpy(bool)
     rows = np.flatnonzero(ground)
-    ring = _ring(streets.data)[rows]
+    ring = on_roundabout(streets.data)[rows]
     res = read.copy()
     for chain in walk(*_nodes(streets)[rows].T, ring):
         members = rows[[row for row, _ in chain]]

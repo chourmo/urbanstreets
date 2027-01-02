@@ -57,6 +57,19 @@ def test_a_drawn_line_gives_the_width_of_its_side(tmp_path):
     assert states[0].sort_index().equals(states[1].sort_index())
 
 
+def test_a_slanted_line():
+    streets, obstacles = estimated()
+
+    streets.apply_corrections(drawn([(-5, 994.5), (105, 983.5)]), obstacles)
+
+    [rule] = streets.data.iloc[0]["lineaire"]["emprise_droite"]
+    assert rule["bouts"] == [pytest.approx(60, abs=2), pytest.approx(160, abs=2)]
+    # the line is drawn again at the same place
+    lines = streets.limit_lines()
+    [line] = lines.loc[lines["etat"] == "corrigée", "geometry"]
+    assert line.hausdorff_distance(LineString([(0, 994), (100, 984)])) < 0.3
+
+
 def test_a_part_of_a_side():
     streets, obstacles = estimated()
 

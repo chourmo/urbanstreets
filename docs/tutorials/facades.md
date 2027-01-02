@@ -151,10 +151,22 @@ print(drawn["emprise"].value_counts())
 
 - `emprise_gauche`, `emprise_droite`: distance from the axis to the limit of the
   right-of-way, in decimetres, for the longest part of the street. The limit is made of
-  steps parallel to the street, at least 3 m long, with redents of 90 degrees at least
-  1 m deep. The details are in `lineaire`, and stop at the junctions;
+  straight segments, parallel to the street or slanted, joined by redents of 90 degrees.
+  The details are in `lineaire`, and stop at the junctions: a slanted segment has its
+  widths at both ends in `bouts`, and the one of its middle in `valeur`;
 - `place_id`: the square the street is in;
 - `emprise_place`: the polygon of the square, on one of its streets only.
+
+The widths of the lanes and the thresholds are the same in all these methods: put them
+in `RightOfWayOptions`, which a TOML file or a former network can give too, with
+`from_toml` and `from_file`.
+
+```py
+options = us.RightOfWayOptions(tram_width=3.2, ground={"classes": [3, 5]})
+streets.add_right_of_way(obstacles, places=places, options=options)
+streets.refine_right_of_way(options.make_ground(cover), options=options)
+drawn = streets.right_of_way(options=options)
+```
 
 The polygons are `"reelle"`, `"carrefour"` and `"place"`. They are simpler than the
 ones drawn with the obstacles, and cover the corners of buildings that enter the
@@ -237,6 +249,32 @@ streets.to_parquet("right_of_way.parquet")
 A street is read again when its axis, its facades, its width or the streets at its ends
 changed. The images, the thresholds and the version of urbanstreets must be the same;
 `changed` gives the areas where the images changed.
+
+### A side much wider than the other one
+
+A car park or a yard open on the street is often taken for the street: one side is then
+much wider than the other one. `balance_right_of_way` reduces it. The space of a side,
+beyond the carriageway and the lanes, is at most 4 times the one in front of it, and 5 m
+are always left.
+
+```py
+options = us.RightOfWayOptions(side_ratio=3, side_floor=5)
+streets.balance_right_of_way(options)
+```
+
+Both sides are compared all along the street. The widths of the cadastre and the squares
+do not change. Call it last, and keep the file written before it for `previous`.
+
+### Sidewalks
+
+`add_sidewalks` gives what the carriageway and the lanes leave of the right-of-way on
+each side, in decimetres, in `trottoir_gauche` and `trottoir_droit`. It is an estimate:
+the trees and the parked cars are in it.
+
+```py
+streets.add_sidewalks()
+without = streets.data["trottoir_gauche"].eq(0)  # NA is not known
+```
 
 ## Right-of-way corrected by hand
 

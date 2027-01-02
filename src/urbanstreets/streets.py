@@ -10,6 +10,7 @@ import geopandas as gpd
 import pandas as pd
 import pandasgraph as pg
 
+from urbanstreets.asymmetry import balance_right_of_way
 from urbanstreets.columns import COLUMNS
 from urbanstreets.corrections import apply_corrections, limit_lines
 from urbanstreets.facades import service_roads
@@ -17,7 +18,9 @@ from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
+from urbanstreets.options import RightOfWayOptions, chosen_options
 from urbanstreets.rightofway import right_of_way
+from urbanstreets.sidewalks import add_sidewalks
 from urbanstreets.strokes import strokes
 from urbanstreets.traveltimes import (
     OSLO_MAX_CURVATURE,
@@ -49,7 +52,33 @@ MODES = {
     "vae": ("acces_velo", "dir_velo"),
     "tc": ("acces_transit", "dir_transit"),
     "walk": ("acces_pieton", "dir_pieton"),
+    # parts of tc
+    "bus": ("acces_transit", "dir_transit"),
+    "train": ("acces_transit", "dir_transit"),
+    "tramway": ("acces_transit", "dir_transit"),
+    "metro": ("acces_transit", "dir_transit"),
+    "funiculaire": ("acces_transit", "dir_transit"),
 }
+
+RAIL_MODES = {
+    "train": ("Train", "LGV"),
+    "tramway": ("Tramway",),
+    "metro": ("Métro",),
+    "funiculaire": ("Funiculaire",),
+}
+"""Railways of each mode, by ``nature_detaillee``."""
+
+RAIL_SPEEDS = {
+    "Train": 70.0,
+    "LGV": 200.0,
+    "Tramway": 16.0,
+    "Métro": 32.0,
+    "Funiculaire": 15.0,
+}
+"""Default speeds of transit on the railways, in km/h, stops included, by
+``nature_detaillee``. Train, Tramway and Métro are the mean speeds of the GTFS of
+Provence-Alpes-Côte d'Azur in 2026 (regional trains, Marseille and Aubagne); LGV
+and Funiculaire are not measured."""
 
 # attrs naming a column of the data, checked when they are set
 COLUMN_ATTRS = (
@@ -94,7 +123,9 @@ class Streets:
     The column names and the direction values are read from the attrs of the
     GeoDataFrame, written by BDTopoFilter. Modes are ``"vl"`` (cars),
     ``"velo"`` (bikes), ``"vae"`` (electric bikes, on the streets of bikes),
-    ``"tc"`` (transit) and ``"walk"``.
+    ``"walk"`` and ``"tc"`` (transit). ``"bus"``, ``"train"``, ``"tramway"``,
+    ``"metro"`` and ``"funiculaire"`` are the parts of ``"tc"``: the railways are
+    arcs of the network, without link to the streets.
 
     Parameters
     ----------
@@ -262,7 +293,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -284,7 +315,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -299,7 +330,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -332,7 +363,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series or pandas.Index, optional
             Rows to return, all if None.
 
@@ -351,7 +382,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series or pandas.Index, optional
             Rows to return, all if None.
 
@@ -362,13 +393,33 @@ class Streets:
         """
         return self._direction_mask(mode, self.backward, mask)
 
+    def railways(self) -> pd.Series:
+        """True for the railways (``nature`` Ferroviaire).
+
+        Returns
+        -------
+        pandas.Series
+            Booleans. All False for a file without railways (before 0.22).
+        """
+        return self._column("nature").eq("Ferroviaire").fillna(False).astype(bool)
+
+    def _access(self, mode: str) -> pd.Series:
+        """Access column of a mode, False for the arcs of the other transit modes"""
+        access = self.data[self.modal_access(mode)]
+        if mode == "bus":
+            return access.mask(self.railways(), False)
+        if mode in RAIL_MODES:
+            kind = self._column("nature_detaillee")
+            return access.where(self.railways() & kind.isin(RAIL_MODES[mode]), False)
+        return access
+
     def is_full_acces(self, mode: str, mask: pd.Series | None = None) -> pd.Series:
         """True for the streets open to the mode, even with a restricted access.
 
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series, optional
             Rows to return, all if None.
 
@@ -377,7 +428,7 @@ class Streets:
         pandas.Series
             Booleans: access True or NA.
         """
-        acces = self.data[self.modal_access(mode)]
+        acces = self._access(mode)
         acces_mask = (acces.eq(True) | acces.isna()).fillna(False).astype(bool)
         if mask is None:
             return acces_mask
@@ -389,7 +440,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series, optional
             Rows to return, all if None.
 
@@ -398,7 +449,7 @@ class Streets:
         pandas.Series
             Booleans: access True.
         """
-        acces = self.data[self.modal_access(mode)]
+        acces = self._access(mode)
         acces_mask = acces.eq(True).fillna(False).astype(bool)
         if mask is None:
             return acces_mask
@@ -415,7 +466,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
         travel_time : bool, default False
@@ -465,7 +516,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
 
@@ -563,7 +614,7 @@ class Streets:
         )
 
     def filter_components(self, threshold: int = 0) -> None:
-        """Keep the large connected components.
+        """Keep the large connected components of the streets, and the railways.
 
         Parameters
         ----------
@@ -571,12 +622,14 @@ class Streets:
             Minimum number of nodes of a component, 0 to keep the largest one
             only.
         """
-        self.data = pg.filter_components(
-            self.data,
+        rail = self.railways()
+        kept = pg.filter_components(
+            self.data[~rail],
             self.source,
             self.target,
             min_size=threshold or None,
         )
+        self.data = self.data[rail | self.data.index.isin(kept.index)]
 
     # ----------------------------------------------------------------------------------
     # continuity
@@ -642,7 +695,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         default_speed : float, optional
             Speed in km/h replacing the default speed of the walk, bike and
             transit times; ignored for cars, that use the car speed column.
@@ -668,7 +721,7 @@ class Streets:
             return self.bike_time(**speed, reverse=reverse)
         elif mode == "vae":
             return self.bike_time(**speed, reverse=reverse, electric=True)
-        elif mode == "tc":
+        elif MODES[mode] == MODES["tc"]:
             return self.transit_time(**speed)
         return self.walk_time(**speed, reverse=reverse)
 
@@ -700,21 +753,35 @@ class Streets:
             self.cache_lengths()
         return self.travel_time(self.data[self.length], self.data[self.vitesse_vl])
 
-    def transit_time(self, default_speed: float = 20) -> pd.Series:
-        """Travel time of a bus in seconds, from the car speed.
+    def transit_time(
+        self,
+        default_speed: float = 20,
+        rail_speeds: dict[str, float] | None = None,
+    ) -> pd.Series:
+        """Travel time of transit in seconds.
+
+        Buses go at the car speed; BD TOPO gives no speed to the railways, they get
+        one by kind.
 
         Parameters
         ----------
         default_speed : float, default 20
             Speed in km/h of the streets without car speed.
+        rail_speeds : dict, optional
+            Speeds in km/h of the railways, by ``nature_detaillee``, replacing those
+            of ``urbanstreets.streets.RAIL_SPEEDS``, such as ``{"Tramway": 18}``.
 
         Returns
         -------
         pandas.Series
+            Service tracks get the default speed.
         """
         if self.length is None:
             self.cache_lengths()
-        speed = self.data[self.vitesse_vl].fillna(default_speed)
+        speeds = RAIL_SPEEDS | (rail_speeds or {})
+        rail = self._column("nature_detaillee").map(speeds).where(self.railways())
+        speed = self.data[self.vitesse_vl].fillna(rail.astype(float))
+        speed = speed.fillna(default_speed)
         return self.travel_time(self.data[self.length], speed)
 
     def walk_time(
@@ -1037,17 +1104,18 @@ class Streets:
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
         ground: Ground | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> gpd.GeoDataFrame:
         """Polygons of the minimum and maximum right-of-way of the urban streets.
 
         These are the streets open to cars, even restricted, the roads closed to
-        cars with a name, the other roads of 40 m or less that join two streets open
-        to cars, and the bridges. Tunnels and service roads (see service_roads) are
-        left out.
+        cars with a name, the named footways with a tram, the other roads of 40 m or
+        less that join two streets open to cars, and the bridges. Tunnels and service
+        roads (see service_roads) are left out.
 
-        The minimum is the carriageway with the known bike and bus lanes beside
-        it (up to 5 m beyond it, see rightofway.side_minimum), without
+        The minimum is the carriageway with the known bike and bus lanes and trams
+        beside it (up to 5 m beyond it, see rightofway.side_minimum), without
         sidewalks. The maximum goes to the facades; on long open sides, in
         squares and on bridges it is the minimum.
 
@@ -1079,7 +1147,7 @@ class Streets:
         ``"carrefour"``. The squares do not use them.
 
         Without obstacles, the polygons are drawn from the columns of
-        add_right_of_way, called before: the streets (``"reelle"``), with steps at
+        add_right_of_way, called before: the streets (``"reelle"``), with redents at
         right angles, the junctions between them and the squares. They cover the
         buildings that enter the right-of-way, and the other arguments but junctions
         are not used. The minimum is not drawn.
@@ -1108,7 +1176,10 @@ class Streets:
         ground : Ground, optional
             Images of the land cover, and thresholds. Needs obstacles.
         **widths
-            lane_width, bike_widths and bus_width, see rightofway.side_minimum.
+            lane_width, bike_widths, bus_width, tram_width and tram_beside, see
+            rightofway.side_minimum. The same ones in all the methods.
+        options : RightOfWayOptions, optional
+            All of gap, opening, junctions and widths, instead of them.
 
         Returns
         -------
@@ -1122,10 +1193,13 @@ class Streets:
             images, ``part_defaut_gauche`` and ``part_defaut_droite`` the share
             bounded by nothing, left at the minimum.
         """
+        used = chosen_options(options, junctions, gap=gap, opening=opening, **widths)
         if obstacles is None and ground is None and has_widths(self):
-            return stored_right_of_way(self, junctions, **widths)
+            return stored_right_of_way(self, used.junctions, **used.widths)
         return right_of_way(
-            self, places, overlap, obstacles, gap, opening, junctions, ground, **widths
+            *(self, places, overlap, obstacles, used.gap, used.opening),
+            *(used.junctions, ground),
+            **used.widths,
         )
 
     def add_right_of_way(
@@ -1137,15 +1211,16 @@ class Streets:
         opening: float = 50.0,
         junctions: JunctionOptions | None = None,
         blocks: gpd.GeoDataFrame | gpd.GeoSeries | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> None:
         """Add the widths of the right-of-way on both sides of the axis, and the
         squares, to the columns of the streets.
 
-        The limits are those of right_of_way with the same arguments, as steps
-        parallel to the street: they are joined by redents of 90 degrees, at least 1 m
-        deep, and a step is at least 3 m long. Of two widths as good as each other,
-        the closest to the axis is kept. The columns are:
+        The limits are those of right_of_way with the same arguments, as straight
+        segments, joined by redents of 90 degrees. A segment is parallel to the street,
+        or slanted, by 45 degrees at most, where the limit is clearly so: its width goes
+        from one value to another. The columns are:
 
         - ``emprise_gauche`` and ``emprise_droite``: distance from the axis to the
           limit on the left and on the right of the geometry, in decimetres, for the
@@ -1182,8 +1257,9 @@ class Streets:
         ground : Ground, optional
             Images of the land cover, and thresholds. Given here, they are a little
             more accurate than with refine_right_of_way.
-        gap, opening, junctions, **widths
-            See right_of_way.
+        gap, opening, junctions, options, **widths
+            See right_of_way. They are written in the provenance of the network, see
+            RightOfWayOptions.from_file.
         blocks : geopandas.GeoDataFrame or geopandas.GeoSeries, optional
             Polygons of the cadastral blocks, parcels that touch each other, in the CRS
             of the streets. Without the parcels that are streets, and with those of the
@@ -1196,10 +1272,8 @@ class Streets:
         >>> streets.to_parquet("streets.parquet")  # doctest: +SKIP
         >>> polygons = streets.right_of_way()  # doctest: +SKIP
         """
-        add_right_of_way(
-            *(self, obstacles, places, ground, gap, opening, junctions, blocks),
-            **widths,
-        )
+        used = chosen_options(options, junctions, gap=gap, opening=opening, **widths)
+        add_right_of_way(self, obstacles, places, ground, used, blocks)
 
     def refine_right_of_way(
         self,
@@ -1208,6 +1282,7 @@ class Streets:
         *,
         previous: tuple["Streets", "Streets"] | None = None,
         changed: gpd.GeoSeries | gpd.GeoDataFrame | None = None,
+        options: RightOfWayOptions | None = None,
         **widths,
     ) -> None:
         """Replace the widths of add_right_of_way by the end of the ground in images,
@@ -1234,7 +1309,7 @@ class Streets:
         changed : geopandas.GeoSeries or geopandas.GeoDataFrame, optional
             With previous, where the images or the private land of ground changed: the
             streets closer than ``ground.reach`` are read too.
-        **widths
+        options, **widths
             The ones of add_right_of_way.
 
         Examples
@@ -1245,7 +1320,68 @@ class Streets:
         >>> old = tuple(Streets.from_parquet(x) for x in names)  # doctest: +SKIP
         >>> streets.refine_right_of_way(ground, previous=old)  # doctest: +SKIP
         """
-        refine_right_of_way(self, ground, junctions, previous, changed, **widths)
+        used = chosen_options(options, junctions, **widths)
+        refine_right_of_way(self, ground, used, previous, changed)
+
+    def balance_right_of_way(self, options: RightOfWayOptions | None = None) -> None:
+        """Reduce the widths of add_right_of_way where one side of a street is much
+        wider than the other one: it is private land, such as a car park or a yard open
+        on the street.
+
+        The space of a side is what is beyond the carriageway and the bike, bus and tram
+        lanes known. It is at most ``side_ratio`` times the one in front of it, and
+        ``side_floor`` metres are always left. Both are compared all along the street,
+        wherever one of them changes. The two ways of a dual carriageway face each
+        other across their median.
+
+        The widths from the cadastre, those drawn or checked by hand and the streets in
+        a square do not change. Nor does a side in front of one at its minimum, which
+        is not known, unless no limit was found up to ``reach`` in the images.
+
+        Call it last, after refine_right_of_way: its argument ``previous`` needs the
+        streets before this method.
+
+        Parameters
+        ----------
+        options : RightOfWayOptions, optional
+            The ones of add_right_of_way, with ``side_ratio`` (4) and ``side_floor``
+            (5 m).
+
+        Examples
+        --------
+        >>> streets.add_right_of_way(obstacles, places)  # doctest: +SKIP
+        >>> streets.refine_right_of_way(ground)  # doctest: +SKIP
+        >>> streets.balance_right_of_way()  # doctest: +SKIP
+        """
+        balance_right_of_way(self, chosen_options(options, None))
+
+    def add_sidewalks(self, options: RightOfWayOptions | None = None) -> None:
+        """Add the widths of the sidewalks, ``trottoir_gauche`` and ``trottoir_droit``:
+        what the carriageway and the bike, bus and tram lanes leave of the right-of-way,
+        in decimetres, with the details along the street in ``lineaire``.
+
+        It is an estimate: the trees, the parked cars and the separations are in it, and
+        nothing tells a sidewalk from a verge. 0 is no sidewalk, less than 0.3 m, as on
+        the slip roads and the motorways. NA is not known: a side at its minimum, where
+        no limit was found, a junction, a square, and a street closed to cars, which is
+        shared. Only the side of its traffic for one way of a dual carriageway.
+
+        The widths of 3 m for 1 lane and 4 m for 2 lanes are default values of BD TOPO:
+        ``lane_width`` by lane replaces them. The axis is not always in the middle of
+        the carriageway: it moves by 2 m at most, as much on a whole street, to leave
+        1.5 m on both sides.
+
+        Parameters
+        ----------
+        options : RightOfWayOptions, optional
+            The ones of add_right_of_way.
+
+        Examples
+        --------
+        >>> streets.balance_right_of_way()  # doctest: +SKIP
+        >>> streets.add_sidewalks()  # doctest: +SKIP
+        """
+        add_sidewalks(self, chosen_options(options, None))
 
     def limit_lines(self) -> gpd.GeoDataFrame:
         """Limits of the right-of-way as lines, from the columns of
@@ -1271,7 +1407,7 @@ class Streets:
 
         A line belongs to the closest street, on the side where it is: it does not
         have to follow one street only, nor to stop at the junctions. The distance
-        from the axis is read every metre, then written as the steps of
+        from the axis is read every metre, then written as the segments of
         add_right_of_way. The columns ``etat_emprise_gauche`` and
         ``etat_emprise_droite`` tell where the widths come from: ``estimée``,
         ``corrigée`` or ``validée`` (details in ``lineaire``). The squares and the
@@ -1447,7 +1583,7 @@ class Streets:
         other : geopandas.GeoDataFrame
             Lines to match, with attrs as returned by df_for_mode.
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
         interval : float, default 5

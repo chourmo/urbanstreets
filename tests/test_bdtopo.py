@@ -79,6 +79,8 @@ def test_length_matches_geometry(filtered):
 
 
 def test_unnamed_loops_are_accessible_and_attached(filtered):
+    """Those of the streets: a railway may be a loop"""
+    filtered = filtered[filtered["nature"].ne(SCHEMA.ferroviaire)]
     loop = filtered[S] == filtered[T]
     others = filtered.loc[~loop]
     unnamed = filtered.loc[loop & filtered[SCHEMA.nom_rue].isna()]

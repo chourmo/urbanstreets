@@ -11,7 +11,7 @@ Written by `BDTopoFilter`:
 
 ## Columns added by `Streets`
 
-Written by `Streets.add_islands`, `Streets.add_right_of_way` and `Streets.apply_corrections`, and saved by `Streets.to_parquet`:
+Written by `Streets.add_islands`, `Streets.add_right_of_way`, `Streets.add_sidewalks` and `Streets.apply_corrections`, and saved by `Streets.to_parquet`:
 
 ```{include} _generated/streets_columns.md
 ```
@@ -25,7 +25,7 @@ They are explained in [Facades and right-of-way](tutorials/facades.md) and [Roun
 **Access.** `True` is open, `False` closed, NA restricted: a private road, a barrier, a street that is only reached through them.
 
 - Cars: BD TOPO gives a speed of 0 to the streets that cars cannot use. They are restricted for cars and buses, not for walk and bikes.
-- Buses: the access of cars, open on the streets reserved to buses.
+- Transit (`acces_tc`): the access of cars, open on the streets reserved to buses, and on the railways but for the service tracks. The modes `"bus"`, `"train"`, `"tramway"`, `"metro"` and `"funiculaire"` of `Streets` are its parts.
 - Walk: closed on motorways, bretelles, ferries, bike paths, streets faster than 90 km/h, and on the paths inside quarries, military areas, ports…; restricted with a restricted car access, and on the paths inside cemeteries, hospitals, parks…
 - Bikes: the access of walk, closed on stairs, open on every street with a bike lane.
 
@@ -41,7 +41,9 @@ They are explained in [Facades and right-of-way](tutorials/facades.md) and [Roun
 
 To join data of BD TOPO, use `troncons`, which lists all the BD TOPO arcs of an arc and is always filled for the negative numbers. The sub-arcs of `split_linear` keep the `cleabs` of their arc: it is not unique there.
 
-**Right-of-way.** `emprise_gauche` and `emprise_droite` are in decimetres (62 is 6.2 m). `lineaire` has their steps along the arc, and stops at the junctions: the width of a junction is not stored. An arc with a `place_id` is in a square, its widths are only those of the carriageway. `etat_emprise_gauche` and `etat_emprise_droite` tell where the widths come from: `"estimée"` (facades and images), `"cadastre"` (blocks), `"corrigée"` or `"validée"` (by hand). `emprise_place` is a second geometry column: give its name to read it, the main geometry stays the axis.
+**Right-of-way.** `emprise_gauche` and `emprise_droite` are in decimetres (62 is 6.2 m). `lineaire` has their segments along the arc, and stops at the junctions: the width of a junction is not stored. A slanted segment has its widths at both ends in `bouts`, and `valeur` is the one of its middle, which `split_linear` gives to its sub-arc. An arc with a `place_id` is in a square, its widths are only those of the carriageway. `etat_emprise_gauche` and `etat_emprise_droite` tell where the widths come from: `"estimée"` (facades and images), `"cadastre"` (blocks), `"corrigée"` or `"validée"` (by hand). `emprise_place` is a second geometry column: give its name to read it, the main geometry stays the axis.
+
+**Railways.** Their `nature` is `Ferroviaire`. They share no node with the streets: a tram along a street is an arc of its own. BD TOPO gives them no direction and no speed, few names, and most tunnels of the Marseille metro are missing. `nombre_de_voies` is their number of tracks. `gare_debut` and `gare_fin` name the station at the ends of an arc.
 
 **Speeds.** `vitesse_moyenne_vl` is at least 10 km/h on every street open to cars or buses. Restricted and bus only streets have no speed in BD TOPO: they get the one of its rules (by nature, importance and urban area).
 

@@ -24,6 +24,13 @@ def urban_streets(data) -> Streets:
     return Streets(data)
 
 
+def tram_column(size, tracks, offset):
+    """A tram along the first street"""
+    fields = pa.struct([("voies", pa.int16()), ("decalage", pa.float64())])
+    lanes = [{"voies": tracks, "decalage": offset}] + [None] * (size - 1)
+    return pd.arrays.ArrowExtensionArray(pa.array(lanes, type=fields))
+
+
 def minimum(streets, **options) -> pd.DataFrame:
     return side_widths(streets, right_of_way_streets(streets), **options)
 
@@ -91,14 +98,14 @@ def test_a_street_is_in_a_square_by_its_flag_or_by_a_polygon():
     areas = np.array([box(-1, -20, 40, 5)], dtype=object)
 
     *_, limits = facade_polygons(
-        lines, table, walls, flags, areas, lines, np.full((2, 2), 3.0), steps=True
+        lines, table, walls, flags, areas, lines, np.full((2, 2), 3.0), straight=True
     )
 
     left = limits[limits["side"] == 1]
     first, second = (left[left["row"] == x] for x in (0, 1))
     # the wall does not bound the street there
     assert first.loc[first["position"] < 40, "limit"].iloc[:-3].eq(3).all()
-    assert first.loc[first["position"] > 43, "limit"].eq(10).all()
+    assert first.loc[first["position"] > 43, "limit"].round(6).eq(10).all()
     assert second["square"].all() and second["limit"].eq(3).all()
 
 
@@ -148,6 +155,40 @@ def test_side_widths_leave_out_far_lanes(bike, bus, mini):
 
     right = parts[(parts["arc"] == 0) & (parts["side"] == -1)]
     assert right["mini"].max() == mini
+
+
+@pytest.mark.parametrize(
+    "tracks, offset, mini",
+    [
+        # two tracks of 3 m, 1.5 m of carriageway on the side
+        (2, 6.0, 9.0),
+        (2, 0.5, 3.5),
+        # the near edge at 6.5 m is the last one beside the street
+        (2, 9.5, 12.5),
+        (2, 10.0, 1.5),
+        (1, 18.0, 1.5),
+    ],
+)
+def test_side_widths_with_a_tram(tracks, offset, mini):
+    data = make_data()
+    data["tramway_droit"] = tram_column(len(data), tracks, offset)
+
+    parts = minimum(urban_streets(data))
+
+    first = parts[parts["arc"] == 0].groupby("side")["mini"].max()
+    assert first[-1] == mini
+    assert first[1] == 1.5
+
+
+def test_a_pedestrian_street_with_a_tram_has_a_right_of_way():
+    data = make_data()
+    data["nature"] = pd.array(["Sentier"] + ["Route"] * 5, "string[pyarrow]")
+    data["nom_voie"] = pd.array(["Rue de Rome"] * 6, "string[pyarrow]")
+    data.loc[data.index[0], SCHEMA.acces_vl] = False
+    assert not right_of_way_streets(urban_streets(data))[0]
+
+    data["tramway_droit"] = tram_column(len(data), 2, 3.0)
+    assert right_of_way_streets(urban_streets(data))[0]
 
 
 def test_a_loop_is_not_filled():
@@ -406,6 +447,31 @@ def test_streets_following_each_other_are_merged():
     assert (row[1], row[-1], row["left"], row["right"]) == (5.0, 4.0, 6.0, 7.0)
     assert np.isnan(row["built"])
     assert ring.tolist() == [False]
+
+
+def test_a_street_is_not_joined_to_one_way_of_a_dual_carriageway():
+    lines = [[(0, 0), (10, 0)], [(10, 0), (30, 0)], [(60, 0), (30, 0)]]
+    lines = np.array([LineString(x) for x in lines], dtype=object)
+    # the last two are the same way, which only has its right side: the last one is
+    # drawn backwards
+    table = pd.DataFrame(
+        {
+            "arc": [0, 1, 2],
+            "source": [1, 2, 4],
+            "target": [2, 3, 3],
+            1: [3.0, np.nan, 5.0],
+            -1: [3.0, 4.0, np.nan],
+        }
+    ).assign(left=9.0, right=9.0, half=3.0, wall=9.0, built=np.nan)
+
+    _, table, *_, members = join_streets(lines, table, None, np.zeros(3, dtype=bool))
+
+    assert sorted(table["count"]) == [1, 2]
+    street, way = (table[table["count"] == x].iloc[0] for x in (1, 2))
+    assert (street["arc"], street[1], street[-1]) == (0, 3, 3)
+    # a single side for both parts of the way
+    assert sorted(way[[1, -1]].fillna(0)) == [0, 5]
+    assert sorted(members["arc"]) == [1, 2]
 
 
 def test_a_merged_polygon_is_split_between_three_streets():

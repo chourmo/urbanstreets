@@ -1,11 +1,12 @@
 """Right-of-way read on the cadastral blocks"""
 
+import geometryhelpers as gh
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
-from shapely.geometry import box
+from shapely.geometry import GeometryCollection, LineString, box
 from test_ground import PAVED, Cover, measured
 from test_streets import SCHEMA
 
@@ -117,6 +118,23 @@ def test_a_square_closed_by_the_blocks():
     assert widths(streets, 2)[1] == [30, 30]
 
 
+def test_a_void_with_a_line(monkeypatch):
+    # what the repair of an invalid polygon may leave
+    remove_spikes = gh.remove_spikes
+
+    def with_line(*args, **options):
+        line = LineString([(0, 0), (30, 0)])
+        return remove_spikes(*args, **options).map(
+            lambda x: GeometryCollection([*getattr(x, "geoms", [x]), line])
+        )
+
+    expected = add(SQUARE, square_blocks()).data["emprise_place"]
+    monkeypatch.setattr(gh, "remove_spikes", with_line)
+    res = add(SQUARE, square_blocks()).data["emprise_place"]
+    assert res.notna().sum() == 1
+    assert res.area.sum() == pytest.approx(expected.area.sum())
+
+
 def test_a_pool_is_in_its_square_and_a_river_is_not():
     pool, river = box(235, 1010, 245, 1020), box(195, 1015, 400, 1200)
 
@@ -142,6 +160,25 @@ def test_a_small_place_is_a_square_by_its_name():
     assert add(lines, blocks).data["emprise_place"].isna().all()
     streets = add(lines, blocks, nom_voie=["Rue A", "Place B"])
     assert streets.data["place_id"].notna().iloc[:2].tolist() == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("width", "name", "squares"),
+    [(30, "Rue B", 0), (30, "Place B", 1), (60, "Rue B", 1)],
+)
+def test_a_roundabout_is_a_square_by_its_name_or_its_width(width, name, squares):
+    around = box(-50, 900, 360, 1100)
+    half = width / 2
+    void = box(-50, 994, 210, 1006)
+    void = void.union(box(200, 1000 - half, 200 + width, 1000 + half))
+    a, b, c = (200, 1000), (220, 990), (221, 1010)
+    streets = add(
+        [*LINE, (a, b), (b, c), (c, a)],
+        [around.difference(void)],
+        nature_detaillee=[None, *["Rond-point"] * 3],
+        nom_voie=["Rue A", *[name] * 3],
+    )
+    assert len(streets.data["emprise_place"].dropna()) == squares
 
 
 def test_two_carriageways_share_the_street():

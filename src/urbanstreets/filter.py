@@ -1,6 +1,7 @@
 import copy
 import logging
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import geometryhelpers as gh
@@ -29,14 +30,17 @@ from urbanstreets.dualcarriageways import (
     log_dual_carriageways,
     merge_dual_carriageways,
 )
+from urbanstreets.facades import set_linear
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
+from urbanstreets.railways import is_railway, network_railways
 from urbanstreets.roundabouts import (
     RoundaboutOptions,
     log_roundabouts,
     merge_roundabout_branches,
 )
 from urbanstreets.schema import BDTopoRouteSchema
+from urbanstreets.tramways import TramwayOptions, no_lanes, tram_lanes
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
     align_arrow,
@@ -69,6 +73,16 @@ RAW_SPEED_MOTORWAY = {1: (105, 95), 2: (100, 90), 3: (95, 85), 4: (90, 67), 5: (
 RAW_SPEED_ROAD = {1: (80, 50), 2: (80, 50), 3: (75, 50), 4: (70, 45), 5: (55, 40)}
 
 
+def _thresholds(value, kind: type):
+    """Options of a merging step, from True, some of its thresholds in a dict or the
+    options themselves; None for False"""
+    if value is None or value is False:
+        return None
+    if isinstance(value, kind):
+        return value
+    return kind(**({} if value is True else value))
+
+
 class BDTopoFilter(BDTopoData):
     """Filter the parsed roads into a street network, the second step.
 
@@ -92,24 +106,28 @@ class BDTopoFilter(BDTopoData):
         this length, in meters, are dropped; None for no filter.
     merge_arcs : bool, default True
         Merge continuous arcs with the same attributes.
-    bike_paths : bool or dict, default True
+    bike_paths : bool, dict or BikePathOptions, default True
         Transfer the dedicated bike paths that run along a road to the road, as
         bike lanes, see transfer_bike_paths; a dict sets the thresholds, as
         the fields of BikePathOptions, such as ``{"max_ratio": 1.5}``.
-    bus_ways : bool or dict, default True
+    bus_ways : bool, dict or BikePathOptions, default True
         Transfer the roads reserved to buses (closed to cars) that run along a
         road to the road, as bus lanes, with the same rules as the bike paths;
         a dict sets the thresholds, as the fields of BikePathOptions.
-    roundabouts : bool or dict, default True
+    roundabouts : bool, dict or RoundaboutOptions, default True
         Merge the two one way branches between a road and a roundabout into a
         two way arc, see merge_roundabout_branches; a dict sets the thresholds,
         as the fields of RoundaboutOptions, such as ``{"max_length": 50}``.
-    dual_carriageways : bool or dict, default True
+    dual_carriageways : bool, dict or DualCarriagewayOptions, default True
         Move the two one way carriageways of dual carriageway roads to their
         middle line, as two one way arcs, see merge_dual_carriageways; a dict
         sets the thresholds, as the fields of DualCarriagewayOptions, such as
         ``{"max_distance": 30}``. With roundabouts, the branches left at the ends
         of the carriageways are merged by a second pass (step roundabouts_2).
+    tramways : bool, dict or TramwayOptions, default True
+        Describe the trams on the streets they run along, see add_tramways; a dict
+        sets the thresholds, as the fields of TramwayOptions, such as
+        ``{"max_distance": 15}``. The trams stay arcs of the network.
     inspect : bool, default False
         Keep a table of each merging step in ``inspection``: its candidates,
         merged or refused with the reason, and the arcs it dropped and added,
@@ -157,10 +175,11 @@ class BDTopoFilter(BDTopoData):
         components: int | None = 0,
         length: int | None = 1000,
         merge_arcs: bool = True,
-        bike_paths: bool | dict = True,
-        bus_ways: bool | dict = True,
-        roundabouts: bool | dict = True,
-        dual_carriageways: bool | dict = True,
+        bike_paths: bool | dict | BikePathOptions = True,
+        bus_ways: bool | dict | BikePathOptions = True,
+        roundabouts: bool | dict | RoundaboutOptions = True,
+        dual_carriageways: bool | dict | DualCarriagewayOptions = True,
+        tramways: bool | dict | TramwayOptions = True,
         inspect: bool = False,
     ):
         start = time.perf_counter()
@@ -191,7 +210,21 @@ class BDTopoFilter(BDTopoData):
             "the parser" if self.parser is not None else self.cache_path.name,
         )
 
-        # provenance: the source and parser of the cache, and this filter
+        bike_paths = _thresholds(bike_paths, BikePathOptions)
+        bus_ways = _thresholds(bus_ways, BikePathOptions)
+        roundabouts = _thresholds(roundabouts, RoundaboutOptions)
+        dual_carriageways = _thresholds(dual_carriageways, DualCarriagewayOptions)
+        tramways = _thresholds(tramways, TramwayOptions)
+        steps = {
+            "bike_paths": bike_paths,
+            "bus_ways": bus_ways,
+            "roundabouts": roundabouts,
+            "dual_carriageways": dual_carriageways,
+            "tramways": tramways,
+        }
+
+        # provenance: the source and parser of the cache, and this filter with all its
+        # thresholds
         self.provenance = filter_provenance(
             self.data.attrs.get("provenance"),
             schema,
@@ -199,12 +232,14 @@ class BDTopoFilter(BDTopoData):
                 "components": components,
                 "length": length,
                 "merge_arcs": merge_arcs,
-                "bike_paths": bike_paths,
-                "bus_ways": bus_ways,
-                "roundabouts": roundabouts,
-                "dual_carriageways": dual_carriageways,
+                **{x: False if y is None else asdict(y) for x, y in steps.items()},
             },
         )
+
+        # the steps of the streets do not apply to the railways, added back before
+        # the merge of the arcs
+        rail = is_railway(self.data, schema)
+        railways, self.data = self.data[rail], self.data[~rail]
 
         # graph based filtering
         self.drop_unnamed_loops()
@@ -263,30 +298,25 @@ class BDTopoFilter(BDTopoData):
 
         # dedicated bike paths along a road become bike lanes of the road
         if bike_paths:
-            options = bike_paths if isinstance(bike_paths, dict) else {}
-            self.transfer_bike_paths(BikePathOptions(**options))
+            self.transfer_bike_paths(bike_paths)
 
         # roads reserved to buses along a road become bus lanes of the road
         if bus_ways:
-            options = bus_ways if isinstance(bus_ways, dict) else {}
-            self.transfer_bus_ways(BikePathOptions(**options))
+            self.transfer_bus_ways(bus_ways)
 
         # the two one way branches between a road and a roundabout become one arc
         if roundabouts:
-            options = roundabouts if isinstance(roundabouts, dict) else {}
-            self.merge_roundabout_branches(RoundaboutOptions(**options))
+            self.merge_roundabout_branches(roundabouts)
 
         # the two carriageways of a dual carriageway road move to their middle line
         if dual_carriageways:
-            options = dual_carriageways if isinstance(dual_carriageways, dict) else {}
-            self.merge_dual_carriageways(DualCarriagewayOptions(**options))
+            self.merge_dual_carriageways(dual_carriageways)
             if roundabouts:
-                options = roundabouts if isinstance(roundabouts, dict) else {}
-                self.merge_roundabout_branches(
-                    RoundaboutOptions(**options), step="roundabouts_2"
-                )
+                self.merge_roundabout_branches(roundabouts, step="roundabouts_2")
         if DUAL_COLUMN not in self.data:
             self.data[DUAL_COLUMN] = empty_dual_column(len(self.data), self.data.index)
+
+        self.add_railways(railways)
 
         # merge continuous arcs
         if merge_arcs:
@@ -302,6 +332,12 @@ class BDTopoFilter(BDTopoData):
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
         self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
+
+        if tramways:
+            self.add_tramways(tramways)
+        else:
+            for name in self.schema.tramway:
+                self.data[name] = no_lanes(self.data.index)
 
         # the parts of the BD TOPO arcs cut by the merging steps share a cleabs
         self.set_unique_cleabs()
@@ -931,6 +967,30 @@ class BDTopoFilter(BDTopoData):
             len(direction),
         )
 
+    def add_railways(self, railways: gpd.GeoDataFrame) -> None:
+        """Add the railways of the parser to the streets, see
+        urbanstreets.railways.network_railways"""
+        if len(railways):
+            rail = network_railways(railways, self.data, self.schema)
+            self.data = pd.concat([self.data, rail], ignore_index=True)
+        self.logger.info("add_railways: %d arcs", len(railways))
+
+    def add_tramways(self, options: TramwayOptions | None = None) -> None:
+        """Describe the trams on the streets they run along, see
+        urbanstreets.tramways.tram_lanes. Without the merge of the arcs, there is no
+        lineaire column: only the longest part of each arc is kept."""
+        lanes, rules = tram_lanes(self.data, self.schema, options)
+        for name, values in lanes.items():
+            self.data[name] = values
+        if self.schema.lineaire in self.data:
+            set_linear(self, rules)
+        beside = pd.DataFrame(lanes).notna().any(axis=1)
+        self.logger.info(
+            "add_tramways: %d streets with a tram, %.1f km",
+            int(beside.sum()),
+            self.data.geometry[beside].length.sum() / 1000,
+        )
+
     def transfer_bike_paths(self, options: BikePathOptions) -> None:
         """Dedicated bike paths along a road become bike lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths"""
@@ -1061,6 +1121,7 @@ class BDTopoFilter(BDTopoData):
 
         mask = loop & self.is_unnamed().to_numpy(dtype=bool, na_value=False)
         mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached | rural
+        mask &= ~is_railway(self.data, self.schema)
         before = len(self.data)
         self.data = self.data.loc[~mask]
         self._log_dropped("drop_unnamed_loops", before, " (unnamed loops)")
@@ -1144,7 +1205,9 @@ class BDTopoFilter(BDTopoData):
 
         # sort and update id with masks
         df = df.sort_values(["id", "pos"]).reset_index(drop=True)
-        unique_cols = sc.merge_unique_cols() + ["_dc_id", "_dc_cote"]
+        # never merged across a station
+        df["_gare"] = df[sc.gare[0]].notna().cumsum()
+        unique_cols = sc.merge_unique_cols() + ["_dc_id", "_dc_cote", "_gare"]
         unique_cols_no_na = sc.merge_unique_cols_no_na()
         df = subset_mergeid(df, unique_cols, unique_cols_no_na, "id", "pos")
 
