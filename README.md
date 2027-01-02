@@ -73,6 +73,7 @@ In a notebook, `logging.basicConfig(level=logging.INFO)` shows them instead.
 | `direction_vl`, `direction_tc`, `direction_velo`, `direction_pieton` | `True` one way along the geometry, `False` against it, NA both ways |
 | `vitesse_moyenne_vl`, `nombre_de_voies`, `largeur_de_chaussee`, `restriction`… | car speed, lanes, width, restrictions of size and weight |
 | `amenagement_cyclable_*`, `voie_bus_*` | bike lane and bus lane of each side, with the bike paths and bus ways that ran along the road |
+| `tramway_*` | tram along the road, on each side: number of tracks and distance to the axis |
 | `double_chaussee` | section, side and offset of a carriageway moved to the middle line of its road |
 | `lineaire` | details of the values that change along a merged arc |
 

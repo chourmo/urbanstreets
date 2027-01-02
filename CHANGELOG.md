@@ -12,6 +12,9 @@ from a BD TOPO geopackage are marked **output**.
   stations, whose names are in the new columns `gare_debut` and `gare_fin`, and never
   merged through them. They have no node in common with the streets, which do not
   change. They are kept whatever the size of their component.
+- **output** A tram that runs along a street or a pedestrian street, at most 20 m from
+  it, is described on the street: new columns `tramway_gauche` and `tramway_droit`
+  {voies, decalage}, with the details in `lineaire`. The tram stays an arc too.
 - **Breaking** `"tc"` has the railways with passengers too. Use the new mode `"bus"` for
   the streets alone; `"train"`, `"tramway"`, `"metro"` and `"funiculaire"` are the other
   parts of `"tc"`.

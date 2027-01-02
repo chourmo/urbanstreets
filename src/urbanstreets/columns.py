@@ -63,6 +63,14 @@ _ADRESSE = (
     "long de l'arc de 0 à 1)"
 )
 
+_TRAMWAY = (
+    "Tramway du côté {cote} de la géométrie, NA sans tramway, sinon {{voies, "
+    "decalage}} : un tramway parallèle à la voie, à 20 m au plus et au même niveau, "
+    "sur la rue la plus proche, à défaut la rue piétonne, "
+    "avec son nombre de voies et la distance de son axe à celui de la voie (m), "
+    "proche de 0 au milieu de la voie ; la plus grande longueur d'un arc, le détail "
+    "dans lineaire. Le tramway est aussi un arc Ferroviaire"
+)
 _GARE = (
     "Gare ou station {bout} point d'un arc ferroviaire, son nom ou sa nature, NA "
     "sans gare ; les voies sont coupées aux gares"
@@ -179,6 +187,8 @@ _NETWORK = {
     "amenagement_cyclable_droit": {"description": _AMENAGEMENT.format(cote="droit")},
     "voie_bus_gauche": {"description": _VOIE_BUS.format(cote="gauche")},
     "voie_bus_droit": {"description": _VOIE_BUS.format(cote="droit")},
+    "tramway_gauche": {"description": _TRAMWAY.format(cote="gauche")},
+    "tramway_droit": {"description": _TRAMWAY.format(cote="droit")},
     "double_chaussee": {
         "description": "Double chaussée, NA pour une voie ordinaire, sinon {id, debut, "
         "fin, cote, decalage} : les deux chaussées d'une voie à terre-plein central "

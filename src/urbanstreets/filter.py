@@ -29,6 +29,7 @@ from urbanstreets.dualcarriageways import (
     log_dual_carriageways,
     merge_dual_carriageways,
 )
+from urbanstreets.facades import set_linear
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
 from urbanstreets.railways import is_railway, network_railways
@@ -38,6 +39,7 @@ from urbanstreets.roundabouts import (
     merge_roundabout_branches,
 )
 from urbanstreets.schema import BDTopoRouteSchema
+from urbanstreets.tramways import tram_lanes
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
     align_arrow,
@@ -310,6 +312,8 @@ class BDTopoFilter(BDTopoData):
         # merging makes new loops, and access is now known: drop again the
         # unnamed loops that cars cannot use
         self.drop_unnamed_loops(self.data[self.schema.acces_vl].eq(False))
+
+        self.add_tramways()
 
         # the parts of the BD TOPO arcs cut by the merging steps share a cleabs
         self.set_unique_cleabs()
@@ -946,6 +950,22 @@ class BDTopoFilter(BDTopoData):
             rail = network_railways(railways, self.data, self.schema)
             self.data = pd.concat([self.data, rail], ignore_index=True)
         self.logger.info("add_railways: %d arcs", len(railways))
+
+    def add_tramways(self) -> None:
+        """Describe the trams on the streets they run along, see
+        urbanstreets.tramways.tram_lanes. Without the merge of the arcs, there is no
+        lineaire column: only the longest part of each arc is kept."""
+        lanes, rules = tram_lanes(self.data, self.schema)
+        for name, values in lanes.items():
+            self.data[name] = values
+        if self.schema.lineaire in self.data:
+            set_linear(self, rules)
+        beside = pd.DataFrame(lanes).notna().any(axis=1)
+        self.logger.info(
+            "add_tramways: %d streets with a tram, %.1f km",
+            int(beside.sum()),
+            self.data.geometry[beside].length.sum() / 1000,
+        )
 
     def transfer_bike_paths(self, options: BikePathOptions) -> None:
         """Dedicated bike paths along a road become bike lanes of the road, see

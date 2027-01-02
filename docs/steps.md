@@ -53,6 +53,7 @@ Zones smaller than 1 ha are ignored.
 | `add_railways` | Adds the railways, set apart from the steps above, with the `nature` Ferroviaire: open to transit both ways, but for the service tracks, and closed to the other modes | 8,279 arcs |
 | `merge_arcs` | Merges the arcs across nodes of degree 2, but for the stations, when their access, directions, nature, name, detailed nature, commune, BAN street id, and section and side of dual carriageway are the same, with the details of the other values in `lineaire` | 968,571 arcs merged into 704,794 |
 | `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 942 arcs |
+| `add_tramways` | Describes the trams on the nearest parallel street, else on a footway with a street name (a pedestrian street), at most 20 m away, at the same level at this point and over at least 20 m: number of tracks and distance to the axis, on each side. The tram arcs stay | 455 arcs with a tram on the left, 242 on the right; 66.2 km of streets |
 | `unique_cleabs` | One `cleabs` for each arc, when the steps above cut a BD TOPO arc between several arcs | 9,034 arcs shared theirs; 8,036 changed, 2,374 of them to a negative number |
 
 The network of R93 has 703,852 arcs. The parser took about 6 s and the filter about 39 s, measured once on a laptop.

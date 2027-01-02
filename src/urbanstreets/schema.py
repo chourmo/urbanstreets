@@ -116,6 +116,8 @@ class BDTopoRouteSchema:
     )
     # name of the station at the first and last points of an arc
     gare: tuple[str, str] = ("gare_debut", "gare_fin")
+    # tram along a street, on its left and on its right
+    tramway: tuple[str, str] = ("tramway_gauche", "tramway_droit")
 
     # ----------------------------------------------------------------------------------
     # route queries
