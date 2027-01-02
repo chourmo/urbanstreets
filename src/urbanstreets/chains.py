@@ -10,8 +10,15 @@ from urbanstreets.geometry import union
 from urbanstreets.segments import cut_parts, slopes
 
 
-def walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
-    """Chains of streets joined at nodes of two streets, as (row, reversed)"""
+def walk(
+    source: np.ndarray,
+    target: np.ndarray,
+    ring: np.ndarray,
+    sides: np.ndarray | None = None,
+) -> list:
+    """Chains of streets joined at nodes of two streets, as (row, reversed). With
+    sides, the flags of the left and right sides that each street has, a street and
+    one way of a dual carriageway are not joined"""
     n = len(source)
     node = np.r_[source, target]
     ends = pd.DataFrame({"node": node, "key": np.r_[np.arange(n), np.arange(n)] * 2})
@@ -21,7 +28,15 @@ def walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
     # not the nodes shared with a roundabout
     pair = pair[pair.groupby("node")["key"].transform("size") == 2].sort_values("node")
     keys = pair["key"].to_numpy()
-    joined = zip(keys[::2], keys[1::2], strict=True)
+    one, other = keys[::2], keys[1::2]
+    if sides is not None:
+        # both read along the chain, from one to the other
+        before = np.where(one[:, None] % 2 == 1, sides[one // 2], sides[one // 2, ::-1])
+        after = sides[other // 2]
+        after = np.where(other[:, None] % 2 == 0, after, after[:, ::-1])
+        same = (before == after).all(axis=1)
+        one, other = one[same], other[same]
+    joined = zip(one, other, strict=True)
     link = {a: b for a, b in joined if a // 2 != b // 2}
     link |= {b: a for a, b in link.items()}
 
@@ -50,7 +65,8 @@ MEMBERS = ["row", "arc", "start", "line", "size", "back"]
 def join_streets(
     lines: np.ndarray, table: pd.DataFrame, flags: pd.DataFrame | None, ring: np.ndarray
 ) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame | None, np.ndarray, pd.DataFrame]:
-    """One line and row for the streets joined at nodes of two streets.
+    """One line and row for the streets joined at nodes of two streets, when they have
+    the same sides.
 
     table has one row by line, with ``source``, ``target``, the sides ``1`` and
     ``-1``, ``left`` and ``right`` (facades), ``half``, ``wall`` and ``built``.
@@ -65,7 +81,8 @@ def join_streets(
     n = len(lines)
     size = shapely.length(lines)
     table = table.assign(count=1)
-    chains = walk(table["source"].to_numpy(), table["target"].to_numpy(), ring)
+    sides = table[[1, -1]].notna().to_numpy()
+    chains = walk(table["source"].to_numpy(), table["target"].to_numpy(), ring, sides)
     if not chains:
         return lines, table, flags, ring, pd.DataFrame(columns=MEMBERS)
 

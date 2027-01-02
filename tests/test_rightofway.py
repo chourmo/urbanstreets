@@ -449,6 +449,31 @@ def test_streets_following_each_other_are_merged():
     assert ring.tolist() == [False]
 
 
+def test_a_street_is_not_joined_to_one_way_of_a_dual_carriageway():
+    lines = [[(0, 0), (10, 0)], [(10, 0), (30, 0)], [(60, 0), (30, 0)]]
+    lines = np.array([LineString(x) for x in lines], dtype=object)
+    # the last two are the same way, which only has its right side: the last one is
+    # drawn backwards
+    table = pd.DataFrame(
+        {
+            "arc": [0, 1, 2],
+            "source": [1, 2, 4],
+            "target": [2, 3, 3],
+            1: [3.0, np.nan, 5.0],
+            -1: [3.0, 4.0, np.nan],
+        }
+    ).assign(left=9.0, right=9.0, half=3.0, wall=9.0, built=np.nan)
+
+    _, table, *_, members = join_streets(lines, table, None, np.zeros(3, dtype=bool))
+
+    assert sorted(table["count"]) == [1, 2]
+    street, way = (table[table["count"] == x].iloc[0] for x in (1, 2))
+    assert (street["arc"], street[1], street[-1]) == (0, 3, 3)
+    # a single side for both parts of the way
+    assert sorted(way[[1, -1]].fillna(0)) == [0, 5]
+    assert sorted(members["arc"]) == [1, 2]
+
+
 def test_a_merged_polygon_is_split_between_three_streets():
     lines = [[(0, 0), (10, 0)], [(10, 0), (30, 0)], [(30, 0), (60, 0)]]
     lines = np.array([LineString(x) for x in lines], dtype=object)

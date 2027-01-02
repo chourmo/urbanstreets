@@ -41,6 +41,8 @@ from a BD TOPO geopackage are marked **output**.
 - New options of the trams: `tramways` of `BDTopoFilter` (`TramwayOptions`),
   `station_distance` of `BDTopoParser`, `tram_width` (3 m by track) and `tram_beside`
   of the right-of-way, and `tram` of `JunctionOptions`.
+- **output** Right-of-way: one way of a dual carriageway no longer has a width on the
+  side of the median when it follows an ordinary street.
 - Right-of-way: `add_right_of_way` with blocks no longer fails on an invalid void, found
   on the whole of Marseille.
 - Right-of-way: an area without any urban street no longer fails.
