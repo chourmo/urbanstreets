@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.23.0 (2027-01-02)
 
 - New method `Streets.add_profiles`: the cross-section profiles, in the columns `profil`
   (types of the elements from left to right, as `"s d< d> b> s"`) and `profil_largeurs`
