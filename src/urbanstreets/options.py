@@ -285,7 +285,7 @@ def _is_complete(value, kind: type) -> bool:
 @dataclass(frozen=True)
 class RightOfWayOptions(_Options):
     """Options of the right-of-way, the same ones for Streets.add_right_of_way,
-    refine_right_of_way and right_of_way.
+    refine_right_of_way, balance_right_of_way and right_of_way.
 
     Parameters
     ----------
@@ -300,6 +300,8 @@ class RightOfWayOptions(_Options):
         Width of a bus lane, and of each track of a tram, in metres.
     tram_beside : float, default 5
         Widest space between the carriageway and a tram beside it, in metres.
+    side_ratio, side_floor : float, default 4 and 5
+        See Streets.balance_right_of_way.
     junctions : JunctionOptions or dict
         The thresholds of the junctions, or those that change.
     ground : dict
@@ -323,6 +325,8 @@ class RightOfWayOptions(_Options):
     bus_width: float = 3.5
     tram_width: float = TRAM_WIDTH
     tram_beside: float = BESIDE
+    side_ratio: float = 4.0
+    side_floor: float = 5.0
     junctions: JunctionOptions | dict = field(default_factory=JunctionOptions)
     ground: dict = field(default_factory=dict)
 

@@ -173,6 +173,7 @@ def side_minimum(
     bus_width: float = 3.5,
     tram_width: float = TRAM_WIDTH,
     tram_beside: float = BESIDE,
+    beside: float = BESIDE,
 ) -> dict[int, tuple[np.ndarray, np.ndarray]]:
     """Minimum width of each side of the streets, 1 for the left and -1 for the right,
     and whether the side is one of the street: a dual carriageway only has the side of
@@ -180,11 +181,11 @@ def side_minimum(
 
     The minimum is made of what is known: half the carriageway (lane_width by lane
     without a width, 3 m by default), and the bike and bus lanes which do not go farther
-    than BESIDE beyond it: a lane farther away is left out. A bike lane without offset
-    is beside the carriageway, a bus lane is one of its lanes. bike_widths are the
-    widths by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus
-    lane. A tram counts when its near edge is within tram_beside, tram_width for each
-    track."""
+    than beside (BESIDE) beyond it: a lane farther away is left out. Without offset, a
+    bike lane is beside the carriageway, a bus lane is one of its lanes. bike_widths
+    are the widths by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a
+    bus lane. A tram counts when its near edge is within tram_beside, tram_width for
+    each track."""
     data = streets.data
     bike_widths = BIKE_WIDTHS if bike_widths is None else bike_widths
     width = carriageway_width(data, lane_width)
@@ -209,7 +210,7 @@ def side_minimum(
         cycle_edge = np.where(np.isnan(shift), mini + size, shift + size / 2)
         bus = _struct(data, f"voie_bus_{lane}", ["decalage"])["decalage"]
         bus_edge = bus.astype("float64").to_numpy() + bus_width / 2
-        limit, near = mini + BESIDE, mini + tram_beside
+        limit, near = mini + beside, mini + tram_beside
         for edge in (cycle_edge, bus_edge):
             mini = np.fmax(mini, np.where(edge <= limit, edge, np.nan))
         # a tram is wider than the other lanes: its near edge tells if it is beside

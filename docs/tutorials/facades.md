@@ -250,6 +250,32 @@ A street is read again when its axis, its facades, its width or the streets at i
 changed. The images, the thresholds and the version of urbanstreets must be the same;
 `changed` gives the areas where the images changed.
 
+### A side much wider than the other one
+
+A car park or a yard open on the street is often taken for the street: one side is then
+much wider than the other one. `balance_right_of_way` reduces it. The space of a side,
+beyond the carriageway and the lanes, is at most 4 times the one in front of it, and 5 m
+are always left.
+
+```py
+options = us.RightOfWayOptions(side_ratio=3, side_floor=5)
+streets.balance_right_of_way(options)
+```
+
+Both sides are compared all along the street. The widths of the cadastre and the squares
+do not change. Call it last, and keep the file written before it for `previous`.
+
+### Sidewalks
+
+`add_sidewalks` gives what the carriageway and the lanes leave of the right-of-way on
+each side, in decimetres, in `trottoir_gauche` and `trottoir_droit`. It is an estimate:
+the trees and the parked cars are in it.
+
+```py
+streets.add_sidewalks()
+without = streets.data["trottoir_gauche"].eq(0)  # NA is not known
+```
+
 ## Right-of-way corrected by hand
 
 The right-of-way is an estimate. `limit_lines` gives its limits as lines, to look at

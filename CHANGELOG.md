@@ -31,6 +31,13 @@ from a BD TOPO geopackage are marked **output**.
 - **output** Right-of-way: a bike lane painted on the road (Bande) widens the minimum of
   its side by 1.5 m, as the other bike lanes: the carriageway width of the BD TOPO does
   not count them.
+- New method `Streets.balance_right_of_way`, to call last: it reduces a side much wider
+  than the other one, which is private land open on the street. The space beyond the
+  carriageway and the lanes is at most 4 times the one of the other side, and 5 m are
+  always left (`side_ratio` and `side_floor` of `RightOfWayOptions`).
+- New method `Streets.add_sidewalks`: estimated widths of the sidewalks, in the columns
+  `trottoir_gauche` and `trottoir_droit`, what the carriageway and the lanes leave of the
+  right-of-way. 0 is no sidewalk, NA is not known.
 - Options in one object: `BDTopoOptions` for the parser and the filter,
   `RightOfWayOptions` for the right-of-way (`options` of `add_right_of_way`,
   `refine_right_of_way` and `right_of_way`). Both are read from a TOML file
@@ -46,6 +53,7 @@ from a BD TOPO geopackage are marked **output**.
 - Right-of-way: `add_right_of_way` with blocks no longer fails on an invalid void, found
   on the whole of Marseille.
 - Right-of-way: an area without any urban street no longer fails.
+- `split_linear` no longer fails on streets without any value that changes along them.
 - Right-of-way: with blocks, the void around a roundabout is no longer a square when it
   is less than 40 m wide and has no name of a square: its outline is read in the images.
 - Format of the files: 0.10.

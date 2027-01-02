@@ -10,6 +10,7 @@ import geopandas as gpd
 import pandas as pd
 import pandasgraph as pg
 
+from urbanstreets.asymmetry import balance_right_of_way
 from urbanstreets.columns import COLUMNS
 from urbanstreets.corrections import apply_corrections, limit_lines
 from urbanstreets.facades import service_roads
@@ -19,6 +20,7 @@ from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.options import RightOfWayOptions, chosen_options
 from urbanstreets.rightofway import right_of_way
+from urbanstreets.sidewalks import add_sidewalks
 from urbanstreets.strokes import strokes
 from urbanstreets.traveltimes import (
     OSLO_MAX_CURVATURE,
@@ -1320,6 +1322,66 @@ class Streets:
         """
         used = chosen_options(options, junctions, **widths)
         refine_right_of_way(self, ground, used, previous, changed)
+
+    def balance_right_of_way(self, options: RightOfWayOptions | None = None) -> None:
+        """Reduce the widths of add_right_of_way where one side of a street is much
+        wider than the other one: it is private land, such as a car park or a yard open
+        on the street.
+
+        The space of a side is what is beyond the carriageway and the bike, bus and tram
+        lanes known. It is at most ``side_ratio`` times the one in front of it, and
+        ``side_floor`` metres are always left. Both are compared all along the street,
+        wherever one of them changes. The two ways of a dual carriageway face each
+        other across their median.
+
+        The widths from the cadastre, those drawn or checked by hand and the streets in
+        a square do not change. Nor does a side in front of one at its minimum, which
+        is not known, unless no limit was found up to ``reach`` in the images.
+
+        Call it last, after refine_right_of_way: its argument ``previous`` needs the
+        streets before this method.
+
+        Parameters
+        ----------
+        options : RightOfWayOptions, optional
+            The ones of add_right_of_way, with ``side_ratio`` (4) and ``side_floor``
+            (5 m).
+
+        Examples
+        --------
+        >>> streets.add_right_of_way(obstacles, places)  # doctest: +SKIP
+        >>> streets.refine_right_of_way(ground)  # doctest: +SKIP
+        >>> streets.balance_right_of_way()  # doctest: +SKIP
+        """
+        balance_right_of_way(self, chosen_options(options, None))
+
+    def add_sidewalks(self, options: RightOfWayOptions | None = None) -> None:
+        """Add the widths of the sidewalks, ``trottoir_gauche`` and ``trottoir_droit``:
+        what the carriageway and the bike, bus and tram lanes leave of the right-of-way,
+        in decimetres, with the details along the street in ``lineaire``.
+
+        It is an estimate: the trees, the parked cars and the separations are in it, and
+        nothing tells a sidewalk from a verge. 0 is no sidewalk, less than 0.3 m, as on
+        the slip roads and the motorways. NA is not known: a side at its minimum, where
+        no limit was found, a junction, a square, and a street closed to cars, which is
+        shared. Only the side of its traffic for one way of a dual carriageway.
+
+        The widths of 3 m for 1 lane and 4 m for 2 lanes are default values of BD TOPO:
+        ``lane_width`` by lane replaces them. The axis is not always in the middle of
+        the carriageway: it moves by 2 m at most, as much on a whole street, to leave
+        1.5 m on both sides.
+
+        Parameters
+        ----------
+        options : RightOfWayOptions, optional
+            The ones of add_right_of_way.
+
+        Examples
+        --------
+        >>> streets.balance_right_of_way()  # doctest: +SKIP
+        >>> streets.add_sidewalks()  # doctest: +SKIP
+        """
+        add_sidewalks(self, chosen_options(options, None))
 
     def limit_lines(self) -> gpd.GeoDataFrame:
         """Limits of the right-of-way as lines, from the columns of

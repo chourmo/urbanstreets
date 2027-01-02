@@ -28,6 +28,12 @@ _ETAT = (
     "cadastre (îlots), corrigée (limite dessinée) ou validée (estimation "
     "vérifiée), NA sans emprise (Streets.add_right_of_way, Streets.apply_corrections)"
 )
+_TROTTOIR = (
+    "Largeur du trottoir à {cote} de la géométrie, estimée : ce que la chaussée et les "
+    "aménagements laissent de l'emprise, arbres et stationnement compris ; 0 sans "
+    "trottoir, NA si inconnue (emprise à son minimum), dans un carrefour, une place ou "
+    "une rue fermée aux voitures (Streets.add_sidewalks)"
+)
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
     "Sens de circulation {mode} : vrai pour un seul sens dans le sens de la "
@@ -237,6 +243,14 @@ STREETS_COLUMNS = {
     },
     "etat_emprise_gauche": {"description": _ETAT.format(cote="gauche") + _LINEAIRE},
     "etat_emprise_droite": {"description": _ETAT.format(cote="droite") + _LINEAIRE},
+    "trottoir_gauche": {
+        "description": _TROTTOIR.format(cote="gauche") + _LINEAIRE,
+        "unit": "dm",
+    },
+    "trottoir_droit": {
+        "description": _TROTTOIR.format(cote="droite") + _LINEAIRE,
+        "unit": "dm",
+    },
     "place_id": {
         "description": "Identifiant de la place qui contient la plus grande partie "
         "de l'arc : le cleabs de l'arc qui porte son polygone, NA hors d'une place "

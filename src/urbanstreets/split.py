@@ -143,7 +143,8 @@ def split_linear(
     p_pos = np.round(np.concatenate(points_pos), 9)
     order = np.lexsort((p_pos, p_row))
     p_row, p_pos = p_row[order], p_pos[order]
-    keep = np.append(True, (p_row[1:] != p_row[:-1]) | (p_pos[1:] != p_pos[:-1]))
+    keep = np.ones(len(p_row), dtype=bool)
+    keep[1:] = (p_row[1:] != p_row[:-1]) | (p_pos[1:] != p_pos[:-1])
     p_row, p_pos = p_row[keep], p_pos[keep]
 
     # sub-arcs between consecutive break points of an arc
@@ -154,8 +155,8 @@ def split_linear(
     s_mid = (s_debut + s_fin) / 2
 
     parts = df.iloc[rows[s_row]].copy()
-    first = np.append(True, s_row[1:] != s_row[:-1])
-    last = np.append(s_row[1:] != s_row[:-1], True)
+    first, last = np.ones((2, len(s_row)), dtype=bool)
+    first[1:] = last[:-1] = s_row[1:] != s_row[:-1]
 
     # values of the rules covering each sub-arc, the arc value elsewhere
     for name, (r, d, f, flat) in rules.items():
