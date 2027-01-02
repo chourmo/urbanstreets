@@ -12,7 +12,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import pytest
-from test_pipeline import CRS, SCHEMA, write_gpkg, zone
+from test_pipeline import CRS, SCHEMA, line, write_gpkg, zone
 
 from urbanstreets import BDTopoFilter, BDTopoParser
 
@@ -56,7 +56,15 @@ def write_obstacles(path: Path) -> None:
     ]
     layers = {
         "batiment": [house | {"geometry": geometry} for geometry in houses],
-        "troncon_de_voie_ferree": [rail | {"geometry": zone(0, 700, 9, 709).boundary}],
+        "troncon_de_voie_ferree": [
+            rail
+            | {
+                "cleabs": f"TRONFERR{1:016d}",
+                "nombre_de_voies": 1,
+                "cpx_toponyme": None,
+                "geometry": line([(0, 700, 0), (9, 709, 0)]),
+            }
+        ],
         "surface_hydrographique": [{level: "0", "geometry": zone(0, 800, 9, 809)}],
         "limite_terre_mer": [
             {"type_de_limite": "Limite", "geometry": zone(0, 900, 9, 909).boundary}

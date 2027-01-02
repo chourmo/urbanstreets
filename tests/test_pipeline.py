@@ -424,6 +424,7 @@ def write_gpkg(path: Path, changes: dict[str, dict] | None = None) -> None:
                 {
                     "nature": "Port",
                     "nature_detaillee": None,
+                    "toponyme": None,
                     "geometry": zone(480, 40, 700, 160),
                 }
             ]
@@ -841,7 +842,7 @@ def test_provenance(filtered, parsed, streets_file):
     prov = filtered.attrs["provenance"]
     assert ph.validate(prov) == []
     assert prov["producer"]["name"] == "urbanstreets"
-    assert prov["producer"]["format_version"] == "0.9"
+    assert prov["producer"]["format_version"] == "0.10"
     software = prov["software"]
     assert set(software) >= {"urbanstreets", "pandasgraph", "geometryhelpers"}
     # the file name only, never its folder; the test name is not an IGN name

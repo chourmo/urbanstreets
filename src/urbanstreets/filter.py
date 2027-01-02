@@ -31,6 +31,7 @@ from urbanstreets.dualcarriageways import (
 )
 from urbanstreets.parser import BDTopoParser
 from urbanstreets.provenance import filter_provenance
+from urbanstreets.railways import is_railway, network_railways
 from urbanstreets.roundabouts import (
     RoundaboutOptions,
     log_roundabouts,
@@ -206,6 +207,11 @@ class BDTopoFilter(BDTopoData):
             },
         )
 
+        # the steps of the streets do not apply to the railways, added back before
+        # the merge of the arcs
+        rail = is_railway(self.data, schema)
+        railways, self.data = self.data[rail], self.data[~rail]
+
         # graph based filtering
         self.drop_unnamed_loops()
         self.filter_components(components)
@@ -287,6 +293,8 @@ class BDTopoFilter(BDTopoData):
                 )
         if DUAL_COLUMN not in self.data:
             self.data[DUAL_COLUMN] = empty_dual_column(len(self.data), self.data.index)
+
+        self.add_railways(railways)
 
         # merge continuous arcs
         if merge_arcs:
@@ -931,6 +939,14 @@ class BDTopoFilter(BDTopoData):
             len(direction),
         )
 
+    def add_railways(self, railways: gpd.GeoDataFrame) -> None:
+        """Add the railways of the parser to the streets, see
+        urbanstreets.railways.network_railways"""
+        if len(railways):
+            rail = network_railways(railways, self.data, self.schema)
+            self.data = pd.concat([self.data, rail], ignore_index=True)
+        self.logger.info("add_railways: %d arcs", len(railways))
+
     def transfer_bike_paths(self, options: BikePathOptions) -> None:
         """Dedicated bike paths along a road become bike lanes of the road, see
         urbanstreets.bikepaths.transfer_bike_paths"""
@@ -1061,6 +1077,7 @@ class BDTopoFilter(BDTopoData):
 
         mask = loop & self.is_unnamed().to_numpy(dtype=bool, na_value=False)
         mask &= no_car.to_numpy(dtype=bool, na_value=False) | ~attached | rural
+        mask &= ~is_railway(self.data, self.schema)
         before = len(self.data)
         self.data = self.data.loc[~mask]
         self._log_dropped("drop_unnamed_loops", before, " (unnamed loops)")
@@ -1144,7 +1161,9 @@ class BDTopoFilter(BDTopoData):
 
         # sort and update id with masks
         df = df.sort_values(["id", "pos"]).reset_index(drop=True)
-        unique_cols = sc.merge_unique_cols() + ["_dc_id", "_dc_cote"]
+        # never merged across a station
+        df["_gare"] = df[sc.gare[0]].notna().cumsum()
+        unique_cols = sc.merge_unique_cols() + ["_dc_id", "_dc_cote", "_gare"]
         unique_cols_no_na = sc.merge_unique_cols_no_na()
         df = subset_mergeid(df, unique_cols, unique_cols_no_na, "id", "pos")
 

@@ -27,7 +27,7 @@ print(len(centre.data), "streets in the box")
 
 ## Modes
 
-The modes are `"vl"` (cars), `"tc"` (buses), `"velo"` (bikes), `"vae"`
+The modes are `"vl"` (cars), `"tc"` (transit: `"bus"` and the railways), `"velo"` (bikes), `"vae"`
 (electric bikes, on the bike network) and `"walk"`. `df_for_mode` gives the
 streets open to a mode, with their direction; `restricted=True` adds the
 streets with a restricted access, `travel_time=True` the travel times in

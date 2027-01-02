@@ -41,6 +41,9 @@ def test_obstacles_keep_what_bounds_a_street(tmp_path):
         {
             LEVEL: ["0", "0", "-1", "0"],
             "nature": ["Voie de service", "Tramway", "LGV", "Métro"],
+            "cleabs": [f"TRONFERR{x:016d}" for x in range(4)],
+            "nombre_de_voies": [1] * 4,
+            "cpx_toponyme": [None] * 4,
             STATE: ["En service"] * 4,
         },
         [line] * 4,

@@ -49,7 +49,33 @@ MODES = {
     "vae": ("acces_velo", "dir_velo"),
     "tc": ("acces_transit", "dir_transit"),
     "walk": ("acces_pieton", "dir_pieton"),
+    # parts of tc
+    "bus": ("acces_transit", "dir_transit"),
+    "train": ("acces_transit", "dir_transit"),
+    "tramway": ("acces_transit", "dir_transit"),
+    "metro": ("acces_transit", "dir_transit"),
+    "funiculaire": ("acces_transit", "dir_transit"),
 }
+
+RAIL_MODES = {
+    "train": ("Train", "LGV"),
+    "tramway": ("Tramway",),
+    "metro": ("Métro",),
+    "funiculaire": ("Funiculaire",),
+}
+"""Railways of each mode, by ``nature_detaillee``."""
+
+RAIL_SPEEDS = {
+    "Train": 70.0,
+    "LGV": 200.0,
+    "Tramway": 16.0,
+    "Métro": 32.0,
+    "Funiculaire": 15.0,
+}
+"""Default speeds of transit on the railways, in km/h, stops included, by
+``nature_detaillee``. Train, Tramway and Métro are the mean speeds of the GTFS of
+Provence-Alpes-Côte d'Azur in 2026 (regional trains, Marseille and Aubagne); LGV
+and Funiculaire are not measured."""
 
 # attrs naming a column of the data, checked when they are set
 COLUMN_ATTRS = (
@@ -94,7 +120,9 @@ class Streets:
     The column names and the direction values are read from the attrs of the
     GeoDataFrame, written by BDTopoFilter. Modes are ``"vl"`` (cars),
     ``"velo"`` (bikes), ``"vae"`` (electric bikes, on the streets of bikes),
-    ``"tc"`` (transit) and ``"walk"``.
+    ``"walk"`` and ``"tc"`` (transit). ``"bus"``, ``"train"``, ``"tramway"``,
+    ``"metro"`` and ``"funiculaire"`` are the parts of ``"tc"``: the railways are
+    arcs of the network, without link to the streets.
 
     Parameters
     ----------
@@ -262,7 +290,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -284,7 +312,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -299,7 +327,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
 
         Returns
         -------
@@ -332,7 +360,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series or pandas.Index, optional
             Rows to return, all if None.
 
@@ -351,7 +379,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series or pandas.Index, optional
             Rows to return, all if None.
 
@@ -362,13 +390,33 @@ class Streets:
         """
         return self._direction_mask(mode, self.backward, mask)
 
+    def railways(self) -> pd.Series:
+        """True for the railways (``nature`` Ferroviaire).
+
+        Returns
+        -------
+        pandas.Series
+            Booleans. All False for a file without railways (before 0.22).
+        """
+        return self._column("nature").eq("Ferroviaire").fillna(False).astype(bool)
+
+    def _access(self, mode: str) -> pd.Series:
+        """Access column of a mode, False for the arcs of the other transit modes"""
+        access = self.data[self.modal_access(mode)]
+        if mode == "bus":
+            return access.mask(self.railways(), False)
+        if mode in RAIL_MODES:
+            kind = self._column("nature_detaillee")
+            return access.where(self.railways() & kind.isin(RAIL_MODES[mode]), False)
+        return access
+
     def is_full_acces(self, mode: str, mask: pd.Series | None = None) -> pd.Series:
         """True for the streets open to the mode, even with a restricted access.
 
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series, optional
             Rows to return, all if None.
 
@@ -377,7 +425,7 @@ class Streets:
         pandas.Series
             Booleans: access True or NA.
         """
-        acces = self.data[self.modal_access(mode)]
+        acces = self._access(mode)
         acces_mask = (acces.eq(True) | acces.isna()).fillna(False).astype(bool)
         if mask is None:
             return acces_mask
@@ -389,7 +437,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         mask : pandas.Series, optional
             Rows to return, all if None.
 
@@ -398,7 +446,7 @@ class Streets:
         pandas.Series
             Booleans: access True.
         """
-        acces = self.data[self.modal_access(mode)]
+        acces = self._access(mode)
         acces_mask = acces.eq(True).fillna(False).astype(bool)
         if mask is None:
             return acces_mask
@@ -415,7 +463,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
         travel_time : bool, default False
@@ -465,7 +513,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
 
@@ -563,7 +611,7 @@ class Streets:
         )
 
     def filter_components(self, threshold: int = 0) -> None:
-        """Keep the large connected components.
+        """Keep the large connected components of the streets, and the railways.
 
         Parameters
         ----------
@@ -571,12 +619,14 @@ class Streets:
             Minimum number of nodes of a component, 0 to keep the largest one
             only.
         """
-        self.data = pg.filter_components(
-            self.data,
+        rail = self.railways()
+        kept = pg.filter_components(
+            self.data[~rail],
             self.source,
             self.target,
             min_size=threshold or None,
         )
+        self.data = self.data[rail | self.data.index.isin(kept.index)]
 
     # ----------------------------------------------------------------------------------
     # continuity
@@ -642,7 +692,7 @@ class Streets:
         Parameters
         ----------
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         default_speed : float, optional
             Speed in km/h replacing the default speed of the walk, bike and
             transit times; ignored for cars, that use the car speed column.
@@ -668,7 +718,7 @@ class Streets:
             return self.bike_time(**speed, reverse=reverse)
         elif mode == "vae":
             return self.bike_time(**speed, reverse=reverse, electric=True)
-        elif mode == "tc":
+        elif MODES[mode] == MODES["tc"]:
             return self.transit_time(**speed)
         return self.walk_time(**speed, reverse=reverse)
 
@@ -700,21 +750,35 @@ class Streets:
             self.cache_lengths()
         return self.travel_time(self.data[self.length], self.data[self.vitesse_vl])
 
-    def transit_time(self, default_speed: float = 20) -> pd.Series:
-        """Travel time of a bus in seconds, from the car speed.
+    def transit_time(
+        self,
+        default_speed: float = 20,
+        rail_speeds: dict[str, float] | None = None,
+    ) -> pd.Series:
+        """Travel time of transit in seconds.
+
+        Buses go at the car speed; BD TOPO gives no speed to the railways, they get
+        one by kind.
 
         Parameters
         ----------
         default_speed : float, default 20
             Speed in km/h of the streets without car speed.
+        rail_speeds : dict, optional
+            Speeds in km/h of the railways, by ``nature_detaillee``, replacing those
+            of ``urbanstreets.streets.RAIL_SPEEDS``, such as ``{"Tramway": 18}``.
 
         Returns
         -------
         pandas.Series
+            Service tracks get the default speed.
         """
         if self.length is None:
             self.cache_lengths()
-        speed = self.data[self.vitesse_vl].fillna(default_speed)
+        speeds = RAIL_SPEEDS | (rail_speeds or {})
+        rail = self._column("nature_detaillee").map(speeds).where(self.railways())
+        speed = self.data[self.vitesse_vl].fillna(rail.astype(float))
+        speed = speed.fillna(default_speed)
         return self.travel_time(self.data[self.length], speed)
 
     def walk_time(
@@ -1447,7 +1511,7 @@ class Streets:
         other : geopandas.GeoDataFrame
             Lines to match, with attrs as returned by df_for_mode.
         mode : str
-            One of ``"vl"``, ``"velo"``, ``"vae"``, ``"tc"``, ``"walk"``.
+            One of the modes, see Streets.
         restricted : bool, default False
             Keep the streets with a restricted access (NA) too.
         interval : float, default 5

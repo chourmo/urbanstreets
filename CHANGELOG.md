@@ -4,6 +4,21 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- **output** Railways: the trains, trams, metros and funiculars in service are arcs of
+  the network, with the `nature` `"Ferroviaire"` and their kind in `nature_detaillee`
+  (Train, LGV, Voie de service, Tramway, Métro, Funiculaire). They are cut at the
+  stations, whose names are in the new columns `gare_debut` and `gare_fin`, and never
+  merged through them. They have no node in common with the streets, which do not
+  change. They are kept whatever the size of their component.
+- **Breaking** `"tc"` has the railways with passengers too. Use the new mode `"bus"` for
+  the streets alone; `"train"`, `"tramway"`, `"metro"` and `"funiculaire"` are the other
+  parts of `"tc"`.
+- `Streets.transit_time` has speeds for the railways (`rail_speeds`), stops included.
+  `Streets.railways` gives the mask of the railways.
+- Format of the files: 0.10.
+
 ## 0.21.1 (2027-01-01)
 
 - Right-of-way: the blocks given to `add_right_of_way` are read about twice as fast.

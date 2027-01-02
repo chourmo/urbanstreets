@@ -7,6 +7,7 @@
 | Step | What it does | R93 |
 |---|---|---|
 | `read` | Reads the `troncon_de_route` layer, keeping the arcs in service (`etat_de_l_objet`), without the DFCI tracks and, unless `rural=True`, without the non urban Sentier, Chemin and Escalier that have no address name | 1,098,102 arcs of the 1,587,511 of the layer |
+| `railways` | Reads the `troncon_de_voie_ferree` layer, the arcs in service, and cuts them at the passenger stations of `equipement_de_transport`, at most 30 m from a track of their kind. BD TOPO has no node there. A station less than 10 m from the end of an arc takes this end | 7,914 arcs cut into 8,279, 778 ends at a station |
 | `fill_communes` | Gives the arcs without a commune on either side the commune of the `commune` layer that contains their middle | 3,930 arcs without commune, 3,166 filled |
 | `copy_vitesse` | Takes `vitesse_collaborative` when `vitesse_moyenne_vl` is missing | 0 |
 | `fix_names` | Copies the address name of one side to the other within the same commune, takes the collaborative names when both are missing and equal, then makes one street name (`nom_voie`, both sides joined when they differ) | 294 right names, 164 left names, 293,254 collaborative names |
@@ -49,7 +50,8 @@ Zones smaller than 1 ha are ignored.
 | `roundabouts` | The two one way branches between a road and a roundabout become one two way arc, see below (`roundabouts=True`) | 6,548 of 6,634 pairs of branches merged (5,879 triangles, 710 junctions found); 6,384 ring arcs split; 118 paths reconnected, 49 paths between two branches dropped |
 | `dual_carriageways` | The two carriageways of dual carriageway roads move to their middle line, then the eyes, then the one way roads between two roundabouts, see below (`dual_carriageways=True`) | 2,274 sections of dual carriageways, 1,914 eyes and 50 pairs between two roundabouts; 3,236 junctions merged |
 | `roundabouts_2` | Again, for the branches left at the ends of the carriageways (with `roundabouts=True` and `dual_carriageways=True`) | 1,251 of 1,348 pairs merged |
-| `merge_arcs` | Merges the arcs across nodes of degree 2 when their access, directions, nature, name, detailed nature, commune, BAN street id, and section and side of dual carriageway are the same, with the details of the other values in `lineaire` | 968,571 arcs merged into 704,794 |
+| `add_railways` | Adds the railways, set apart from the steps above, with the `nature` Ferroviaire: open to transit both ways, but for the service tracks, and closed to the other modes | 8,279 arcs |
+| `merge_arcs` | Merges the arcs across nodes of degree 2, but for the stations, when their access, directions, nature, name, detailed nature, commune, BAN street id, and section and side of dual carriageway are the same, with the details of the other values in `lineaire` | 968,571 arcs merged into 704,794 |
 | `drop_unnamed_loops` | Again, on the merged arcs, with the car access now known | 942 arcs |
 | `unique_cleabs` | One `cleabs` for each arc, when the steps above cut a BD TOPO arc between several arcs | 9,034 arcs shared theirs; 8,036 changed, 2,374 of them to a negative number |
 

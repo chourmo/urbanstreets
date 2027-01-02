@@ -182,7 +182,7 @@ Each sub-arc gets the values of the rules that cover it, its part of the geometr
 
 ### Using the network
 
-`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"vae"` (electric bikes, on the streets of bikes), `"tc"` (transit) and `"walk"`:
+`Streets` reads the file written by `BDTopoFilter`, with its `attrs`, and gives the streets, travel times and graph of each mode: `"vl"` (cars), `"velo"` (bikes), `"vae"` (electric bikes, on the streets of bikes), `"walk"` and `"tc"` (transit), made of `"bus"`, `"train"`, `"tramway"`, `"metro"` and `"funiculaire"`:
 
 ```python
 from urbanstreets import Streets

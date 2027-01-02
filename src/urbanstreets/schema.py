@@ -25,6 +25,8 @@ class BDTopoRouteSchema:
     route_layer: str = "troncon_de_route"
     commune_layer: str = "commune"
     commune_code: str = "code_insee"
+    rail_layer: str = "troncon_de_voie_ferree"
+    station_layer: str = "equipement_de_transport"
 
     # parser file names
     parser_file: str = "parsed.parquet"
@@ -86,6 +88,34 @@ class BDTopoRouteSchema:
     rule_between: str = "entre"
 
     largeur_chaussee_mini: int = 2  # per lane
+
+    # railways: nature of their arcs, and nature_detaillee of each BD TOPO nature;
+    # the other natures are not read
+    ferroviaire: str = "Ferroviaire"
+    rail_natures: dict[str, str] = field(
+        default_factory=lambda: {
+            "Voie ferrée principale": "Train",
+            "LGV": "LGV",
+            "Voie de service": "Voie de service",
+            "Tramway": "Tramway",
+            "Métro": "Métro",
+            "Funiculaire ou crémaillère": "Funiculaire",
+        }
+    )
+    # railways without passengers
+    rail_service: str = "Voie de service"
+    # BD TOPO natures of the railways of each nature of station
+    station_natures: dict[str, list[str]] = field(
+        default_factory=lambda: {
+            "Gare voyageurs uniquement": ["Voie ferrée principale", "LGV"],
+            "Gare voyageurs et fret": ["Voie ferrée principale", "LGV"],
+            "Arrêt voyageurs": ["Voie ferrée principale", "LGV"],
+            "Station de tramway": ["Tramway"],
+            "Station de métro": ["Métro"],
+        }
+    )
+    # name of the station at the first and last points of an arc
+    gare: tuple[str, str] = ("gare_debut", "gare_fin")
 
     # ----------------------------------------------------------------------------------
     # route queries
@@ -451,6 +481,8 @@ class BDTopoRouteSchema:
             "borne_debut_gauche": "borne_fin_droite",
             "identifiant_voie_ban_gauche": "identifiant_voie_ban_droite",
             "identifiant_voie_ban_droite": "identifiant_voie_ban_gauche",
+            "gare_debut": "gare_fin",
+            "gare_fin": "gare_debut",
         }
     )
 
@@ -609,6 +641,9 @@ class BDTopoRouteSchema:
             ("commune_droite", "first"),
             ("identifiant_voie_ban_gauche", "first"),
             ("identifiant_voie_ban_droite", "first"),
+            # a merged arc never goes through a station
+            (self.gare[0], "first"),
+            (self.gare[1], "last"),
         ]
 
         cols = self.merge_unique_cols() + self.merge_unique_cols_no_na()

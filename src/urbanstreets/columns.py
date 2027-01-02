@@ -63,6 +63,11 @@ _ADRESSE = (
     "long de l'arc de 0 à 1)"
 )
 
+_GARE = (
+    "Gare ou station {bout} point d'un arc ferroviaire, son nom ou sa nature, NA "
+    "sans gare ; les voies sont coupées aux gares"
+)
+
 _NETWORK = {
     "source": {"description": "Identifiant du nœud de départ de l'arc"},
     "target": {"description": "Identifiant du nœud d'arrivée de l'arc"},
@@ -84,7 +89,10 @@ _NETWORK = {
         "description": "Code INSEE de la commune à droite de l'arc",
         "source_column": "insee_commune_droite",
     },
-    "nature": {"description": "Nature de l'arc (BD TOPO)"},
+    "nature": {
+        "description": "Nature de l'arc (BD TOPO) : Route, Sentier, Maritime ou "
+        "Ferroviaire"
+    },
     "nature_detaillee": {
         "description": "Nature détaillée de l'arc (BD TOPO), dont Rond-point pour "
         "les arcs d'un anneau, Bretelle, Escalier, Piste, Voie verte ou Mixte ; "
@@ -195,6 +203,8 @@ _NETWORK = {
     },
     "adresse_gauche": {"description": _ADRESSE.format(cote="gauche")},
     "adresse_droite": {"description": _ADRESSE.format(cote="droit")},
+    "gare_debut": {"description": _GARE.format(bout="au premier")},
+    "gare_fin": {"description": _GARE.format(bout="au dernier")},
     "geometry": {"description": "Géométrie de l'arc"},
     "bbox": {
         "description": "Emprise de la géométrie (GeoParquet 1.1), pour lire une "
