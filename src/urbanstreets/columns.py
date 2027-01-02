@@ -34,6 +34,11 @@ _TROTTOIR = (
     "trottoir, NA si inconnue (emprise à son minimum), dans un carrefour, une place ou "
     "une rue fermée aux voitures (Streets.add_sidewalks)"
 )
+_PROFIL = (
+    " ; celui de la plus grande longueur, les autres le long de la rue dans lineaire ; "
+    "un demi-profil pour une voie d'une double chaussée ; NA sans emprise, dans un "
+    "carrefour ou une place (Streets.add_profiles)"
+)
 _ACCES = "Accès {mode} : vrai si ouvert, faux si fermé, NA si restreint"
 _DIRECTION = (
     "Sens de circulation {mode} : vrai pour un seul sens dans le sens de la "
@@ -249,6 +254,17 @@ STREETS_COLUMNS = {
     },
     "trottoir_droit": {
         "description": _TROTTOIR.format(cote="droite") + _LINEAIRE,
+        "unit": "dm",
+    },
+    "profil": {
+        "description": "Profil en travers estimé : types des éléments de gauche à "
+        "droite de la géométrie, séparés par une espace ; s trottoir, m partagé entre "
+        "piétons et vélos, b vélo, B bus, l tramway, d voie de circulation, t "
+        "terre-plein, f rue fermée aux voitures, x reste ; sens > dans le sens de la "
+        "géométrie, < à contresens, = les deux ou inconnu" + _PROFIL
+    },
+    "profil_largeurs": {
+        "description": "Largeurs des éléments de profil, dans le même ordre" + _PROFIL,
         "unit": "dm",
     },
     "place_id": {
