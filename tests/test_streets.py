@@ -98,6 +98,11 @@ def test_init_reads_attrs(streets):
     assert streets.data["longueur"].iloc[0] == pytest.approx(100.0)
 
 
+def test_length_and_display(streets):
+    assert len(streets) == len(streets.data) == 6
+    assert repr(streets) == "Streets(6 arcs, crs='EPSG:2154')"
+
+
 def test_init_errors():
     df = make_data()
     df.attrs = {}
@@ -542,3 +547,15 @@ def test_a_junction_cut_by_a_street_keeps_its_nodes():
 
     assert count.tolist() == [3, 1, 1]
     assert [x.bounds[0] for x in parts] == [0, 38, 100]
+
+
+def test_parquet_is_read_by_geopandas_with_nested_columns(streets, tmp_path):
+    """Without the arguments that from_parquet gives to geopandas."""
+    nested = pd.ArrowDtype(pa.struct([("type", pa.string())]))
+    values = [{"type": "a"}] * len(streets.data)
+    streets.data["voie"] = pd.Series(values, index=streets.data.index, dtype=nested)
+    streets.to_parquet(tmp_path / "a.parquet")
+    name = streets.geometry_name
+    assert gpd.read_parquet(tmp_path / "a.parquet")["voie"].iloc[0] == {"type": "a"}
+    part = gpd.read_parquet(tmp_path / "a.parquet", columns=[streets.source, name])
+    assert len(part) == len(streets.data)

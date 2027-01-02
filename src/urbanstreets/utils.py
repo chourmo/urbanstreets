@@ -4,6 +4,7 @@ import json
 from collections.abc import Generator
 
 import geopandas as gpd
+import listandstruct as ls
 import numpy as np
 import pandas as pd
 import provenancehelpers as ph
@@ -441,6 +442,8 @@ def to_geoparquet_safe(
         table = ph.attach(table, provenance)
     if columns:
         table = ph.attach_columns(table, columns)
+    # pandas and geopandas cannot read the nested columns without it
+    table = ls.readable_by_pandas(table)
     kwargs = {} if row_group_size is None else {"row_group_size": row_group_size}
     pq.write_table(table, path, compression=compression, **kwargs)
 

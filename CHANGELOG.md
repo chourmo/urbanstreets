@@ -4,6 +4,20 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.25.0 (2027-01-02)
+
+- New method `Streets.route_stops`: the likely way between the stops of lines without
+  trace, by the fastest streets open to a mode, all the stops of a line placed together.
+  Settings in `StopRouteOptions`. On bus lines with a known trace, about 9 parts between
+  two stops out of 10 follow the real streets, less often when the stops are far apart.
+  More than 2 km from the stops, only the main roads are searched, which is faster.
+- `pandas.read_parquet` and `geopandas.read_parquet` read the files written, with their
+  nested columns and by any choice of columns.
+- `len()` gives the number of arcs of `Streets`, `BDTopoParser` and `BDTopoFilter`, and
+  their display tells it with the CRS. An object without arcs is now false in a test
+  such as `if streets:`.
+- Requires listandstruct 0.6.3.
+
 ## 0.24.0 (2027-01-02)
 
 - New method `Streets.match_lines`: the streets followed by lines, such as the traces of

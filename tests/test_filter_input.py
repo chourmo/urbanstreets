@@ -53,3 +53,11 @@ def test_parser_not_modified(parser):
 def test_wrong_type():
     with pytest.raises(TypeError, match="BDTopoParser"):
         BDTopoFilter(1, SCHEMA)
+
+
+def test_length_and_display(parser):
+    streets = BDTopoFilter(parser, SCHEMA, components=None)
+    for data in (parser, streets):
+        name = type(data).__name__
+        assert len(data) == len(data.data) > 0
+        assert repr(data) == f"{name}({len(data)} arcs, crs='EPSG:2154')"

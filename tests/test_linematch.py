@@ -8,7 +8,7 @@ import pytest
 import shapely
 from test_streets import SCHEMA, make_data
 
-from urbanstreets import LineMatchOptions, Streets
+from urbanstreets import LineMatchOptions, StopRouteOptions, Streets
 
 NB = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
@@ -235,3 +235,92 @@ def test_invalid_usage(streets, transit):
         streets.transit_usage(transit.drop(columns="nb"))
     with pytest.raises(ValueError, match="days"):
         streets.transit_usage(transit.assign(day="lundi"))
+
+
+# -------------------------------------------------------------------------------------
+# route_stops
+
+
+def route(streets, *stops, **kwargs) -> list:
+    """Coordinates of the ways between the stops of one line"""
+    stops = gpd.GeoSeries(shapely.points(stops), crs=2154)
+    ways = streets.route_stops(stops, pd.Series([0] * len(stops)), **kwargs)
+    return [None if w is None else list(w.coords) for w in ways]
+
+
+def test_ways_follow_the_directions(streets):
+    there = route(streets, (50, -5), (300, -5), (550, -5))
+    assert there == [
+        None,
+        [(50, 0), (200, 0), (300, 0)],
+        [(300, 0), (400, 0), (550, 0)],
+    ]
+    # the way back is on the one way street
+    back = route(streets, (550, 5), (50, 5))
+    assert (390, 15) in back[1] and back[1][0] == (550, 0) and back[1][-1] == (50, 0)
+
+
+def test_lines_with_the_same_stops_and_index(streets):
+    points = shapely.points(
+        [(50, -5), (550, -5), (550, 5), (50, 5), (50, -5), (550, -5)]
+    )
+    stops = gpd.GeoSeries(points, crs=2154, index=list("fedcba"))
+    lines = pd.Series(["x", "x", "y", "y", "z", "z"])
+    ways = streets.route_stops(stops, lines)
+    assert ways.index.tolist() == list("fedcba")
+    assert ways.isna().tolist() == [True, False] * 3
+    assert ways["e"].equals(ways["a"]) and not ways["e"].equals(ways["c"])
+    assert ways.crs == stops.crs
+    degrees = streets.route_stops(stops.to_crs(4326), lines)
+    assert degrees.crs == 4326
+    assert degrees.to_crs(2154)["e"].equals_exact(ways["e"], 0.01)
+
+
+def test_stop_without_street(streets, caplog):
+    with caplog.at_level(logging.INFO, logger="urbanstreets"):
+        ways = route(streets, (50, 0), (150, 0), (300, 900), (500, 0), (550, 0))
+    assert [w is None for w in ways] == [True, False, True, True, False]
+    assert "1 of them without street within 60 m, 2 ways of 4 not found" in caplog.text
+    near = StopRouteOptions(max_distance=1000)
+    assert None not in route(streets, (50, 0), (300, 900), options=near)[1:]
+
+
+def test_far_stops_have_no_way(streets):
+    only = network(
+        [(1, 2, None, [(0, 0), (200, 0)]), (3, 4, None, [(0, 90), (200, 90)])]
+    )
+    assert route(only, (50, 0), (50, 90)) == [None, None]
+    empty = gpd.GeoSeries([], crs=2154)
+    assert len(streets.route_stops(empty, pd.Series([], dtype="int64"))) == 0
+
+
+@pytest.mark.parametrize("mode", ["bus", "tramway"])
+def test_only_main_roads_far_from_the_stops(mode):
+    # a minor street straight ahead, in three parts, and a main road around it
+    arcs = [
+        (1, 2, None, [(0, 0), (4000, 0)]),
+        (2, 3, None, [(4000, 0), (8000, 0)]),
+        (3, 4, None, [(8000, 0), (12000, 0)]),
+        (2, 3, None, [(4000, 0), (6000, 1000), (8000, 0)]),
+    ]
+    streets = network(arcs)
+    if mode == "tramway":
+        streets.data["nature"] = "Ferroviaire"
+        streets.data["nature_detaillee"] = "Tramway"
+    streets.data["importance"] = pd.array(["5", "5", "5", "4"], "string[pyarrow]")
+    stops = [(100, 0), (11900, 0)]
+    around = (6000, 1000) in route(streets, *stops, mode=mode)[1]
+    # the railways have no importance: all are used
+    assert around == (mode == "bus")
+    streets.data = streets.data.drop(columns="importance")
+    assert (6000, 1000) not in route(streets, *stops, mode=mode)[1]
+
+
+def test_route_stops_checks_its_inputs(streets):
+    points = gpd.GeoSeries(shapely.points([(0, 0), (1, 0)]))
+    with pytest.raises(ValueError, match="CRS"):
+        streets.route_stops(points, pd.Series([0, 0]))
+    with pytest.raises(ValueError, match="one value"):
+        streets.route_stops(points.set_crs(2154), pd.Series([0]))
+    with pytest.raises(ValueError, match="points"):
+        streets.route_stops(lines(line((0, 0), (1, 1))), pd.Series([0]))
