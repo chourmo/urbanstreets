@@ -1106,12 +1106,12 @@ class Streets:
         """Polygons of the minimum and maximum right-of-way of the urban streets.
 
         These are the streets open to cars, even restricted, the roads closed to
-        cars with a name, the other roads of 40 m or less that join two streets open
-        to cars, and the bridges. Tunnels and service roads (see service_roads) are
-        left out.
+        cars with a name, the named footways with a tram, the other roads of 40 m or
+        less that join two streets open to cars, and the bridges. Tunnels and service
+        roads (see service_roads) are left out.
 
-        The minimum is the carriageway with the known bike and bus lanes beside
-        it (up to 5 m beyond it, see rightofway.side_minimum), without
+        The minimum is the carriageway with the known bike and bus lanes and trams
+        beside it (up to 5 m beyond it, see rightofway.side_minimum), without
         sidewalks. The maximum goes to the facades; on long open sides, in
         squares and on bridges it is the minimum.
 

@@ -63,13 +63,16 @@ def links(streets, keep: pd.Series, longest: float = 40.0) -> pd.Series:
 
 def _built_streets(streets) -> pd.Series:
     """Flag of the urban streets with a right-of-way, at any level: open to
-    cars, or closed to them with a name"""
+    cars, or closed to them with a name, and the pedestrian streets with a tram"""
     urban = streets.data[streets.urbain].eq(True).fillna(False).astype(bool)
     cars = streets.is_full_acces("vl")
     keep = urban & cars & ~streets.service_roads()
     if "nature" in streets.data and "nom_voie" in streets.data:
         road = streets.data["nature"].astype("string").str.startswith("Route")
         road = road.fillna(False).astype(bool)
+        for name in ("tramway_gauche", "tramway_droit"):
+            if name in streets.data:
+                road |= streets.data[name].notna()
         keep |= urban & ~cars & road & streets.data["nom_voie"].notna()
     return keep
 

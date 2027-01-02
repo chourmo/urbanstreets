@@ -400,7 +400,8 @@ def settled_streets(
     blocks, water = (x.reset_index(drop=True).force_2d() for x in (blocks, water))
     measured = right_of_way_streets(streets)
     high = streets._level().gt(0).fillna(False).to_numpy(bool)
-    low = side_widths(streets, measured, **widths).groupby("arc")["mini"].max()
+    # the two sides together: a tram on one side only widens this one
+    low = side_widths(streets, measured, **widths).groupby("arc")["mini"].mean()
     public = streets.is_public_acces("vl").to_numpy(bool)
     names = street_names(data, public)
     square = names.str.match(PLACE_NAME, case=False).fillna(False).to_numpy(bool)

@@ -24,6 +24,13 @@ def urban_streets(data) -> Streets:
     return Streets(data)
 
 
+def tram_column(size, tracks, offset):
+    """A tram along the first street"""
+    fields = pa.struct([("voies", pa.int16()), ("decalage", pa.float64())])
+    lanes = [{"voies": tracks, "decalage": offset}] + [None] * (size - 1)
+    return pd.arrays.ArrowExtensionArray(pa.array(lanes, type=fields))
+
+
 def minimum(streets, **options) -> pd.DataFrame:
     return side_widths(streets, right_of_way_streets(streets), **options)
 
@@ -148,6 +155,40 @@ def test_side_widths_leave_out_far_lanes(bike, bus, mini):
 
     right = parts[(parts["arc"] == 0) & (parts["side"] == -1)]
     assert right["mini"].max() == mini
+
+
+@pytest.mark.parametrize(
+    "tracks, offset, mini",
+    [
+        # two tracks of 3 m, 1.5 m of carriageway on the side
+        (2, 6.0, 9.0),
+        (2, 0.5, 3.5),
+        # the near edge at 6.5 m is the last one beside the street
+        (2, 9.5, 12.5),
+        (2, 10.0, 1.5),
+        (1, 18.0, 1.5),
+    ],
+)
+def test_side_widths_with_a_tram(tracks, offset, mini):
+    data = make_data()
+    data["tramway_droit"] = tram_column(len(data), tracks, offset)
+
+    parts = minimum(urban_streets(data))
+
+    first = parts[parts["arc"] == 0].groupby("side")["mini"].max()
+    assert first[-1] == mini
+    assert first[1] == 1.5
+
+
+def test_a_pedestrian_street_with_a_tram_has_a_right_of_way():
+    data = make_data()
+    data["nature"] = pd.array(["Sentier"] + ["Route"] * 5, "string[pyarrow]")
+    data["nom_voie"] = pd.array(["Rue de Rome"] * 6, "string[pyarrow]")
+    data.loc[data.index[0], SCHEMA.acces_vl] = False
+    assert not right_of_way_streets(urban_streets(data))[0]
+
+    data["tramway_droit"] = tram_column(len(data), 2, 3.0)
+    assert right_of_way_streets(urban_streets(data))[0]
 
 
 def test_a_loop_is_not_filled():

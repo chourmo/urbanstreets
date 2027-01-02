@@ -163,6 +163,7 @@ def side_minimum(
     lane_width: float = 3.0,
     bike_widths: dict | None = None,
     bus_width: float = 3.5,
+    tram_width: float = 3.0,
 ) -> dict[int, tuple[np.ndarray, np.ndarray]]:
     """Minimum width of each side of the streets, 1 for the left and -1 for the right,
     and whether the side is one of the street: a dual carriageway only has the side of
@@ -171,7 +172,8 @@ def side_minimum(
     The minimum is made of what is known: half the carriageway (lane_width by lane
     without a width, 3 m by default), and the bike and bus lanes which do not go farther
     than BESIDE beyond it: a lane farther away is left out. bike_widths are the widths
-    by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus lane."""
+    by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus lane. A
+    tram counts when its near edge is within BESIDE, tram_width for each track."""
     data = streets.data
     bike_widths = BIKE_WIDTHS if bike_widths is None else bike_widths
     width = carriageway_width(data, lane_width)
@@ -203,6 +205,11 @@ def side_minimum(
         limit = mini + BESIDE
         for edge in (cycle_edge, bus_edge):
             mini = np.fmax(mini, np.where(edge <= limit, edge, np.nan))
+        # a tram is wider than the other lanes: its near edge tells if it is beside
+        tram = _struct(data, f"tramway_{lane}", ["voies", "decalage"]).astype("float64")
+        axis, half = tram["decalage"].to_numpy(), tram["voies"] * tram_width / 2
+        half = half.to_numpy()
+        mini = np.fmax(mini, np.where(axis - half <= limit, axis + half, np.nan))
         res[side] = mini, ~(is_dual & (traffic != side))
     return res
 
