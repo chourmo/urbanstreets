@@ -204,8 +204,8 @@ graph = streets.graph_for_mode("vl")
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
 - `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
 - `match` compares other lines to the streets of a mode, each street alone;
-- `match_lines` gives the streets followed by lines from their start to their end, such as the traces of buses or trams, as a continuous way on the network;
-- `transit_usage` gives the use of each street and direction by transit: trips by day of the week, number of networks and of routes, from the lines of a GTFS.
+- `match_lines` gives the streets followed by lines, such as the traces of buses or trams, as a continuous way on the network. With the lines cut at their stops (`lines=` gives the line of each part), the way goes by the streets of each stop. The streets followed against their direction (`wrong_way`) and the gaps in the network (`gap`) are marked;
+- `transit_usage` gives the use of each street and direction by transit: trips by day of the week at the most used place of the street, number of networks and of routes, from the lines of a GTFS. `matched=` takes the result of `match_lines`.
 
 See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/streets.html).
 

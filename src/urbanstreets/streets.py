@@ -1662,27 +1662,35 @@ class Streets:
 
     def match_lines(
         self,
-        lines: gpd.GeoSeries | gpd.GeoDataFrame,
+        arcs: gpd.GeoSeries | gpd.GeoDataFrame,
         mode: str = "bus",
         options: LineMatchOptions | None = None,
+        *,
+        lines: pd.Series | None = None,
     ) -> pd.DataFrame:
         """Streets followed by each line, from its start to its end: a continuous way
         on the network of the mode, unlike match that compares each street alone.
 
-        The way is the most likely one (hidden Markov model): close to the line, and
-        of the same length, the directions of the mode and the turns being known.
-        The streets with a restricted access are used too.
+        From stop to stop, a line follows the shortest way on the streets close to its
+        trace; a street costs more when it is far from it, or against the directions of
+        the mode. At a stop, all the streets close to it are possible, and those of all
+        the stops of a line are chosen together. The streets with a restricted access
+        are used too.
 
         Parameters
         ----------
-        lines : geopandas.GeoSeries or geopandas.GeoDataFrame
-            Lines in the direction they are travelled, with a CRS: the trace of the
-            vehicles, not straight lines between the stops. Lines with the same
-            geometry are matched once.
+        arcs : geopandas.GeoSeries or geopandas.GeoDataFrame
+            Traces of the vehicles from a stop to the next one, in the direction they
+            are travelled, with a CRS, or whole lines if their stops are not known.
         mode : str, default "bus"
             One of the modes, see Streets.
         options : LineMatchOptions, optional
             Settings, the defaults if None.
+        lines : pandas.Series, optional
+            Line of each arc, in the same order as arcs (the indexes are not compared):
+            the arcs of a line follow each other, in the order of the stops. None if
+            each row is a whole line, named by its index label. Lines with the same
+            arcs are matched once.
 
         Returns
         -------
@@ -1690,22 +1698,27 @@ class Streets:
             One row per street followed, by line and in the order of the line, with
             columns:
 
-            - line: index label of the line
+            - line: value of lines, or index label of the line
             - arc: index label of the street in data
             - sens: True along the geometry of the street, False against it
             - start and end: part of the street followed, from 0 to 1 along its
               geometry
+            - wrong_way: True against the direction of the mode
+            - gap: True if the street does not follow the one before in the line
 
-            A part of a line without street in the directions of the mode is left
-            out.
+            Without gap, each street starts at the end of the one before: the way is
+            continuous. A gap is a part of the line without way on the network. A
+            street is followed against its direction only if the other ways are much
+            farther from the line: there may be a lane of the buses against the traffic
+            that the network does not know.
         """
         df = self.df_for_mode(mode, restricted=True)
         return match_lines(
             df,
+            arcs,
             lines,
             self.is_forward(mode, df.index),
             self.is_backward(mode, df.index),
-            rail=mode in RAIL_MODES,
             options=options,
         )
 
@@ -1773,6 +1786,7 @@ class Streets:
         mode: str = "bus",
         options: LineMatchOptions | None = None,
         *,
+        matched: pd.DataFrame | None = None,
         day: str = "day",
         trips: str = "nb",
         network: str = "agency_name",
@@ -1792,6 +1806,9 @@ class Streets:
             One of the modes, see Streets.
         options : LineMatchOptions, optional
             Settings of match_lines, the defaults if None.
+        matched : pandas.DataFrame, optional
+            Result of match_lines for the same lines, better from their arcs between
+            stops than from their whole trace. None to match the traces of lines.
         day, trips, network, route : str
             Columns of lines: day of the week in English (``monday``), number of
             trips, network and route.
@@ -1806,12 +1823,17 @@ class Streets:
             - sens: True along the geometry of the street, False against it
             - lundi to dimanche: number of trips of each day
             - reseaux and routes: number of networks and of routes
+            - contresens: True against the direction of the mode, see match_lines
 
             A trip counts once in each direction of a street, even if its line goes
-            through it again.
+            through it again. The trips are those of the most used place of the street:
+            the lines that end and start at a terminus in the middle of it are not
+            added.
         """
         if not isinstance(lines, gpd.GeoDataFrame):
             raise TypeError("lines must be a GeoDataFrame")
-        traces = lines.geometry[~lines.index.duplicated()]
-        matched = self.match_lines(traces, mode, options)
-        return transit_usage(matched, lines, day, trips, network, route)
+        if matched is None:
+            traces = lines.geometry[~lines.index.duplicated()]
+            matched = self.match_lines(traces, mode, options)
+        length = self.data[self.length]
+        return transit_usage(matched, lines, length, day, trips, network, route)
