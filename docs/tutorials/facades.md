@@ -276,6 +276,32 @@ streets.add_sidewalks()
 without = streets.data["trottoir_gauche"].eq(0)  # NA is not known
 ```
 
+### Cross-section profiles
+
+`add_profiles`, after `add_sidewalks`, writes the elements of each street from left to
+right along its geometry: their types in `profil` and their widths, in decimetres, in
+`profil_largeurs`.
+
+```py
+streets.add_profiles()
+streets.data[["profil", "profil_largeurs"]]  # "s d< d> b> s", [20, 30, 30, 15, 22]
+same = streets.data.groupby("profil").size()  # the streets with the same lanes
+```
+
+| Type | Element |
+| --- | --- |
+| `s`, `m` | sidewalk, path shared by bikes and pedestrians |
+| `b`, `B`, `l` | bike lane, bus lane, tram |
+| `d` | lane of the cars |
+| `t` | half the median of a dual carriageway |
+| `f` | street closed to cars |
+| `x` | space beside the lanes |
+
+`>` is the direction of the geometry, `<` the other one, `=` both or not known. One way of
+a dual carriageway has half a profile, on the side of its traffic. A sidewalk that is not
+known is not in the profile: `trottoir_gauche` and `trottoir_droit` tell it from a street
+without sidewalk.
+
 ## Right-of-way corrected by hand
 
 The right-of-way is an estimate. `limit_lines` gives its limits as lines, to look at

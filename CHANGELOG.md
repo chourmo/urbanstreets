@@ -4,6 +4,14 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## Unreleased
+
+- New method `Streets.add_profiles`: the cross-section profiles, in the columns `profil`
+  (types of the elements from left to right, as `"s d< d> b> s"`) and `profil_largeurs`
+  (their widths in decimetres), with the details in `lineaire`. One way of a dual
+  carriageway has half a profile.
+- Format of the files: 0.11.
+
 ## 0.22.0 (2027-01-02)
 
 - **output** Railways: the trains, trams, metros and funiculars in service are arcs of

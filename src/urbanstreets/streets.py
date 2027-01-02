@@ -19,6 +19,7 @@ from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.options import RightOfWayOptions, chosen_options
+from urbanstreets.profiles import add_profiles
 from urbanstreets.rightofway import right_of_way
 from urbanstreets.sidewalks import add_sidewalks
 from urbanstreets.strokes import strokes
@@ -1382,6 +1383,40 @@ class Streets:
         >>> streets.add_sidewalks()  # doctest: +SKIP
         """
         add_sidewalks(self, chosen_options(options, None))
+
+    def add_profiles(self, options: RightOfWayOptions | None = None) -> None:
+        """Add the cross-section profiles, the elements of the streets from left to
+        right along their geometry: ``profil``, their types as a text, and
+        ``profil_largeurs``, the list of their widths in decimetres, as
+        ``"s d< d> b> s"`` and ``[20, 30, 30, 15, 22]``. The column has the longest
+        profile of the street, ``lineaire`` those along it.
+
+        The types are ``s`` sidewalk, ``m`` path shared by bikes and pedestrians, ``b``
+        bike lane, ``B`` bus lane, ``l`` tram, ``d`` lane of the cars, ``t`` median,
+        ``f`` street closed to cars and ``x`` space beside the lanes. An arrow tells the
+        direction of the traffic: ``>`` along the geometry, ``<`` against it, ``=`` both
+        or not known.
+
+        One way of a dual carriageway has half a profile, from the middle of the median
+        to the limit of its side. NA without right-of-way, in a junction and in a
+        square. A sidewalk that is not known is not in the profile, see the columns of
+        add_sidewalks.
+
+        The carriageway gets what the sidewalks and the lanes leave, up to its width.
+        The widths are rounded to 0.5 m and the sidewalks take the difference. A profile
+        shorter than 5 m takes the one beside it.
+
+        Parameters
+        ----------
+        options : RightOfWayOptions, optional
+            The ones of add_sidewalks, to call before.
+
+        Examples
+        --------
+        >>> streets.add_sidewalks()  # doctest: +SKIP
+        >>> streets.add_profiles()  # doctest: +SKIP
+        """
+        add_profiles(self, chosen_options(options, None))
 
     def limit_lines(self) -> gpd.GeoDataFrame:
         """Limits of the right-of-way as lines, from the columns of

@@ -18,7 +18,7 @@ from urbanstreets.schema import BDTopoRouteSchema
 
 # version of the output file format, changed with the columns, their values or
 # their metadata
-FORMAT_VERSION = "0.10"
+FORMAT_VERSION = "0.11"
 
 PRODUCER = "urbanstreets"
 
