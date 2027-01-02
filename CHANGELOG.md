@@ -4,7 +4,7 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
-## Unreleased
+## 0.25.0 (2027-01-02)
 
 - New method `Streets.route_stops`: the likely way between the stops of lines without
   trace, by the fastest streets open to a mode, all the stops of a line placed together.
