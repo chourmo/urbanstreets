@@ -4,7 +4,7 @@ from . import inspection
 from .filter import BDTopoFilter
 from .ground import Ground
 from .junctions import JunctionOptions
-from .linematch import LineMatchOptions
+from .linematch import LineMatchOptions, StopRouteOptions
 from .logs import LOGGER, report
 from .options import BDTopoOptions, RightOfWayOptions
 from .parser import BDTopoParser
@@ -21,6 +21,7 @@ __all__ = [
     "JunctionOptions",
     "LineMatchOptions",
     "RightOfWayOptions",
+    "StopRouteOptions",
     "Streets",
     "inspection",
     "report",

@@ -1,10 +1,12 @@
-"""Streets followed by the lines of transit, and the use of the streets by transit."""
+"""Streets followed by the lines of transit, ways between their stops, and the use of
+the streets by transit."""
 
 import logging
 from dataclasses import dataclass
 
 import geometryhelpers as gh
 import geopandas as gpd
+import listandstruct as ls
 import numpy as np
 import pandas as pd
 import pandasgraph as pg
@@ -22,6 +24,17 @@ GAP = 1e5
 TURN_LENGTH = 5.0
 # grid of the points that choose the streets around the lines, in meters
 GRID = 100.0
+# the same around the stops
+STOP_GRID = 500.0
+# farther than this from the stops, the ways only follow the main roads, in meters
+LOCAL = 2000.0
+# a stop closer than this to its street has no side, in meters
+ON_STREET = 2.0
+# speeds that give the time of the longest way between two stops, and of the first
+# search, in m/s
+SLOW, FAST = 25 / 3.6, 60 / 3.6
+# a stop can be a little before the previous one in the same street, in meters
+BACKWARD = 20.0
 
 DAYS = {
     "monday": "lundi",
@@ -67,6 +80,42 @@ class LineMatchOptions:
     precision: float = 5.0
     length_precision: float = 5.0
     detour: float = 400.0
+    u_turn: float = 120.0
+    max_rail_turn: float = 100.0
+
+
+@dataclass(frozen=True)
+class StopRouteOptions:
+    """Settings of the ways between stops.
+
+    Parameters
+    ----------
+    max_distance : float, default 60
+        Farthest street from a stop, in metres.
+    max_streets : int, default 6
+        Number of streets compared for each stop, the nearest ones.
+    distance_cost : float, default 3
+        Seconds of travel as unlikely as a stop one metre farther from its street.
+    left_cost : float, default 10
+        Seconds added for a stop on the left of the traffic, more than 2 m from the
+        street.
+    detour : float, default 2.5
+        Longest way between two stops, as a part of the straight line.
+    detour_length : float, default 600
+        Length added to this longest way, in metres.
+    u_turn : float, default 120
+        Seconds added for a turn back on the same street.
+    max_rail_turn : float, default 100
+        On the railways, a larger angle between two tracks is a turn back too, in
+        degrees.
+    """
+
+    max_distance: float = 60.0
+    max_streets: int = 6
+    distance_cost: float = 3.0
+    left_cost: float = 10.0
+    detour: float = 2.5
+    detour_length: float = 600.0
     u_turn: float = 120.0
     max_rail_turn: float = 100.0
 
@@ -130,9 +179,12 @@ def _direction(geoms: np.ndarray, end: bool) -> pd.Series:
 
 class _Network:
     """Directed arcs of the streets of a mode, and the graph that goes from arc to
-    arc: the arc i is the street i along its geometry, n + i against it"""
+    arc: the arc i is the street i along its geometry, n + i against it. costs are
+    those of the arcs, their length if None."""
 
-    def __init__(self, geoms, source, target, forward, backward, rail, options):
+    def __init__(
+        self, geoms, source, target, forward, backward, rail, options, costs=None
+    ):
         n = len(geoms)
         self.lines = gpd.GeoSeries(geoms)
         self.length = shapely.length(geoms)
@@ -150,13 +202,16 @@ class _Network:
                 _direction(both[first], True), _direction(both[then], False)
             )
             back |= np.asarray(turn, dtype=float) > options.max_rail_turn
-        length = pd.Series(np.r_[self.length, self.length])[self.open]
+        if costs is None:
+            costs = np.r_[self.length, self.length]
         self.graph = pg.ArcGraph(
-            length, links.assign(penalty=np.where(back, options.u_turn, 0.0))
+            pd.Series(costs)[self.open],
+            links.assign(penalty=np.where(back, options.u_turn, 0.0)),
         )
 
     def candidates(self, points: np.ndarray, options) -> pd.DataFrame:
-        """Arcs close to each point, in the directions open to the mode"""
+        """Arcs close to each point, in the directions open to the mode, with the
+        distance and the side of the point (1 on the left of the arc, -1 right)"""
         n = len(self.lines)
         near = gh.nearby_lines(
             gpd.GeoSeries(points),
@@ -167,13 +222,14 @@ class _Network:
         street = near["line"].to_numpy(dtype=np.int64)
         position = near["position"].to_numpy() / self.length[street]
         position = np.clip(position, 0, 1)
-        cost = (near["distance"].to_numpy() / options.precision) ** 2 / 2
+        distance, side = near["distance"].to_numpy(), near["side"].to_numpy()
         both = pd.DataFrame(
             {
                 "row": np.r_[near.index, near.index],
                 "arc": np.r_[street, n + street],
                 "position": np.r_[position, 1 - position],
-                "cost": np.r_[cost, cost],
+                "distance": np.r_[distance, distance],
+                "side": np.r_[side, -side],
             }
         )
         return both[self.open[both["arc"].to_numpy()]].reset_index(drop=True)
@@ -182,6 +238,7 @@ class _Network:
 def _match_points(network: _Network, points: pd.DataFrame, options) -> pd.DataFrame:
     """Arcs followed between the points of some lines"""
     c = network.candidates(points["point"].to_numpy(), options)
+    c["cost"] = (c["distance"] / options.precision) ** 2 / 2
     # the points without street are skipped
     seen = np.unique(c["row"].to_numpy())
     line = points["line"].to_numpy()[seen]
@@ -289,6 +346,155 @@ def match_lines(
     found = rows.merge(found, on="number").drop(columns="number")
     found.insert(0, "line", lines.index[found.pop("row")])
     return found
+
+
+def route_stops(
+    streets: gpd.GeoDataFrame,
+    stops: gpd.GeoSeries,
+    lines: pd.Series,
+    forward: pd.Series,
+    backward: pd.Series,
+    rail: bool = False,
+    options: StopRouteOptions | None = None,
+    main: pd.Series | None = None,
+) -> gpd.GeoSeries:
+    """Ways between the stops of lines, see Streets.route_stops. streets is given by
+    Streets.df_for_mode with its travel times, forward and backward are the directions
+    open. main tells the roads used far from the stops, all of them if None."""
+    options = options or StopRouteOptions()
+    if not isinstance(stops, gpd.GeoSeries):
+        raise TypeError("stops must be a GeoSeries")
+    if stops.crs is None:
+        raise ValueError("stops must have a CRS")
+    if len(stops) != len(lines):
+        raise ValueError("lines must have one value for each stop")
+    result = np.full(len(stops), None, dtype=object)
+    points = stops.to_crs(streets.crs).to_numpy()
+    if not (shapely.get_type_id(points) == 0).all():
+        raise ValueError("stops must be points")
+
+    # one row per distinct line: many have the same stops
+    line = pd.factorize(pd.Series(lines).array)[0]
+    line = np.cumsum(np.r_[0, np.diff(line) != 0][: len(line)])
+    xy = shapely.get_coordinates(points)
+    place = pd.DataFrame(xy).groupby([0, 1], sort=False).ngroup()
+    if len(stops):
+        lists = ls.list_array(place, ids=pd.Series(line))
+        same = pd.factorize(ls.hash_list_array(lists))[0]
+        first = np.unique(same, return_index=True)[1]
+        rank = pd.Series(line).groupby(line).cumcount().to_numpy()
+        kept = np.flatnonzero(np.isin(line, first))
+        ways = _route_points(
+            streets, points[kept], line[kept], forward, backward, rail, options, main
+        )
+        # back to all the lines, by the rank of the stop
+        start = np.full(len(lists), -1)
+        new = np.flatnonzero(np.r_[True, np.diff(line[kept]) != 0])
+        start[line[kept][new]] = new
+        result = ways[start[first[same[line]]] + rank]
+    return gpd.GeoSeries(result, index=stops.index, crs=streets.crs).to_crs(stops.crs)
+
+
+def _route_points(
+    streets, points, line, forward, backward, rail, options, main
+) -> np.ndarray:
+    """Way to each point from the one before in its line, None without way"""
+    ways = np.full(len(points), None, dtype=object)
+    xy = shapely.get_coordinates(points)
+    follows = np.r_[False, line[1:] == line[:-1]]
+    straight = np.r_[0, np.hypot(*np.diff(xy, axis=0).T)] * follows
+    longest = options.detour * straight + options.detour_length
+
+    # only the streets that the ways can reach, at most half the longest one away, and
+    # far from the stops only the main roads
+    reach = longest / 2 + options.max_distance
+    reach = np.maximum(reach, np.r_[reach[1:] * follows[1:], 0])
+    cells = pd.DataFrame(xy // STOP_GRID).assign(reach=reach)
+    cells = cells.groupby([0, 1], as_index=False)["reach"].max().to_numpy()
+    around = shapely.points((cells[:, :2] + 0.5) * STOP_GRID)
+    geoms = shapely.force_2d(streets.geometry.to_numpy())
+    tree = shapely.STRtree(geoms)
+    near = np.zeros(len(geoms), dtype=bool)
+    near[tree.query(around, "dwithin", distance=cells[:, 2] + STOP_GRID)[1]] = True
+    if main is not None:
+        local = np.minimum(cells[:, 2], LOCAL) + STOP_GRID
+        every = main.to_numpy(bool).copy()
+        every[tree.query(around, "dwithin", distance=local)[1]] = True
+        near &= every
+    times = streets[["travel_time", "reverse_travel_time"]].to_numpy("float64")
+    near &= np.isfinite(times).all(axis=1)
+    if not near.any():
+        return ways
+    names = [streets.attrs["source"], streets.attrs["target"]]
+    source, target = (streets[name].to_numpy(dtype="int64")[near] for name in names)
+    network = _Network(
+        geoms[near],
+        source,
+        target,
+        forward.to_numpy(bool)[near],
+        backward.to_numpy(bool)[near],
+        rail,
+        options,
+        costs=times[near].T.ravel(),
+    )
+
+    c = network.candidates(points, options)
+    left = (c["side"] > 0) & (c["distance"] > ON_STREET)
+    c["cost"] = c["distance"] * options.distance_cost + left * options.left_cost
+    row = c["row"].to_numpy()
+    # a stop without street cuts its line in two
+    seen = np.zeros(len(points), dtype=bool)
+    seen[row] = True
+    new = ~follows | np.r_[True, ~seen[:-1]]
+    sequence = np.cumsum(new) - 1
+    step = pd.Series(sequence).groupby(sequence).cumcount().to_numpy()
+    c = c.assign(sequence=sequence[row], step=step[row])
+    moved = np.flatnonzero(~new & seen)
+    moves = pd.DataFrame(
+        {
+            "limit": longest[moved] / SLOW,
+            "first_limit": np.minimum(
+                straight[moved] / FAST + 60, longest[moved] / SLOW
+            ),
+        },
+        index=pd.MultiIndex.from_arrays([sequence[moved], step[moved]]),
+    )
+    parts = pg.route_parts(
+        network.graph.match(c, moves, backward=BACKWARD / SLOW, gap_cost=GAP)
+    )
+    parts = parts[parts["end"] > parts["start"]]
+    if len(parts):
+        # the parts of the streets, joined in the order of the way
+        arc = parts["arc"].to_numpy(dtype=np.int64)
+        n = len(network.lines)
+        street, against = arc % n, arc >= n
+        start, end = parts["start"].to_numpy(), parts["end"].to_numpy()
+        pieces = gh.line_substrings(
+            network.lines.iloc[street].reset_index(drop=True),
+            np.where(against, 1 - end, start),
+            np.where(against, 1 - start, end),
+            normalized=True,
+        ).to_numpy()
+        pieces[against] = shapely.reverse(pieces[against])
+        at = pd.MultiIndex.from_arrays([sequence, step]).get_indexer(
+            pd.MultiIndex.from_frame(parts[["sequence", "step"]])
+        )
+        coords, piece = shapely.get_coordinates(pieces, return_index=True)
+        to, number = np.unique(at, return_inverse=True)
+        ways[to] = shapely.remove_repeated_points(
+            shapely.linestrings(coords, indices=number[piece])
+        )
+    logger.info(
+        "route_stops: %d distinct lines, %d stops, %d of them without street within "
+        "%g m, %d ways of %d not found",
+        len(np.unique(line)),
+        len(points),
+        int((~seen).sum()),
+        options.max_distance,
+        int(shapely.is_missing(ways[follows]).sum()),
+        int(follows.sum()),
+    )
+    return ways
 
 
 def _log(found, street_length, distinct, number) -> None:

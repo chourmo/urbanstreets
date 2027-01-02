@@ -16,6 +16,13 @@ class BDTopoData:
     # the logger of the class: urbanstreets.parser or urbanstreets.filter
     logger: logging.Logger = logging.getLogger("urbanstreets")
 
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __repr__(self) -> str:
+        crs = self.data.crs.to_string() if self.data.crs else None
+        return f"{type(self).__name__}({len(self)} arcs, crs={crs!r})"
+
     def _log_dropped(self, step: str, before: int, detail: str = "") -> None:
         """Log the arcs dropped by a step, from the number of arcs before"""
         dropped = before - len(self.data)

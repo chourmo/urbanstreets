@@ -17,7 +17,13 @@ from urbanstreets.facades import service_roads
 from urbanstreets.ground import Ground, Rays
 from urbanstreets.islands import ISLAND_COLUMNS, LANE_COLUMN, add_islands
 from urbanstreets.junctions import JunctionOptions
-from urbanstreets.linematch import LineMatchOptions, match_lines, transit_usage
+from urbanstreets.linematch import (
+    LineMatchOptions,
+    StopRouteOptions,
+    match_lines,
+    route_stops,
+    transit_usage,
+)
 from urbanstreets.metrics import facade_lines, facade_metrics
 from urbanstreets.options import RightOfWayOptions, chosen_options
 from urbanstreets.profiles import add_profiles
@@ -35,6 +41,7 @@ from urbanstreets.traveltimes import (
 )
 from urbanstreets.utils import (
     ROW_GROUP_SIZE,
+    TRANSIT,
     from_geoparquet_safe,
     to_geoparquet_safe,
 )
@@ -182,6 +189,13 @@ class Streets:
         # cache length column
         self.length = None
         self.cache_lengths()
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __repr__(self) -> str:
+        crs = self.geometry.crs.to_string() if self.geometry.crs else None
+        return f"Streets({len(self)} arcs, crs={crs!r})"
 
     def parse_attrs(self, attrs: dict) -> None:
         """Set the column names and the direction values from attrs.
@@ -1693,6 +1707,64 @@ class Streets:
             self.is_backward(mode, df.index),
             rail=mode in RAIL_MODES,
             options=options,
+        )
+
+    def route_stops(
+        self,
+        stops: gpd.GeoSeries,
+        lines: pd.Series,
+        mode: str = "bus",
+        options: StopRouteOptions | None = None,
+    ) -> gpd.GeoSeries:
+        """Ways on the streets between the stops of lines, for the lines without trace.
+
+        All the stops of a line are placed together: on a street near them, on the
+        right side of the traffic, by the fastest way, with the directions of the mode
+        and few turns back. The streets with a restricted access are used too. More
+        than 2 km from the stops, only the main roads (importance 1 to 4) are used.
+        The way is a likely one, not the real one.
+
+        Parameters
+        ----------
+        stops : geopandas.GeoSeries
+            Points, in the order of each line, with a CRS.
+        lines : pandas.Series
+            Line of each stop, in the same order as stops (the indexes are not
+            compared). The stops of a line follow each other. Lines with the same
+            stops are routed once.
+        mode : str, default "bus"
+            One of the modes, see Streets.
+        options : StopRouteOptions, optional
+            Settings, the defaults if None.
+
+        Returns
+        -------
+        geopandas.GeoSeries
+            Way to each stop from the one before in its line, with the index and the
+            CRS of stops. None for the first stop of a line, for a stop without street
+            around and the one after, without way, and for two stops at the same place
+            on a street. The ends are on the streets, not at the stops.
+
+        See Also
+        --------
+        match_lines : Streets followed by a trace.
+        """
+        df = self.df_for_mode(mode, restricted=True, travel_time=True)
+        main = None
+        if "importance" in self.data:
+            # the railways have no importance
+            importance = pd.to_numeric(self._column("importance"), errors="coerce")
+            main = importance.le(TRANSIT).fillna(False) | self.railways()
+            main = main.loc[df.index]
+        return route_stops(
+            df,
+            stops,
+            lines,
+            self.is_forward(mode, df.index),
+            self.is_backward(mode, df.index),
+            rail=mode in RAIL_MODES,
+            options=options,
+            main=main,
         )
 
     def transit_usage(

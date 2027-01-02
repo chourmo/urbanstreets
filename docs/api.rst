@@ -88,6 +88,8 @@ Using the network
 
 .. autoclass:: LineMatchOptions
 
+.. autoclass:: StopRouteOptions
+
 .. autoclass:: Ground
 
 Sub-arcs with simple values
