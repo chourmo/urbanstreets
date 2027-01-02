@@ -203,7 +203,9 @@ graph = streets.graph_for_mode("vl")
 - `pedestrian_zones` and `strokes` give the pedestrian zone and the stroke of each street. Strokes are the lines of streets that continue each other, through roundabouts too, as in COINS (Tripathy et al., 2021);
 - `add_azimuth`, `add_slope` (with Z coordinates) and `add_sinuosity` add geometry metrics;
 - `components`, `filter_components`, `drop_self_loops` and `drop_deadend_loops` simplify the graph;
-- `match` matches other lines, such as transit lines, to the streets of a mode.
+- `match` compares other lines to the streets of a mode, each street alone;
+- `match_lines` gives the streets followed by lines from their start to their end, such as the traces of buses or trams, as a continuous way on the network;
+- `transit_usage` gives the use of each street and direction by transit: trips by day of the week, number of networks and of routes, from the lines of a GTFS.
 
 See the [tutorial](https://chourmo.github.io/urbanstreets/tutorials/streets.html).
 

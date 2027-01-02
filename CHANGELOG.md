@@ -4,6 +4,16 @@ Changes of urbanstreets, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel. Changes that modify the network built
 from a BD TOPO geopackage are marked **output**.
 
+## 0.24.0 (2027-01-02)
+
+- New method `Streets.match_lines`: the streets followed by lines, such as the traces of
+  buses or trams, as a continuous way on the network of a mode, with their directions.
+  Settings in `LineMatchOptions`.
+- New method `Streets.transit_usage`: the use of each street and direction by transit,
+  trips by day of the week (`lundi` to `dimanche`), number of networks (`reseaux`) and
+  of routes (`routes`). It is a table of its own, not stored in the streets.
+- Requires pandasgraph 1.4.0 and geometryhelpers 0.4.26.
+
 ## 0.23.0 (2027-01-02)
 
 - New method `Streets.add_profiles`: the cross-section profiles, in the columns `profil`

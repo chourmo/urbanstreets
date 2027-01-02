@@ -86,6 +86,8 @@ Using the network
 
 .. autoclass:: JunctionOptions
 
+.. autoclass:: LineMatchOptions
+
 .. autoclass:: Ground
 
 Sub-arcs with simple values
