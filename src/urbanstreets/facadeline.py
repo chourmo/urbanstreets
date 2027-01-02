@@ -12,7 +12,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from urbanstreets.geometry import THREADS, side_shapes, union
 from urbanstreets.ground import FACADE, MINIMUM, Ground, ground_limits
-from urbanstreets.steps import right_angles, step_limits, swept
+from urbanstreets.segments import right_angles, straight_limits, swept, widths_at
 
 logger = logging.getLogger(__name__)
 
@@ -177,21 +177,12 @@ def _stored(
     side: int,
     position: np.ndarray,
     mini: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Stored width of the side at some positions along the streets, the closest one
-    where there is none, and where it is not the minimum"""
-    part = stored[stored["side"] == side]
-    if not len(part):
-        return mini.copy(), np.zeros(len(row), dtype=bool)
-    # the parts of a street are sorted: a single increasing key
-    owner, start = part["row"].to_numpy(int), part["start"].to_numpy(float)
-    size = max(start.max(), position.max()) + 1
-    found = np.searchsorted(owner * size + start, row * size + position, "right") - 1
-    before = np.maximum(found, 0)
-    after = np.minimum(found + 1, len(owner) - 1)
-    found = np.where(owner[before] == row, before, after)
-    distance = np.where(owner[found] == row, part["value"].to_numpy()[found], mini)
-    return distance, distance > mini + 0.05
+    where there is none, where it is not the minimum, and its part in stored"""
+    distance, part = widths_at(stored, row, np.full(len(row), side), position)
+    distance = np.where(np.isnan(distance), mini, distance)
+    return distance, distance > mini + 0.05, part
 
 
 def _block(
@@ -231,11 +222,14 @@ def _block(
             distance, wall = _measure(rays, g, mini, options)
             wall &= ~square[use]
             limit = np.where(wall, distance, mini)
+            segment = np.zeros(len(g), dtype=int)
         else:
-            distance, wall = _stored(options["stored"], number, side, along, mini)
+            distance, wall, segment = _stored(
+                options["stored"], number, side, along, mini
+            )
             limit = distance
         source = np.where(wall, FACADE, MINIMUM)
-        # the stored widths of the streets that are not read are steps already
+        # the stored widths of the streets that are not read are straight already
         new = np.ones(len(g), dtype=bool)
         if options["ground"] is not None:
             ring = table["ring"].to_numpy()[g]
@@ -251,15 +245,17 @@ def _block(
             # a limit read in an image bounds the junctions as a facade does
             wall = wall | (source != MINIMUM)
         axis, facade, owner = o, o + limit[:, None] * n, g
-        if options["steps"]:
+        if options["straight"]:
             weight = swept(o, n, limit, g)
-            limit[new] = step_limits(*(x[new] for x in (limit, g, along, weight, mini)))
+            limit[new], segment[new] = straight_limits(
+                *(x[new] for x in (limit, g, along, weight, mini))
+            )
             facade = o + limit[:, None] * n
-        if options["steps"] or options["stored"] is not None:
-            axis, corners, owner = right_angles(o, limit, n, g)
+        if options["straight"] or options["stored"] is not None:
+            axis, corners, owner = right_angles(o, limit, n, g, segment)
         else:
             corners = facade
-        if options["steps"] or options["ground"] is not None:
+        if options["straight"] or options["ground"] is not None:
             limits.append(
                 pd.DataFrame(
                     {
@@ -267,6 +263,7 @@ def _block(
                         "side": side,
                         "position": along,
                         "limit": limit,
+                        "part": segment,
                         "source": source,
                         "square": square[use],
                     }
@@ -310,7 +307,7 @@ def facade_polygons(
     gap: float = 10.0,
     opening: float = 50.0,
     ground: Ground | None = None,
-    steps: bool = False,
+    straight: bool = False,
     stored: pd.DataFrame | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame, np.ndarray, pd.DataFrame | None]:
     """Polygons of the streets up to the line of their facades, see
@@ -339,24 +336,24 @@ def facade_polygons(
         widths, left and right in columns.
     ground : Ground, optional
         Images that bound the sides without regular facades.
-    steps : bool, default False
-        Limits as steps parallel to the streets, see step_limits.
+    straight : bool, default False
+        Limits as straight segments, see straight_limits.
     stored : pandas.DataFrame, optional
         Widths already known, instead of the distance to the obstacles: ``row`` (arc
-        in table), ``side``, ``start`` and ``end`` (in metres before the cuts) and
-        ``value``, sorted.
+        in table), ``side``, ``start`` and ``end`` (in metres before the cuts),
+        ``value`` and ``slope``, see segments.
 
     Returns
     -------
     tuple
         One geometry per line, None without area; the ends of the sides of the
-        streets; the obstacles that are not over a street; and with ground or steps, the
-        limits: ``row`` (arc in table), ``side``, ``position``, ``limit``,
-        ``source`` (see ground_limits) and ``square``.
+        streets; the obstacles that are not over a street; and with ground or straight,
+        the limits: ``row`` (arc in table), ``side``, ``position``, ``limit``,
+        ``part``, its segment, ``source`` (see ground_limits) and ``square``.
     """
     options = {"step": step, "length": length, "gap": gap, "places": places}
     options |= {"opening": opening, "ground": ground, "crs": obstacles.crs}
-    options |= {"steps": steps, "stored": stored, "areas": shapely.STRtree(areas)}
+    options |= {"straight": straight, "stored": stored, "areas": shapely.STRtree(areas)}
     if stored is None:
         options["axes"] = street_axes(parallel, parallel_mini)
         options["caster"] = gh.RayCaster(obstacles)
@@ -400,7 +397,7 @@ def facade_polygons(
 
     ends = pd.concat([x for x, _ in found], ignore_index=True)
     limits = None
-    if steps or ground is not None:
+    if straight or ground is not None:
         limits = pd.concat([x for _, x in found if x is not None], ignore_index=True)
 
     if stored is None:

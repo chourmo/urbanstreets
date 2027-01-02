@@ -26,6 +26,7 @@ from urbanstreets.rightofway import (
     side_widths,
     stored_drawing,
 )
+from urbanstreets.segments import cut_parts, slopes
 from urbanstreets.utils import SIDES, linear_rules, longest_value
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ TEXT = pd.ArrowDtype(pa.string())
 PLACE_ID, PLACE_SHAPE = "place_id", "emprise_place"
 # widths by metre, and decimals of the positions along the streets
 UNIT, DECIMALS = 10, 4
+# widths at both ends of a slanted part, in the tables
+ENDS = ["first", "last"]
 # distance around the streets read again where the others are looked at, in metres
 CONTEXT = 50.0
 
@@ -57,18 +60,30 @@ def stored_widths(streets) -> StoredWidths:
     for side, name in WIDTH_COLUMNS.items():
         part = intervals(streets.data, name)
         part = part[part["value"].notna()]
-        value = part["value"].astype("float64") / UNIT
-        parts.append(part.assign(side=side, value=value))
+        part = part.assign(side=side, value=part["value"].astype("float64") / UNIT)
+        part["slope"] = 0.0
+        if ENDS[0] in part:
+            # more accurate than the width in the middle
+            first, last = (part.pop(x).astype("float64") / UNIT for x in ENDS)
+            slope = (last - first) / (part["end"] - part["start"])
+            part["slope"] = slope.fillna(0.0)
+            part["value"] = ((first + last) / 2).fillna(part["value"])
+        parts.append(part)
     parts = pd.concat(parts, ignore_index=True)
     squares = streets.data[PLACE_SHAPE].to_numpy()
     return StoredWidths(parts, squares[~shapely.is_missing(squares)])
 
 
-def _overlay(base: pd.DataFrame, new: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
-    """Parts of the sides with the columns of new where it has a part, and those of
-    base elsewhere. Outside of base, the parts of new are left out"""
-    keys = ["arc", "side"]
+def _overlay(base: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Parts of the sides with the width and the state of new where it has a part, and
+    those of base elsewhere. Outside of base, the parts of new are left out"""
+    keys, columns = ["arc", "side"], ["value", "slope", "state"]
     base, new = (x.astype(dict.fromkeys(keys, "int64")) for x in (base, new))
+    # the width that a slope gives at 0 is the same for all the pieces of a part
+    base, new = (
+        cut_parts(x, 0, 0).assign(start=x["start"], end=x["end"]) if "value" in x else x
+        for x in (base, new)
+    )
     ends = [
         x[[*keys, y]].set_axis([*keys, "start"], axis=1)
         for x in (base, new)
@@ -92,6 +107,9 @@ def _overlay(base: pd.DataFrame, new: pd.DataFrame, columns: list[str]) -> pd.Da
         if f"{name}_new" in res:
             value = value.where(~res["in_new"], res[f"{name}_new"])
         res[name] = value
+    middle = (res["start"] + res["stop"]) / 2
+    res["slope"] = res["slope"].astype(float)
+    res["value"] = res["value"].astype(float) + res["slope"] * middle
     return res.rename(columns={"stop": "end"})[[*keys, "start", "end", *columns]]
 
 
@@ -99,7 +117,8 @@ def stored_states(streets) -> pd.DataFrame:
     """The parts of stored_widths with their ``state``: estimated, from the
     cadastre, corrected or checked"""
     parts = stored_widths(streets).parts
-    parts = parts[["arc", "side", "start", "end", "value"]].assign(state=ESTIMATED)
+    parts = parts[["arc", "side", "start", "end", "value", "slope"]]
+    parts = parts.assign(state=ESTIMATED)
     states = []
     for side, name in STATE_COLUMNS.items():
         if name in streets.data:
@@ -109,7 +128,7 @@ def stored_states(streets) -> pd.DataFrame:
     states = [x for x in states if len(x)]
     if not states:
         return parts
-    return _overlay(parts, pd.concat(states, ignore_index=True), ["value", "state"])
+    return _overlay(parts, pd.concat(states, ignore_index=True))
 
 
 def _outside(parts: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
@@ -127,8 +146,8 @@ def _outside(parts: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
     last = spans.drop_duplicates(keys, keep="last").assign(high=1.0)
     free = pd.concat([before, last.assign(low=last["end"])])[[*keys, "low", "high"]]
     found = parts.merge(free, on=keys, how="left")
-    found["start"] = np.fmax(found["start"], found["low"])
-    found["end"] = np.fmin(found["end"], found["high"])
+    low = np.fmax(found["start"], found["low"])
+    found = cut_parts(found, low, np.fmin(found["end"], found["high"]))
     found = found[found["end"] - found["start"] > 1e-9]
     return found.drop(columns=["low", "high"])
 
@@ -156,6 +175,12 @@ def _set_widths(streets, parts: pd.DataFrame) -> None:
     index = streets.data.index
     state = parts["state"] if "state" in parts else pd.Series(None, parts.index)
     parts = parts.assign(state=state.astype(object).fillna(ESTIMATED))
+    half = slopes(parts) * (parts["end"] - parts["start"]) / 2
+    for name, value in zip(
+        ENDS, (parts["value"] - half, parts["value"] + half), strict=True
+    ):
+        parts[name] = (value * UNIT).round().astype("uint16[pyarrow]")
+    parts.loc[parts[ENDS[0]] == parts[ENDS[1]], ENDS] = pd.NA
     rules = {}
     for side, name in WIDTH_COLUMNS.items():
         part = parts[parts["side"] == side].sort_values(["arc", "start"])
@@ -173,7 +198,7 @@ def _set_widths(streets, parts: pd.DataFrame) -> None:
         for column, kind in ((name, "uint16[pyarrow]"), (state, TEXT)):
             values = longest_value(part, "id", column, "size")
             streets.data[column] = values.reindex(index).astype(kind)
-        rules[name] = linear_rules(part, "id", [name], "start", "end")
+        rules[name] = linear_rules(part, "id", [name], "start", "end", bounds=ENDS)
         # only where it changes, the ends of the junctions are in the widths
         mixed = part.groupby("id")[state].transform("nunique") > 1
         if mixed.any():
@@ -307,7 +332,7 @@ def add_right_of_way(
         opening,
         junctions,
         ground,
-        steps=True,
+        straight=True,
         **widths,
     )
     parts = [drawing.widths, _bridges(streets, measured, **widths)]

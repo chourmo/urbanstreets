@@ -23,6 +23,14 @@ from a BD TOPO geopackage are marked **output**.
 - Right-of-way: the pedestrian streets with a tram have one, and the minimum of a street
   has the tram beside it. In the turns, a band around the tram joins the junction or
   the square that it touches.
+- **output** Right-of-way: the limits of the streets are straight segments, parallel to
+  the street or slanted, instead of steps only. A slanted segment has its widths at both
+  ends in the new field `bouts` of its rule in `lineaire`; `valeur` is the one of its
+  middle. Widths are no longer rounded to 0.5 m. On 65 places of Marseille drawn by
+  hand, the share of the limits at most 0.5 m from the drawing goes from 44 to 46 %.
+- **output** Right-of-way: a bike lane painted on the road (Bande) widens the minimum of
+  its side by 1.5 m, as the other bike lanes: the carriageway width of the BD TOPO does
+  not count them.
 - New options of the trams: `tramways` of `BDTopoFilter` (`TramwayOptions`),
   `station_distance` of `BDTopoParser`, `tram_width` (3 m by track) and `tram_beside`
   of the right-of-way, and `tram` of `JunctionOptions`.

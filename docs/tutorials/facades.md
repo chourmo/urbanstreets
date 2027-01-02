@@ -151,8 +151,9 @@ print(drawn["emprise"].value_counts())
 
 - `emprise_gauche`, `emprise_droite`: distance from the axis to the limit of the
   right-of-way, in decimetres, for the longest part of the street. The limit is made of
-  steps parallel to the street, at least 3 m long, with redents of 90 degrees at least
-  1 m deep. The details are in `lineaire`, and stop at the junctions;
+  straight segments, parallel to the street or slanted, joined by redents of 90 degrees.
+  The details are in `lineaire`, and stop at the junctions: a slanted segment has its
+  widths at both ends in `bouts`, and the one of its middle in `valeur`;
 - `place_id`: the square the street is in;
 - `emprise_place`: the polygon of the square, on one of its streets only.
 

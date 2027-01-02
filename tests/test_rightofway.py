@@ -98,14 +98,14 @@ def test_a_street_is_in_a_square_by_its_flag_or_by_a_polygon():
     areas = np.array([box(-1, -20, 40, 5)], dtype=object)
 
     *_, limits = facade_polygons(
-        lines, table, walls, flags, areas, lines, np.full((2, 2), 3.0), steps=True
+        lines, table, walls, flags, areas, lines, np.full((2, 2), 3.0), straight=True
     )
 
     left = limits[limits["side"] == 1]
     first, second = (left[left["row"] == x] for x in (0, 1))
     # the wall does not bound the street there
     assert first.loc[first["position"] < 40, "limit"].iloc[:-3].eq(3).all()
-    assert first.loc[first["position"] > 43, "limit"].eq(10).all()
+    assert first.loc[first["position"] > 43, "limit"].round(6).eq(10).all()
     assert second["square"].all() and second["limit"].eq(3).all()
 
 

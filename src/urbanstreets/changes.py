@@ -79,8 +79,8 @@ def streets_to_read(
     read = moved.copy()
     read[rows] |= _different(alone, old_alone, rows, others)
 
-    # the same steps on both sides
-    names = ["arc", "side", "start", "end", "value"]
+    # the same widths on both sides
+    names = ["arc", "side", "start", "end", "value", "slope"]
     back = np.full(len(before), -1)
     back[others] = rows
     old = known.parts.assign(arc=back[known.parts["arc"].to_numpy(int)])

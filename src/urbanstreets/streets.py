@@ -1143,7 +1143,7 @@ class Streets:
         ``"carrefour"``. The squares do not use them.
 
         Without obstacles, the polygons are drawn from the columns of
-        add_right_of_way, called before: the streets (``"reelle"``), with steps at
+        add_right_of_way, called before: the streets (``"reelle"``), with redents at
         right angles, the junctions between them and the squares. They cover the
         buildings that enter the right-of-way, and the other arguments but junctions
         are not used. The minimum is not drawn.
@@ -1207,10 +1207,10 @@ class Streets:
         """Add the widths of the right-of-way on both sides of the axis, and the
         squares, to the columns of the streets.
 
-        The limits are those of right_of_way with the same arguments, as steps
-        parallel to the street: they are joined by redents of 90 degrees, at least 1 m
-        deep, and a step is at least 3 m long. Of two widths as good as each other,
-        the closest to the axis is kept. The columns are:
+        The limits are those of right_of_way with the same arguments, as straight
+        segments, joined by redents of 90 degrees. A segment is parallel to the street,
+        or slanted, by 45 degrees at most, where the limit is clearly so: its width goes
+        from one value to another. The columns are:
 
         - ``emprise_gauche`` and ``emprise_droite``: distance from the axis to the
           limit on the left and on the right of the geometry, in decimetres, for the
@@ -1336,7 +1336,7 @@ class Streets:
 
         A line belongs to the closest street, on the side where it is: it does not
         have to follow one street only, nor to stop at the junctions. The distance
-        from the axis is read every metre, then written as the steps of
+        from the axis is read every metre, then written as the segments of
         add_right_of_way. The columns ``etat_emprise_gauche`` and
         ``etat_emprise_droite`` tell where the widths come from: ``estimée``,
         ``corrigée`` or ``validée`` (details in ``lineaire``). The squares and the

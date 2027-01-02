@@ -78,6 +78,7 @@ def linear_rules(
     names: list[str] | None = None,
     value_key: str = "valeur",
     between_key: str = "entre",
+    bounds: list[str] | None = None,
 ) -> pd.Series:
     """Linear rules of the values that change along the arcs.
 
@@ -95,14 +96,21 @@ def linear_rules(
         - debut, fin : columns of the positions
         - names : names of the struct fields, default values
         - value_key, between_key : keys of a rule
+        - bounds : columns of the values at the start and at the end of the rows where
+          it goes from one to the other, Na elsewhere; each of these rows is a rule
 
     Returns:
         - pd.Series indexed by the ids with rules, of lists of rules
-          {value_key: value, between_key: [debut, fin]}
+          {value_key: value, between_key: [debut, fin]}, and with bounds
+          {bouts: [value at debut, value at fin]}
     """
 
     data = df[[id] + values]
     run_start = is_changed_na(data).any(axis=1).to_numpy()
+    slanted = np.zeros(len(df), dtype=bool)
+    if bounds is not None:
+        slanted = df[bounds[0]].notna().to_numpy(bool)
+        run_start = run_start | slanted | np.append(False, slanted[:-1])
     run_end = np.append(run_start[1:], True)
     has_value = data[values].notna().any(axis=1).to_numpy()
     starts = np.flatnonzero(run_start & has_value)
@@ -115,6 +123,7 @@ def linear_rules(
     # ids with a single run on the whole arc get no rules
     uniq, first, counts = np.unique(ids, return_index=True, return_counts=True)
     single = (counts == 1) & (deb[first] == 0) & (end[first] == 1)
+    single &= ~slanted[starts[first]]
     keep = np.isin(ids, uniq[~single])
     rows = starts[keep]
 
@@ -125,9 +134,15 @@ def linear_rules(
             [to_arrow(df[x].iloc[rows]) for x in values],
             names=names if names is not None else values,
         )
-    rules = pa.StructArray.from_arrays(
-        [valeur, _between(deb[keep], end[keep])], names=[value_key, between_key]
-    )
+    fields = {value_key: valeur, between_key: _between(deb[keep], end[keep])}
+    if bounds is not None:
+        offsets = np.append(0, 2 * np.cumsum(slanted[rows]))
+        both = df[bounds].iloc[rows[slanted[rows]]]
+        both = pa.array(both.to_numpy(dtype=object).ravel(), type=valeur.type)
+        fields["bouts"] = pa.ListArray.from_arrays(
+            pa.array(offsets, type=pa.int32()), both, mask=pa.array(~slanted[rows])
+        )
+    rules = pa.StructArray.from_arrays(list(fields.values()), names=list(fields))
     rule_ids, lists = _lists(rules, ids[keep])
     return pd.Series(
         pd.arrays.ArrowExtensionArray(lists), index=pd.Index(rule_ids, name=id)

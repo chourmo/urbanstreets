@@ -52,8 +52,8 @@ from urbanstreets.junctions import (
     merge_overlaps,
     plan,
 )
+from urbanstreets.segments import highest, segment_intervals
 from urbanstreets.squares import absorb, join_around_buildings, square_polygons
-from urbanstreets.steps import step_intervals
 from urbanstreets.tramways import TRAM_WIDTH
 from urbanstreets.utils import (
     MAIN_STREET,
@@ -69,8 +69,6 @@ logger = logging.getLogger(__name__)
 # widths of the lanes of bikes by type, in metres, existing streets rather than
 # design standards
 BIKE_WIDTHS = {"Piste": 2.0, "Bande": 1.5, "Mixte": 2.0, "Voie verte": 3.0}
-# lanes outside the carriageway when their offset is unknown
-BIKE_OUTSIDE = ("Piste", "Mixte", "Voie verte")
 # widest space for bikes and buses beside the carriageway, in metres: a lane
 # farther away is another space, and does not widen the streets nor the junctions
 BESIDE = 5.0
@@ -88,7 +86,7 @@ AROUND = 20.0
 class StoredWidths:
     """What is kept of a right-of-way: ``parts`` of the sides of the streets (``arc``,
     ``side``, 1 for the left and -1 for the right, ``start``, ``end``, from 0 to 1, and
-    ``value``, from the axis, in metres) and ``squares``"""
+    ``value``, from the axis, in metres, and ``slope``, see segments) and ``squares``"""
 
     parts: pd.DataFrame
     squares: np.ndarray
@@ -99,7 +97,7 @@ class DrawnStreets:
     """Result of _facade_right_of_way: ``streets`` (``row`` in streets.data,
     ``troncons``, ``geometry`` and, with ground, the columns of _limit_quality),
     ``junctions`` (``troncons`` and ``geometry``), squares, ``solid`` obstacles that are
-    not over a street, and with steps the ``widths``, as StoredWidths.parts"""
+    not over a street, and with straight the ``widths``, as StoredWidths.parts"""
 
     streets: pd.DataFrame
     junctions: pd.DataFrame
@@ -124,7 +122,8 @@ def _struct(data: pd.DataFrame, column: str, fields: list[str]) -> pd.DataFrame:
 
 def intervals(data: pd.DataFrame, name: str) -> pd.DataFrame:
     """Value of a linear column on each part of each arc, from 0 to 1, without
-    gaps: columns arc (row number), start, end and value"""
+    gaps: columns arc (row number), start, end and value, and the values at both ends
+    of the slanted parts (first and last) for a column with some"""
     scalar = data[name].to_numpy(dtype=object, na_value=None)
     rules = pd.DataFrame(columns=["arc", "start", "end", "value"])
     if "lineaire" in data:
@@ -143,6 +142,10 @@ def intervals(data: pd.DataFrame, name: str) -> pd.DataFrame:
                     "value": pc.struct_field(flat, "valeur").to_numpy(False),
                 }
             )
+            if flat.type.get_field_index("bouts") >= 0:
+                both = pc.struct_field(flat, "bouts")
+                for i, end in enumerate(("first", "last")):
+                    rules[end] = pc.list_element(both, i).to_numpy(False)
     whole = np.setdiff1d(np.arange(len(data)), rules["arc"].to_numpy(dtype=int))
     whole = pd.DataFrame(
         {"arc": whole, "start": 0.0, "end": 1.0, "value": scalar[whole]}
@@ -176,9 +179,11 @@ def side_minimum(
 
     The minimum is made of what is known: half the carriageway (lane_width by lane
     without a width, 3 m by default), and the bike and bus lanes which do not go farther
-    than BESIDE beyond it: a lane farther away is left out. bike_widths are the widths
-    by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus lane. A
-    tram counts when its near edge is within tram_beside, tram_width for each track."""
+    than BESIDE beyond it: a lane farther away is left out. A bike lane without offset
+    is beside the carriageway, a bus lane is one of its lanes. bike_widths are the
+    widths by type of bike lane, BIKE_WIDTHS by default, and bus_width that of a bus
+    lane. A tram counts when its near edge is within tram_beside, tram_width for each
+    track."""
     data = streets.data
     bike_widths = BIKE_WIDTHS if bike_widths is None else bike_widths
     width = carriageway_width(data, lane_width)
@@ -199,12 +204,8 @@ def side_minimum(
         bike = _struct(data, f"amenagement_cyclable_{lane}", ["type", "decalage"])
         size = bike["type"].map(bike_widths).astype("float64").to_numpy()
         shift = bike["decalage"].astype("float64").to_numpy()
-        outside = bike["type"].isin(BIKE_OUTSIDE).to_numpy()
-        cycle_edge = np.where(
-            np.isnan(shift),
-            np.where(outside, mini + size, np.nan),
-            shift + size / 2,
-        )
+        # the width of the carriageway does not count the bike lanes
+        cycle_edge = np.where(np.isnan(shift), mini + size, shift + size / 2)
         bus = _struct(data, f"voie_bus_{lane}", ["decalage"])["decalage"]
         bus_edge = bus.astype("float64").to_numpy() + bus_width / 2
         limit, near = mini + BESIDE, mini + tram_beside
@@ -479,14 +480,14 @@ def _facade_right_of_way(
     opening: float,
     options: JunctionOptions,
     ground: Ground | None = None,
-    steps: bool = False,
+    straight: bool = False,
     facades: pd.DataFrame | None = None,
     stored: StoredWidths | None = None,
     read: np.ndarray | None = None,
     drawn_all: bool = True,
 ) -> DrawnStreets:
     """Streets up to their facades, junctions and squares, without overlaps. drawn are
-    the squares of the map. With steps, the limits are parallel to the streets. facades
+    the squares of the map. With straight, the limits are segments. facades
     is the result of facade_distances. With stored instead, the limits are the widths
     already known, and obstacles is empty. With read, the flag of the streets whose
     images are read, the others keep their facades. Without drawn_all, only the widths
@@ -549,7 +550,7 @@ def _facade_right_of_way(
         cut["read"] = some.to_numpy(bool)[out]
     if not drawn_all:
         # only the roundabouts are measured from the polygons of what is around them
-        far = ground.reach + max(ground.reach, known["value"].max()) + AROUND
+        far = ground.reach + max(ground.reach, highest(known).max()) + AROUND
         rings = shapely.STRtree(lines[ring])
         cut["drawn"] = False
         beside = rings.query(short, predicate="dwithin", distance=far)[0]
@@ -569,16 +570,16 @@ def _facade_right_of_way(
         gap=gap,
         opening=opening,
         ground=ground,
-        steps=steps,
+        straight=straight,
         stored=known,
     )
     shapes = polygonal(simplified(closed(shapes)))
     facades = table[["left", "right"]].to_numpy(float)[out]
     half = table["half"].to_numpy()[out]
     widths = None
-    if steps:
+    if straight:
         between = cut.assign(stop=cut["full"] - cut["cut_1"])
-        widths = step_intervals(limits, between)
+        widths = segment_intervals(limits, between)
         widths = arc_intervals(widths, table["arc"].to_numpy(int), size, members)
     # what bounds the short streets beside their facades
     farthest = None
@@ -588,10 +589,10 @@ def _facade_right_of_way(
         limits = member_limits(limits, table["arc"].to_numpy(int), members)
         farthest = limits[limits["source"] == IMAGE]
     if stored is not None:
-        far = known.rename(columns={"value": "limit"})
+        far = known.assign(limit=highest(known))
         facades = _farther(facades, far, "row", out)
         farthest = pd.concat(
-            [farthest, stored.parts.rename(columns={"value": "limit"})]
+            [farthest, stored.parts.assign(limit=highest(stored.parts))]
         )
         shapes = _without_small_holes(shapes, shapes)
     shapes = trim_short_streets(shapes, short, facades, half)
@@ -629,7 +630,7 @@ def _facade_right_of_way(
             rounds = np.where(shapely.is_missing(seen), rounds, seen)
         rounds = polygonal(simplified(without(rounds, squares)))
         kept = ~shapely.is_missing(rounds)
-        if steps and kept.any():
+        if straight and kept.any():
             mine = np.flatnonzero((number >= 0) & kept[number])
             sides = ring_widths(
                 axes[mine],
@@ -767,11 +768,11 @@ def draw_right_of_way(
     opening: float,
     junctions: JunctionOptions | None,
     ground: Ground | None,
-    steps: bool = False,
+    straight: bool = False,
     **widths,
 ) -> tuple[gpd.GeoDataFrame, DrawnStreets]:
     """Polygons of right_of_way and the streets they come from, see
-    _facade_right_of_way for steps"""
+    _facade_right_of_way for straight"""
     data = streets.data
     if obstacles is None:
         raise ValueError(
@@ -828,7 +829,7 @@ def draw_right_of_way(
         opening,
         junctions or JunctionOptions(),
         ground,
-        steps,
+        straight,
         facades,
     )
     found, crossings = drawing.streets, drawing.junctions

@@ -19,7 +19,9 @@ _CALCULE = (
 )
 _EMPRISE = (
     "Largeur de l'emprise de la rue à {cote} de la géométrie, depuis l'axe, par "
-    "paliers, NA dans un carrefour et sans emprise (Streets.add_right_of_way)"
+    "segments ; celle du milieu pour un segment en biais, dont lineaire donne les "
+    "largeurs aux deux bouts ; NA dans un carrefour et sans emprise "
+    "(Streets.add_right_of_way)"
 )
 _ETAT = (
     "Origine de l'emprise à {cote} de la géométrie : estimée (façades et images), "
@@ -204,7 +206,8 @@ _NETWORK = {
         "aucune ne change : un champ par colonne concernée, NA si sa valeur ne "
         "change pas, sinon une liste de règles {valeur, entre: [debut, fin]} "
         "(positions le long de la géométrie, de 0 à 1, en fraction de la longueur "
-        "2D)"
+        "2D) ; pour une emprise en biais, bouts : [valeur au début, valeur à la fin], "
+        "valeur étant celle du milieu"
     },
     "troncons": {
         "description": "Tronçons BD TOPO de l'arc, dans l'ordre : {cleabs, entre: "

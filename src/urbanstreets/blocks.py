@@ -18,7 +18,12 @@ from pandasgraph import node_groups
 from urbanstreets.facades import right_of_way_streets
 from urbanstreets.geometry import THREADS, without
 from urbanstreets.rightofway import side_widths
-from urbanstreets.steps import step_limits
+from urbanstreets.segments import (
+    cut_parts,
+    segment_intervals,
+    slopes,
+    straight_limits,
+)
 from urbanstreets.utils import PLACE_NAME, street_names
 
 logger = logging.getLogger(__name__)
@@ -32,7 +37,7 @@ OPEN = 60.0
 TOLERANCE = 1.5
 # opening ignored along a street, and shortest street between two openings, in metres
 OPENING, SHORTEST = 15.0, 6.0
-# overlap of two streets side by side, so that their steps leave no gap, in metres
+# overlap of two streets side by side, so that their limits leave no gap, in metres
 OVERLAP = 0.3
 # extent of a square from the axes, and alley not followed from it, in metres
 REACH, ALLEY = 60.0, 5.0
@@ -51,7 +56,7 @@ INSIDE, CLEAR, STRIP = 0.05, 25.0, 0.5
 @dataclass(frozen=True)
 class SettledStreets:
     """Result of settled_streets: ``parts`` of the sides (``arc``, ``side``, ``start``,
-    ``end`` and ``value``, as StoredWidths) of the settled streets and bridges,
+    ``end``, ``value`` and ``slope``, as StoredWidths) of the settled streets and decks,
     ``inside``, the parts of the streets in a square (``arc``, ``start`` and ``end``),
     ``squares``, and ``area``, the polygons of the settled streets and of the voids"""
 
@@ -257,12 +262,19 @@ def _bridge_widths(
 
 def _spans(pieces: pd.DataFrame, members: pd.DataFrame) -> pd.DataFrame:
     """Pieces of the lines (``line``, ``start`` and ``end``, in metres) as parts of
-    their streets: ``arc``, ``start`` and ``end`` from 0 to 1, and ``back``"""
+    their streets: ``arc``, ``start`` and ``end`` from 0 to 1, and ``back``. The
+    ``value`` is the one of the part, and the ``slope`` is by unit of these positions"""
     found = pieces.rename(columns={"line": "row"}).merge(
         members.rename(columns={"start": "from"}), on="row"
     )
-    low = ((found["start"] - found["from"]) / found["size"]).clip(0, 1)
-    high = ((found["end"] - found["from"]) / found["size"]).clip(0, 1)
+    origin, size = found["from"], found["size"]
+    start, end = (
+        found[x].clip(origin, origin + size).to_numpy() for x in ("start", "end")
+    )
+    if "value" in found:
+        found = cut_parts(found, start, end)
+        found["slope"] *= size
+    low, high = (start - origin) / size, (end - origin) / size
     back = found["back"].to_numpy(bool)
     found["start"] = np.where(back, 1 - high, low)
     found["end"] = np.where(back, 1 - low, high)
@@ -271,43 +283,40 @@ def _spans(pieces: pd.DataFrame, members: pd.DataFrame) -> pd.DataFrame:
 
 
 def _sides(spans: pd.DataFrame) -> pd.DataFrame:
-    """Parts of the sides of the streets from the widths ``left`` and ``right`` of
-    their spans, turned for a street read backwards"""
-    frames = []
-    for side, name in ((1, "left"), (-1, "right")):
-        part = spans[["arc", "start", "end"]].assign(value=spans[name])
-        part.insert(1, "side", np.where(spans["back"], -side, side))
-        frames.append(part[part["value"].notna()])
-    res = pd.concat(frames, ignore_index=True)
+    """Parts of the sides of the streets from the spans of the widths of the lines
+    (``side``, ``value`` and ``slope``), turned for a street read backwards"""
+    way = np.where(spans["back"], -1, 1)
+    res = spans.assign(side=way * spans["side"], slope=way * slopes(spans))
+    res = res[res["value"].notna()].drop(columns="back")
     return res.sort_values(["arc", "side", "start"], ignore_index=True)
 
 
-def _street_steps(
+def _street_widths(
     parts: pd.DataFrame, usual: pd.DataFrame, bare: pd.DataFrame, mini: pd.Series
 ) -> pd.DataFrame:
-    """Widths of the parts of the settled streets (``piece``), as steps parallel to
-    the axis, NaN on the side of another carriageway without block. Two streets
-    between the same blocks share their void in its middle"""
-    res = parts[["piece", "line", "start", "end"]].copy()
-    line = parts["line"]
-    for name in LEFT_RIGHT:
+    """Widths of the sides of the settled streets (``piece`` of parts), as straight
+    segments: ``line``, ``side``, ``start``, ``end``, ``value`` and ``slope``, in
+    metres, without the side of another carriageway without block. Two streets between
+    the same blocks share their void in its middle"""
+    line, piece = parts["line"], parts["piece"].to_numpy(int)
+    low = mini.loc[line].to_numpy()
+    size = (parts["end"] - parts["start"]).to_numpy()
+    middle = ((parts["start"] + parts["end"]) / 2).to_numpy()
+    groups = parts.groupby("piece")
+    cut = pd.DataFrame({"begin": groups["start"].min(), "stop": groups["end"].max()})
+    frames = []
+    for side, name in zip((1, -1), LEFT_RIGHT, strict=True):
         most = usual.loc[line, name].set_axis(parts.index) + TOLERANCE
         value = np.fmin(parts[name].fillna(most - TOLERANCE), most)
         value = np.fmin(value, parts[f"{name}_axis"] / 2 + OVERLAP)
-        low = mini.loc[line].to_numpy()
-        value = np.maximum(value, low)
-        steps = step_limits(
-            value.to_numpy(),
-            parts["piece"].to_numpy(),
-            parts["start"].to_numpy(),
-            (parts["end"] - parts["start"]).to_numpy(),
-            low,
-        )
-        # the blocks are more accurate than the widths of the steps
-        run = _runs(parts["piece"], pd.Series(steps, parts.index))
-        value = value.groupby(run).transform("median")
-        res[name] = value.where(~bare.loc[line, name].to_numpy())
-    return res
+        value = np.maximum(value.to_numpy(float), low)
+        limit, segment = straight_limits(value, piece, middle, size, low)
+        limits = {"row": piece, "side": side, "position": middle, "limit": limit}
+        found = segment_intervals(pd.DataFrame(limits | {"part": segment}), cut)
+        found["line"] = groups["line"].first().loc[found["row"]].to_numpy()
+        kept = ~bare.loc[found["line"], name].to_numpy()
+        frames.append(found[kept].drop(columns="row"))
+    return pd.concat(frames, ignore_index=True)
 
 
 def _voids(
@@ -480,16 +489,20 @@ def settled_streets(
     # back to the streets
     within = void_of.index[void_of.isin(squares.index)]
     within = _spans(pieces.loc[within, ["line", "start", "end"]], members)
-    steps = _street_steps(
+    found = _street_widths(
         parts[parts["piece"].map(pieces["settled"])], usual, bare, of_line["low"]
     )
-    found = [_sides(_spans(steps, members))]
+    found = [_sides(_spans(found, members))]
     over = np.flatnonzero(measured & high)
     if len(over):
         bridges, decks = _joined(data, nodes, over, square)
         least = decks["arc"].map(low).fillna(0).groupby(decks["row"]).max()
         deck = _bridge_widths(bridges, least, lines, usual, blocks)
-        deck = deck.assign(line=deck.index, start=0.0, end=bridges.length)
+        deck = pd.concat(
+            pd.DataFrame({"line": deck.index, "side": side, "value": deck[name]})
+            for side, name in zip((1, -1), LEFT_RIGHT, strict=True)
+        )
+        deck = deck.assign(start=0.0, end=bridges.length.loc[deck["line"]].to_numpy())
         found.append(_sides(_spans(deck, decks)))
     # a dual carriageway only has the side of its traffic
     sides = side_widths(streets, measured, **widths)[["arc", "side"]]

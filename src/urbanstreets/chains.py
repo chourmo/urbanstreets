@@ -7,6 +7,7 @@ import pandas as pd
 import shapely
 
 from urbanstreets.geometry import union
+from urbanstreets.segments import cut_parts, slopes
 
 
 def walk(source: np.ndarray, target: np.ndarray, ring: np.ndarray) -> list:
@@ -173,11 +174,13 @@ def arc_intervals(
     steps has the ``row``, ``side``, ``start`` and ``end`` (in metres along the row)
     and other columns, arcs and sizes are the street and the length of each row.
     Returns them with ``arc``, ``side`` turned for a street read backwards, and
-    ``start`` and ``end`` from 0 to 1, sorted along the streets."""
+    ``start`` and ``end`` from 0 to 1, sorted along the streets. ``slope`` is turned
+    and by unit of these positions too, see segments."""
     row = steps["row"].to_numpy(int)
     alone = ~steps["row"].isin(members["row"]).to_numpy(bool)
     single = steps[alone].drop(columns="row")
     single.insert(0, "arc", arcs[row[alone]])
+    single["slope"] = slopes(single) * sizes[row[alone]]
     for name in ("start", "end"):
         single[name] = single[name] / sizes[row[alone]]
     if alone.all():
@@ -187,8 +190,14 @@ def arc_intervals(
     found = steps[~alone].astype({"row": int}).merge(parts, on="row")
     size, back = found["size"].to_numpy(float), found["back"].to_numpy(bool)
     origin = found["from"].to_numpy(float)
-    low = np.clip((found["start"].to_numpy() - origin) / size, 0, 1)
-    high = np.clip((found["end"].to_numpy() - origin) / size, 0, 1)
+    found = cut_parts(
+        found,
+        np.clip(found["start"].to_numpy(float), origin, origin + size),
+        np.clip(found["end"].to_numpy(float), origin, origin + size),
+    )
+    low = (found["start"].to_numpy() - origin) / size
+    high = (found["end"].to_numpy() - origin) / size
+    found["slope"] *= np.where(back, -size, size)
     found["start"] = np.where(back, 1 - high, low)
     found["end"] = np.where(back, 1 - low, high)
     found["side"] = np.where(back, -found["side"], found["side"])
@@ -216,6 +225,7 @@ def row_intervals(
     found["start"] = origin + np.where(back, 1 - high, low) * size
     found["end"] = origin + np.where(back, 1 - low, high) * size
     found["side"] = np.where(back, -found["side"], found["side"])
+    found["slope"] = slopes(found) * np.where(back, -1, 1) / size
     found = found.drop(columns=["arc", "from", "size", "back"])
     return found.sort_values(["row", "side", "start"], ignore_index=True)
 
