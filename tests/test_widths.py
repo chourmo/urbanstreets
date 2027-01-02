@@ -190,6 +190,26 @@ def test_a_slanted_part_cut_in_two():
     assert value.round(6).tolist() == [5, 3, 15] and part.tolist() == [0, 1, 2]
 
 
+@pytest.mark.parametrize("rows", [None, 0])
+@pytest.mark.parametrize("blocks", [None, [box(-5, 1010, 105, 1040)]])
+def test_an_area_without_a_measured_street(rows, blocks, tmp_path):
+    streets, obstacles = measured(LINE, [box(-5, 1010, 105, 1015)])
+    streets.data["urbain"] = False
+    streets.data = streets.data.iloc[:rows]
+    if blocks is not None:
+        blocks = gpd.GeoDataFrame(geometry=blocks, crs=2154)
+
+    assert not len(streets.right_of_way(obstacles=obstacles))
+    streets.add_right_of_way(obstacles, blocks=blocks)
+    streets.refine_right_of_way(Ground(Cover(5, 7), [PAVED]))
+
+    assert streets.data["emprise_gauche"].isna().all()
+    assert not len(streets.right_of_way()) and not len(streets.limit_lines())
+    streets.to_parquet(tmp_path / "streets.parquet")
+    again = Streets.from_parquet(tmp_path / "streets.parquet")
+    assert not len(again.right_of_way())
+
+
 def attrs(data):
     data.attrs.update(make_data().attrs)
     return data

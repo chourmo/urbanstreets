@@ -24,7 +24,7 @@ from urbanstreets.segments import (
     slopes,
     straight_limits,
 )
-from urbanstreets.utils import PLACE_NAME, street_names
+from urbanstreets.utils import PLACE_NAME, on_roundabout, street_names
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,8 @@ REACH, ALLEY = 60.0, 5.0
 CLOSED = 0.9
 # a square is this times wider than the streets it joins, and at least this wide (m)
 WIDER, WIDE = 1.5, 25.0
+# a void around a roundabout is a square from this width, without a name, in metres
+ROUNDABOUT = 40.0
 # largest angle between two carriageways side by side, and between a bridge and the
 # street it extends, in degrees
 ASIDE = 30.0
@@ -360,8 +362,8 @@ def _find_squares(
 ) -> tuple[gpd.GeoSeries, pd.Series]:
     """Squares among the voids, and the void of each axis: one with several names of
     squares is shared between them. bits has one row by axis of rest: ``void``,
-    ``size``, ``name`` (of a square), ``walk`` (not open to all cars) and
-    ``widest`` (width of the streets that reach it)"""
+    ``size``, ``name`` (of a square), ``walk`` (not open to all cars),
+    ``ring`` (of a roundabout) and ``widest`` (width of the streets that reach it)"""
     void = bits["void"].astype("string")
     voids = voids.set_axis(voids.index.astype("string"))
     named = bits["name"].notna()
@@ -379,13 +381,16 @@ def _find_squares(
         named=bits["size"].where(named, 0), walk=bits["size"].where(bits["walk"], 0)
     )
     table = table.groupby(void).agg(
-        {"size": "sum", "named": "sum", "walk": "sum", "widest": "max"}
+        {"size": "sum", "named": "sum", "walk": "sum", "widest": "max", "ring": "any"}
     )
     table = table.reindex(voids.index)
     circle = shapely.maximum_inscribed_circle(voids.to_numpy())
     circle = 2 * shapely.length(circle)
     square = circle > WIDER * table["widest"].fillna(0)
     square |= table[["named", "walk"]].max(axis=1) > table["size"] / 2
+    # a roundabout is read in the images, unless it is the middle of a large square
+    small = table["ring"].eq(True) & table["named"].eq(0) & (circle < ROUNDABOUT)
+    square &= ~small
     return voids[square & (circle > WIDE)], void
 
 
@@ -471,6 +476,7 @@ def settled_streets(
     at = bits["arc"].to_numpy()
     bits["walk"] = ~public[at]
     bits["name"] = names.str.lower().where(square).iloc[at].to_numpy()
+    bits["ring"] = on_roundabout(data)[at]
     fast = np.zeros(len(data), dtype=bool)
     for name, value in (("type_autoroutier", True), ("nature_detaillee", "Bretelle")):
         if name in data:

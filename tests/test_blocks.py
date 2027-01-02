@@ -162,6 +162,25 @@ def test_a_small_place_is_a_square_by_its_name():
     assert streets.data["place_id"].notna().iloc[:2].tolist() == [False, True]
 
 
+@pytest.mark.parametrize(
+    ("width", "name", "squares"),
+    [(30, "Rue B", 0), (30, "Place B", 1), (60, "Rue B", 1)],
+)
+def test_a_roundabout_is_a_square_by_its_name_or_its_width(width, name, squares):
+    around = box(-50, 900, 360, 1100)
+    half = width / 2
+    void = box(-50, 994, 210, 1006)
+    void = void.union(box(200, 1000 - half, 200 + width, 1000 + half))
+    a, b, c = (200, 1000), (220, 990), (221, 1010)
+    streets = add(
+        [*LINE, (a, b), (b, c), (c, a)],
+        [around.difference(void)],
+        nature_detaillee=[None, *["Rond-point"] * 3],
+        nom_voie=["Rue A", *[name] * 3],
+    )
+    assert len(streets.data["emprise_place"].dropna()) == squares
+
+
 def test_two_carriageways_share_the_street():
     lines = [((0, 1000), (200, 1000)), ((1, 1012), (201, 1012))]
     blocks = [box(-50, 1018, 250, 1100), box(-50, 900, 250, 993)]

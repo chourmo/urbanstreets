@@ -26,6 +26,13 @@ def is_false(values: pd.Series) -> np.ndarray:
     return values.eq(False).fillna(False).to_numpy(dtype=bool)
 
 
+def on_roundabout(data: pd.DataFrame) -> np.ndarray:
+    """Flag of the arcs of the roundabouts"""
+    if "nature_detaillee" not in data:
+        return np.zeros(len(data), dtype=bool)
+    return data["nature_detaillee"].eq("Rond-point").fillna(False).to_numpy(bool)
+
+
 def ranks(count: np.ndarray) -> np.ndarray:
     """Rank, from 0, of each row in its group, for groups of count rows one after
     the other"""

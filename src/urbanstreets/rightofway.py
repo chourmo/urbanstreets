@@ -60,6 +60,7 @@ from urbanstreets.utils import (
     PLACE_NAME,
     SYMBOL,
     carriageway_width,
+    on_roundabout,
     split_places,
     street_names,
 )
@@ -160,7 +161,7 @@ def intervals(data: pd.DataFrame, name: str) -> pd.DataFrame:
     gaps = pd.concat([before, after])
     gaps = gaps[gaps["end"] - gaps["start"] > 1e-9]
 
-    frames = [x for x in (whole, rules, gaps) if len(x)]
+    frames = [x for x in (whole, rules, gaps) if len(x)] or [whole]
     res = pd.concat(frames, ignore_index=True)
     return res.astype({"arc": "int64", "start": "float64", "end": "float64"})
 
@@ -255,6 +256,8 @@ def _side_polygons(
     """Arcs (row numbers) with a width and their polygon, from the parts of their
     sides. An arc with one width on its whole length and both sides only needs
     one buffer, the others one by part of the same width and their union"""
+    if not len(parts):
+        return np.array([], dtype=int), np.array([], dtype=object)
     parts = parts.sort_values(["arc", "side", "start"])
     arc, side, value = (parts[x].to_numpy() for x in ("arc", "side", width))
     start, end = parts["start"].to_numpy(), parts["end"].to_numpy()
@@ -494,13 +497,21 @@ def _facade_right_of_way(
     are asked: the polygons that they do not depend on are not made, and the others are
     not finished."""
     data = streets.data
+    if not len(parts):
+        # no street on the ground in the area
+        nothing = pd.DataFrame({"row": [], "troncons": [], "geometry": []})
+        solid = obstacles.geometry.to_numpy()
+        solid = solid[np.isin(shapely.get_type_id(solid), (3, 6))]
+        names = ["arc", "side", "start", "end", "value", "slope"]
+        widths = pd.DataFrame(columns=names, dtype=float)
+        squares = np.array([], dtype=object) if stored is None else stored.squares
+        return DrawnStreets(
+            nothing, nothing.drop(columns="row"), squares, solid, widths
+        )
     original, table = _street_table(streets, parts, facades)
     arcs = table["arc"].to_numpy()
     own = table.set_index("arc")[["left", "right", "half"]]
-    ring = np.zeros(len(arcs), dtype=bool)
-    if "nature_detaillee" in data:
-        kind = data["nature_detaillee"].iloc[arcs]
-        ring = kind.eq("Rond-point").fillna(False).to_numpy(bool)
+    ring = on_roundabout(data)[arcs]
 
     # the squares are looked for on the streets as they are
     names = street_names(data, streets.is_public_acces("vl").to_numpy(bool))

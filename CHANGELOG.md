@@ -43,6 +43,9 @@ from a BD TOPO geopackage are marked **output**.
   of the right-of-way, and `tram` of `JunctionOptions`.
 - Right-of-way: `add_right_of_way` with blocks no longer fails on an invalid void, found
   on the whole of Marseille.
+- Right-of-way: an area without any urban street no longer fails.
+- Right-of-way: with blocks, the void around a roundabout is no longer a square when it
+  is less than 40 m wide and has no name of a square: its outline is read in the images.
 - Format of the files: 0.10.
 
 ## 0.21.1 (2027-01-01)
